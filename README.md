@@ -255,6 +255,7 @@ pnpm run i18n:check
 - **上游项目**：[OpenMausBot](https://github.com/milind-soni/OpenMausBot)
 - **上游版权**：`Copyright 2026 Milind Soni and OpenMausBot contributors`
 - **上游许可**为 [Apache License, Version 2.0](LICENSE-APACHE)
+- [Linux.Do](https://linux.do) — 本项目非常认可 LinuxDo 社区！
 
 DoroBot 是基于 OpenMausBot 修改与二次开发的独立发行版本（当前仓库为独立公开版 `edition: "oss"`，支持本地运行、一次性配对与邮箱登录，不包含托管云身份适配器）。相比上游，DoroBot 贡献者新增与调整的内容主要包括：
 
