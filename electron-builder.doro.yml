@@ -1,0 +1,116 @@
+# DoroBot custom macOS (arm64) desktop packaging configuration.
+# Coexists cleanly with official OpenMausBot.app (separate appId, productName,
+# URL scheme, Bonjour service type, ~/.dorobot data dir, and speech helper).
+# Intentionally omits `publish` so electron-builder never emits app-update.yml.
+appId: org.dorobot.desktop
+productName: DoroBot
+artifactName: DoroBot-${version}-${arch}.${ext}
+
+# Inject productName into app.asar/package.json so Electron resolves app.getName(),
+# app.getPath('userData'), SingletonLock, safeStorage, and the macOS app menu to
+# "DoroBot" before electron/main.mjs executes (full coexistence with OpenMausBot).
+extraMetadata:
+  productName: DoroBot
+
+# Fail closed if the local code-signing identity is missing rather than
+# silently producing an unsigned or ad-hoc bundle.
+forceCodeSigning: true
+
+protocols:
+  - name: DoroBot package install
+    schemes: [dorobot]
+
+directories:
+  buildResources: build
+  output: release/doro-mac
+
+afterPack: ./scripts/after-pack.mjs
+
+files:
+  - electron/**
+  - "!electron/**/*.test.*"
+  - "!electron/**/*.node-test.*"
+  - "!electron/resources/speech-helper"
+  - "!electron/resources/speech-helper.swift"
+  - "!electron/resources/speech-helper-Info.plist"
+  - "!electron/resources/doro-speech-helper-Info.plist"
+  - "!electron/resources/OpenMausBot Speech.app/**"
+  - "!electron/resources/DoroBot Speech.app/**"
+  - "!electron/resources/recorder-helper"
+  - "!electron/resources/recorder-helper.swift"
+  - "!electron/resources/recorder-helper-Info.plist"
+  - "!electron/resources/OpenMausBot Recorder.app/**"
+  - "!**/node_modules/**"
+  - src/locales/*.json
+  - "!src/locales/source-hashes.json"
+  - package.json
+
+asar: true
+
+extraResources:
+  - from: build/doro-desktop.json
+    to: doro-desktop.json
+  - from: LICENSE
+    to: licenses/OpenMausBot-LICENSE.txt
+  - from: NOTICE
+    to: licenses/OpenMausBot-NOTICE.txt
+  - from: LICENSE
+    to: licenses/cloudflared-LICENSE.txt
+  - from: third_party/cloudflared/README.md
+    to: licenses/cloudflared-README.md
+  - from: third_party/hpke-js/core-LICENSE.txt
+    to: licenses/hpke-core-LICENSE.txt
+  - from: third_party/hpke-js/common-LICENSE.txt
+    to: licenses/hpke-common-LICENSE.txt
+  - from: third_party/models-dev/LICENSE
+    to: licenses/models-dev-LICENSE.txt
+  - from: third_party/opencode/LICENSE
+    to: licenses/opencode-LICENSE.txt
+  - from: third_party/t3-code/LICENSE
+    to: licenses/t3-code-LICENSE.txt
+  - from: third_party/onepassword-sdk/LICENSE
+    to: licenses/1password-sdk-LICENSE.txt
+  - from: dist
+    to: ui
+  - from: dist-server
+    to: server
+  - from: dist-companion
+    to: companion
+  - from: skills
+    to: skills
+
+mac:
+  target:
+    - target: dir
+      arch: [arm64]
+  icon: build/doro-icon.icns
+  category: public.app-category.productivity
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  # Local self-signed codesign certs must disable Apple's TSA timestamp server.
+  timestamp: none
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  extraResources:
+    - from: electron/resources/DoroBot Speech.app
+      to: DoroBot Speech.app
+    - from: dist-native/${arch}/cua-driver
+      to: cua-driver
+    - from: dist-native/${arch}/cua-sdk
+      to: cua-sdk
+    - from: dist-native/cloudflared/darwin-${arch}/cloudflared
+      to: cloudflared/cloudflared
+    - from: dist-native/browser/darwin-${arch}
+      to: browser-engine
+    - from: dist-native/duckdb/darwin-${arch}/node_modules
+      to: duckdb/node_modules
+  extendInfo:
+    NSMicrophoneUsageDescription: DoroBot uses the microphone for voice dictation into the composer.
+    NSSpeechRecognitionUsageDescription: DoroBot transcribes your voice on-device to type messages for you.
+    NSAccessibilityUsageDescription: DoroBot uses Accessibility when you let a bot control this Mac.
+    NSLocalNetworkUsageDescription: DoroBot connects to your phones and your other computers on this network and on Tailscale.
+    NSBonjourServices:
+      - _dorobot._tcp
+    NSScreenCaptureUsageDescription: DoroBot uses Screen Recording so bots can see this Mac before acting.
+    NSDownloadsFolderUsageDescription: DoroBot looks in Downloads for files saved by your bots when you move them here.
+  notarize: false

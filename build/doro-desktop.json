@@ -1,0 +1,13 @@
+{
+  "brand": "dorobot",
+  "appId": "org.dorobot.desktop",
+  "productName": "DoroBot",
+  "urlScheme": "dorobot",
+  "bonjourServiceType": "_dorobot._tcp",
+  "dataDirName": ".dorobot",
+  "speechHelperAppName": "DoroBot Speech.app",
+  "speechHelperBundleId": "org.dorobot.desktop.speech-helper",
+  "defaultServerOrigin": null,
+  "defaultServerName": "DoroBot",
+  "disableAutoUpdate": true
+}

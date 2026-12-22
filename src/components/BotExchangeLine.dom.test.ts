@@ -1,0 +1,565 @@
+// @vitest-environment happy-dom
+import { createElement } from "react";
+import { flushSync } from "react-dom";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setLocale } from "@/lib/i18n";
+import type { JobNodeRead, JobRead } from "@/lib/bot-exchanges";
+import type { LiveFrameListener } from "@/lib/live-events";
+import type { Bot, Message } from "@/state/store";
+
+const fixture = vi.hoisted(() => ({
+  api: vi.fn(),
+  load: vi.fn(),
+  listeners: new Set<LiveFrameListener>(),
+}));
+const bot = (id: string, name: string, threadId: string, extra: Partial<Bot> = {}): Bot => ({
+  id, threadId, name, title: "", description: "", notifications: true, color: "blue", unread: false, messages: [],
+  modelSelection: { instanceId: "fake", model: "test" }, ...extra,
+} as Bot);
+const asked: Message = { id: "p1", role: "user", kind: "text", text: "Get the numbers", at: 5_000 };
+const pepper = bot("pepper", "Pepper", "chat-1", { messages: [asked] });
+const helper = bot("engineer", "Engineer", "engineer-main");
+const designer = bot("designer", "Designer", "designer-main");
+const reviewer = bot("reviewer", "Reviewer", "reviewer-main");
+vi.mock("@/state/api", async (importOriginal) => ({ ...await importOriginal<typeof import("@/state/api")>(), api: fixture.api }));
+vi.mock("@/state/store-select", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/store-select")>(),
+  useStoreSelector: (select: (state: unknown) => unknown) => select({ bots: [pepper, helper, designer, reviewer] }),
+}));
+vi.mock("@/state/message-history", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/message-history")>(), loadFullThread: fixture.load,
+}));
+vi.mock("@/lib/live-events", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/live-events")>(),
+  listenLiveFrames: (listener: LiveFrameListener) => { fixture.listeners.add(listener); return () => fixture.listeners.delete(listener); },
+}));
+vi.mock("./Avatar", () => ({
+  BotAvatar: ({ bot: shown }: { bot: Bot }) => createElement("span", { "data-avatar": shown.id }),
+  InitialsAvatar: ({ initials }: { initials: string }) => createElement("span", { "data-avatar": initials }),
+}));
+import { ApiError } from "@/state/api";
+import { BotExchangeLine } from "./BotExchangeLine";
+import { HandoffExchangeHost } from "./HandoffExchange";
+
+const root = (): JobNodeRead => ({ id: "root", botId: "pepper", botName: "Pepper", threadId: "chat-1", status: "running", reply: "required", createdAt: 5_100 });
+const handoff = (extra: Partial<JobNodeRead> = {}): JobNodeRead => ({
+  id: "h1", parentId: "root", botId: "engineer", botName: "Engineer", threadId: "work-1", status: "running", reply: "required",
+  createdAt: 10_000, ...extra,
+});
+const job = (nodes: JobNodeRead[], version = "v1", needsInput: Array<{ id: string }> = []) => ({ since: 5_000, version, nodes, needsInput });
+
+/** The job the server answers, by request: `GET .../job…` reads it, `POST .../stop` answers with `stop`. */
+let current: JobRead = job([root(), handoff()]);
+let stop: () => unknown = () => ({ ok: true, outcome: "stopped" });
+const reads = () => fixture.api.mock.calls.filter(([path]) => String(path).includes("/job") && !String(path).endsWith("/stop"));
+const stops = () => fixture.api.mock.calls.filter(([path]) => String(path).endsWith("/stop"));
+
+let host: HTMLDivElement;
+let view: Root;
+
+beforeEach(() => {
+  setLocale("en");
+  fixture.listeners.clear();
+  fixture.load.mockReset();
+  fixture.api.mockReset();
+  current = job([root(), handoff()]);
+  stop = () => ({ ok: true, outcome: "stopped" });
+  fixture.api.mockImplementation(async (path: string, init?: { method?: string; signal?: AbortSignal }) => {
+    if (path.endsWith("/stop")) return stop();
+    // A held read is answered when the job changes; a test changes it and answers by rendering again.
+    if (path.includes("wait=")) return new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(new Error("aborted"))));
+    return current;
+  });
+  if (typeof globalThis.ResizeObserver === "undefined") {
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} unobserve() {} });
+  }
+  host = document.createElement("div");
+  document.body.append(host);
+  view = createRoot(host);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  flushSync(() => view.unmount());
+  document.body.replaceChildren();
+});
+
+const settle = async () => {
+  for (let i = 0; i < 4; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+  flushSync(() => {});
+};
+const render = (shown: Bot = { ...pepper, busy: true }, passBotId = true) => flushSync(() => view.render(createElement(HandoffExchangeHost, {
+  bot: shown,
+  children: createElement("main", { "data-chat": "" }, createElement(BotExchangeLine, passBotId ? { botId: shown.id } : {}), createElement("textarea")),
+})));
+const line = () => host.querySelector<HTMLButtonElement>("[data-bot-exchange]");
+const summary = () => host.querySelector<HTMLButtonElement>("[data-bot-exchange-summary]");
+const popover = () => host.querySelector<HTMLDivElement>("[data-bot-exchange-popover]");
+const status = () => host.querySelector("[data-bot-exchange-status]");
+const stopButton = () => host.querySelector<HTMLButtonElement>("[data-bot-exchange-stop]");
+
+async function openExchange() {
+  render();
+  await settle();
+  flushSync(() => line()!.click());
+  await settle();
+}
+
+describe("the bot exchange line", () => {
+  it("binds the compact revoke button to the assignment thread, never the helper's current chat", async () => {
+    helper.tasks = [{ threadId: "work-1", toolGrant: { allow: ["mcp:vps:host_info"], targets: ["sample-host"], expiresAt: Date.now() + 60_000 } }] as Bot["tasks"];
+    try {
+      render();
+      await settle();
+      const revoke = host.querySelectorAll<HTMLButtonElement>("[data-tool-grant] button")[1]!;
+      expect(revoke.textContent).toBe("Revoke now");
+      flushSync(() => revoke.click());
+      await settle();
+      expect(fixture.api).toHaveBeenCalledWith("/api/bots/engineer/tasks/work-1/tool-grant/revoke", { method: "POST" });
+      expect(host.querySelector("[data-tool-grant]")).toBeNull();
+    } finally { delete helper.tasks; }
+  });
+
+  it("reads the job from the person's latest message, hides chief prefix for direct delegation, and holds the next read while the bots work", async () => {
+    render();
+    await settle();
+    expect(reads()[0]![0]).toBe("/api/threads/chat-1/job?since=5000");
+    expect(reads()[1]![0]).toBe("/api/threads/chat-1/job?since=5000&wait=25000&version=v1");
+    expect(summary()).toBeNull();
+    expect(line()!.textContent).toBe("Engineer·working…");
+    expect(line()!.getAttribute("aria-label")).toBe("Open Engineer's exchange · working…");
+    expect(host.querySelector("[data-bot-exchange-line]")!.getAttribute("role")).toBe("status");
+  });
+
+  it.each([
+    [{ status: "queued" }, "asking…"],
+    [{ status: "needs_input" }, "needs you"],
+    [{ status: "waiting" }, "Waiting for results…"],
+  ] as const)("shows %o as %s", async (record, text) => {
+    current = job([root(), handoff(record)]);
+    render();
+    await settle();
+    expect(line()!.textContent).toBe(`Engineer·${text}`);
+    expect(line()!.title).toBe(`Engineer · ${text}`);
+    expect(line()!.getAttribute("aria-label")).toBe(`Open Engineer's exchange · ${text}`);
+  });
+
+  it("only shows the actual helper after a scheduled wake-up with an external parent", async () => {
+    current = {
+      ...job([{ ...root(), parentId: "scheduler", status: "waiting" }, handoff()]),
+      roots: ["root"], threadId: "chat-1",
+    };
+    render();
+    await settle();
+    expect(summary()).toBeNull();
+    expect(line()!.title).toBe("Engineer · working…");
+    expect(line()!.querySelectorAll("[data-avatar]")).toHaveLength(1);
+  });
+
+  it("shows only the downstream reviewer in the assigned engineer's own thread", async () => {
+    const downstream = handoff({ id: "h2", parentId: "h1", botId: "reviewer", botName: "Reviewer", threadId: "work-2" });
+    current = { ...job([handoff({ status: "waiting" }), downstream]), roots: ["h1"], threadId: "work-1" };
+    render({ ...helper, threadId: "work-1", busy: true });
+    await settle();
+    expect(summary()).toBeNull();
+    expect(line()!.title).toBe("Reviewer · working…");
+  });
+
+  it("goes quiet once the bots are done: one read, nothing held, and no line left", async () => {
+    current = job([{ ...root(), status: "completed" }, handoff({ status: "completed", finishedAt: 52_000 })]);
+    render({ ...pepper, busy: false });
+    await settle();
+    expect(reads()).toHaveLength(1);
+    expect(host.querySelector("[data-bot-exchange-line]")).toBeNull();
+  });
+
+  it.each([
+    [{ status: "completed", finishedAt: 52_000 }],
+    [{ status: "cancelled", outcome: "stopped", finishedAt: 22_000 }],
+    [{ status: "failed", outcome: "expired", finishedAt: 70_000 }],
+    [{ status: "failed", outcome: "error", finishedAt: 13_000 }],
+  ] as const)("drops an exchange from the line once it ends (%o), keeping the open ones", async (record) => {
+    current = job([root(), handoff({ id: "h0", createdAt: 9_000, ...record }), handoff()]);
+    render();
+    await settle();
+    expect(Array.from(host.querySelectorAll("[data-bot-exchange]")).map((chip) => chip.getAttribute("data-bot-exchange"))).toEqual(["h1"]);
+  });
+
+  it("takes a chip off the line when its exchange ends, and the line with it once none is open", async () => {
+    fixture.load.mockResolvedValue({ messages: [], activeLeafId: null });
+    await openExchange();
+    current = job([root(), handoff({ status: "cancelled", outcome: "stopped", finishedAt: 22_000 })], "v2");
+    flushSync(() => stopButton()!.click());
+    await settle();
+    flushSync(() => host.querySelector<HTMLButtonElement>("[data-exchange-back]")!.click());
+    expect(host.querySelector("[data-bot-exchange-line]")).toBeNull();
+  });
+
+  it("keeps reading while a hand-off that waits for no answer runs after its asker went idle, and drops it when it ends", async () => {
+    current = job([{ ...root(), status: "completed" }, handoff({ reply: "none" })]);
+    let answer: (value: unknown) => void = () => {};
+    fixture.api.mockImplementation(async (path: string) => path.includes("wait=") ? new Promise((resolve) => { answer = resolve; }) : current);
+    render({ ...pepper, busy: false });
+    await settle();
+    expect(line()!.getAttribute("data-state")).toBe("working");
+    expect(reads()[1]![0]).toContain("wait=25000");
+    answer(job([{ ...root(), status: "completed" }, handoff({ reply: "none", status: "completed", finishedAt: 40_000 })], "v2"));
+    await settle();
+    expect(host.querySelector("[data-bot-exchange-line]")).toBeNull();
+  });
+
+  it("shows nothing when no bot handed anything on", async () => {
+    current = job([root()]);
+    render();
+    await settle();
+    expect(host.querySelector("[data-bot-exchange-line]")).toBeNull();
+  });
+});
+
+describe("collapsed multi-exchange summary and popover", () => {
+  it("tracks a nested wait through resume and completion, releasing the expanded timer and final held read", async () => {
+    setLocale("zh");
+    const lead = handoff({ botName: "Project Lead", status: "waiting" });
+    const web = handoff({ id: "h2", parentId: "h1", botId: "designer", botName: "设计师", threadId: "work-2", createdAt: 20_000 });
+    const snapshot = (version: string, state: JobNodeRead["status"], done = false): JobRead => ({
+      ...job([root(), { ...lead, status: state }, done ? { ...web, status: "completed", finishedAt: 30_000 } : web], version),
+      threadId: "chat-1", roots: ["root"],
+    });
+    current = snapshot("v1", "waiting");
+    let answer: (value: JobRead) => void = () => { throw new Error("No held read"); };
+    fixture.api.mockImplementation(async (path: string) => path.includes("wait=") ? new Promise<JobRead>((resolve) => { answer = resolve; }) : current);
+    render({ ...pepper, busy: false });
+    await settle();
+    expect(summary()!.textContent).toBe("2 个协作进行中 · Project Lead、设计师");
+    expect(summary()!.hasAttribute("data-needs-you")).toBe(false);
+    const start = vi.spyOn(globalThis, "setInterval");
+    const clear = vi.spyOn(globalThis, "clearInterval");
+    flushSync(() => summary()!.click());
+    expect(start).toHaveBeenCalledWith(expect.any(Function), 10_000);
+    const timer = start.mock.results[start.mock.calls.findIndex(([, ms]) => ms === 10_000)]!.value;
+    const rows = host.querySelectorAll<HTMLButtonElement>("[data-bot-exchange]");
+    expect(rows[0]!.title).toContain("Project Lead · 等待回传… · 已跑");
+    expect(rows[0]!.getAttribute("aria-label")).toBe("打开与 Project Lead 的交流 · 等待回传…");
+    expect(rows[0]!.textContent).toContain("等待回传…");
+    expect(rows[1]!.title).toContain("Project Lead ⇄ 设计师 · 正在处理…");
+
+    answer(snapshot("v2", "waiting", true));
+    await settle();
+    expect(popover()).toBeNull();
+    expect(summary()).toBeNull();
+    expect(clear).toHaveBeenCalledWith(timer);
+    expect(line()!.textContent).toBe("Project Lead·等待回传…");
+    expect(reads().at(-1)![0]).toContain("wait=25000&version=v2");
+    for (const [version, state] of [["v3", "resume"], ["v4", "running"]] as const) {
+      answer(snapshot(version, state, true));
+      await settle();
+      expect(line()!.textContent).toBe("Project Lead·正在处理…");
+    }
+    const readCount = reads().length;
+    answer(snapshot("v5", "completed", true));
+    await settle();
+    expect(host.querySelector("[data-bot-exchange-line]")).toBeNull();
+    expect(reads()).toHaveLength(readCount);
+  });
+
+  it("collapses >=2 active exchanges into a single summary pill and opens an upward floating popover on click", async () => {
+    current = job([
+      root(),
+      handoff({ id: "h1", botId: "engineer", botName: "Engineer", createdAt: 10_000 }),
+      handoff({ id: "h2", botId: "designer", botName: "Designer", createdAt: 20_000 }),
+      handoff({ id: "h3", botId: "reviewer", botName: "Reviewer", createdAt: 30_000 }),
+    ]);
+    render();
+    await settle();
+
+    expect(summary()).not.toBeNull();
+    expect(summary()!.getAttribute("aria-expanded")).toBe("false");
+    expect(summary()!.getAttribute("type")).toBe("button");
+    expect(summary()!.className).toContain("min-h-[38px]");
+    expect(summary()!.textContent).toBe("3 active · Engineer, Designer & more");
+    expect(popover()).toBeNull();
+    expect(host.querySelectorAll("[data-bot-exchange]")).toHaveLength(0);
+
+    flushSync(() => summary()!.click());
+    expect(summary()!.getAttribute("aria-expanded")).toBe("true");
+    expect(popover()).not.toBeNull();
+    expect(popover()!.className).toContain("absolute");
+    expect(popover()!.className).toContain("bottom-full");
+    expect(popover()!.className).toContain("left-0");
+    expect(popover()!.className).toContain("right-0");
+    expect(popover()!.className).toContain("mb-1.5");
+    expect(popover()!.className).toContain("max-h-[min(40dvh,320px)]");
+    expect(popover()!.className).toContain("z-20");
+    expect(popover()!.className).toContain("pointer-events-auto");
+    expect(Array.from(host.querySelectorAll("[data-bot-exchange]")).map((el) => el.getAttribute("data-bot-exchange"))).toEqual(["h1", "h2", "h3"]);
+  });
+
+  it("pins needs-you to the top, highlights the summary pill, and numbers duplicate helpers by createdAt", async () => {
+    setLocale("zh");
+    const now = Date.now();
+    current = job([
+      root(),
+      handoff({ id: "h1", botId: "engineer", botName: "Engineer", status: "waiting", createdAt: now - 300_000 }),
+      handoff({ id: "h2", botId: "engineer", botName: "Engineer", status: "needs_input", createdAt: now - 180_000 }),
+      handoff({ id: "h3", botId: "engineer", botName: "Engineer", status: "queued", createdAt: now - 60_000 }),
+      handoff({ id: "h4", botId: "designer", botName: "Designer", createdAt: now - 120_000 }),
+    ], "v1", [{ id: "h2" }]);
+    render();
+    await settle();
+
+    expect(summary()!.getAttribute("data-needs-you")).toBe("true");
+    expect(summary()!.textContent).toBe("1 项等你确认 · 共 4 个");
+
+    flushSync(() => summary()!.click());
+    const rows = Array.from(host.querySelectorAll<HTMLButtonElement>("[data-bot-exchange]"));
+    expect(rows.map((r) => r.getAttribute("data-bot-exchange"))).toEqual(["h2", "h1", "h4", "h3"]);
+    expect(rows[0]!.getAttribute("data-state")).toBe("needs-you");
+    // h2 was created 2nd among Engineer tasks -> #2 even when hoisted to top
+    expect(rows[0]!.textContent).toContain("Engineer#2");
+    expect(rows[0]!.textContent).toContain("已跑 3m");
+    expect(rows[1]!.textContent).toContain("Engineer#1");
+    expect(rows[1]!.textContent).toContain("已跑 5m");
+    // Unique helper Designer has no #1 badge
+    expect(rows[2]!.textContent).not.toContain("#1");
+    expect(rows[3]!.textContent).toContain("Engineer#3");
+    expect(rows[3]!.textContent).toContain("已跑 1m");
+  });
+
+  it("hides chief prefix for direct or unknown-asker delegations while preserving A ⇄ B for nested delegations", async () => {
+    current = job([
+      root(),
+      handoff({ id: "h1", parentId: "root", botId: "engineer", botName: "Engineer", createdAt: 10_000 }),
+      // Nested delegation: Engineer -> Reviewer
+      handoff({ id: "h2", parentId: "h1", botId: "reviewer", botName: "Reviewer", createdAt: 20_000 }),
+      // Missing parent node -> asker has no botId
+      handoff({ id: "h3", parentId: "missing-parent", botId: "designer", botName: "Designer", createdAt: 30_000 }),
+    ]);
+    render();
+    await settle();
+
+    flushSync(() => summary()!.click());
+    const r1 = host.querySelector<HTMLButtonElement>('[data-bot-exchange="h1"]')!;
+    const r2 = host.querySelector<HTMLButtonElement>('[data-bot-exchange="h2"]')!;
+    const r3 = host.querySelector<HTMLButtonElement>('[data-bot-exchange="h3"]')!;
+
+    expect(r1.textContent).not.toContain("Pepper");
+    expect(r1.textContent).toContain("Engineer");
+    expect(r2.textContent).toContain("Engineer");
+    expect(r2.textContent).toContain("Reviewer");
+    expect(r2.getAttribute("title")).toContain("Engineer ⇄ Reviewer");
+    expect(r3.textContent).not.toContain("A teammate");
+    expect(r3.textContent).toContain("Designer");
+  });
+
+  it("closes on outside pointerdown without preventing default/propagation, and closes on Escape", async () => {
+    current = job([
+      root(),
+      handoff({ id: "h1", botId: "engineer", botName: "Engineer", createdAt: 10_000 }),
+      handoff({ id: "h2", botId: "designer", botName: "Designer", createdAt: 20_000 }),
+    ]);
+    render();
+    await settle();
+
+    // Open and press Escape
+    flushSync(() => summary()!.click());
+    expect(popover()).not.toBeNull();
+    flushSync(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(popover()).toBeNull();
+    expect(summary()!.getAttribute("aria-expanded")).toBe("false");
+
+    // Re-open and click outside on textarea: must close AND NOT prevent default or stop propagation
+    flushSync(() => summary()!.click());
+    expect(popover()).not.toBeNull();
+    const textarea = host.querySelector("textarea")!;
+    let bubbleReachedHost = false;
+    host.addEventListener("pointerdown", () => { bubbleReachedHost = true; }, { once: true });
+    const outsideEv = new PointerEvent("pointerdown", { bubbles: true, cancelable: true });
+    flushSync(() => textarea.dispatchEvent(outsideEv));
+    expect(popover()).toBeNull();
+    expect(outsideEv.defaultPrevented).toBe(false);
+    expect(bubbleReachedHost).toBe(true);
+  });
+
+  it("automatically closes expanded state when active count drops to <=1", async () => {
+    current = job([
+      root(),
+      handoff({ id: "h1", botId: "engineer", botName: "Engineer", createdAt: 10_000 }),
+      handoff({ id: "h2", botId: "designer", botName: "Designer", createdAt: 20_000 }),
+    ]);
+    let answer: (value: unknown) => void = () => {};
+    fixture.api.mockImplementation(async (path: string) => path.includes("wait=") ? new Promise((resolve) => { answer = resolve; }) : current);
+    render();
+    await settle();
+
+    flushSync(() => summary()!.click());
+    expect(popover()).not.toBeNull();
+
+    // Drop to 1 active exchange
+    answer(job([
+      root(),
+      handoff({ id: "h1", botId: "engineer", botName: "Engineer", createdAt: 10_000 }),
+      handoff({ id: "h2", botId: "designer", botName: "Designer", status: "completed", finishedAt: 40_000, createdAt: 20_000 }),
+    ], "v2"));
+    await settle();
+    expect(popover()).toBeNull();
+    expect(summary()).toBeNull();
+    expect(line()!.getAttribute("data-bot-exchange")).toBe("h1");
+
+    // When a 2nd exchange starts again later, it stays cleanly collapsed (did not remain stuck expanded)
+    answer(job([
+      root(),
+      handoff({ id: "h1", botId: "engineer", botName: "Engineer", createdAt: 10_000 }),
+      handoff({ id: "h3", botId: "reviewer", botName: "Reviewer", createdAt: 50_000 }),
+    ], "v3"));
+    await settle();
+    expect(summary()!.getAttribute("aria-expanded")).toBe("false");
+    expect(popover()).toBeNull();
+  });
+
+  it("starts the 10s elapsed timer only while expanded and clears it on collapse", async () => {
+    const startNow = 1_700_000_100_000;
+    const setIntSpy = vi.spyOn(globalThis, "setInterval");
+    const clearIntSpy = vi.spyOn(globalThis, "clearInterval");
+    current = job([
+      root(),
+      handoff({ id: "h1", botId: "engineer", botName: "Engineer", createdAt: startNow - 20_000 }),
+      handoff({ id: "h2", botId: "designer", botName: "Designer", createdAt: startNow - 10_000 }),
+    ]);
+    render();
+    await settle();
+
+    // Collapsed: no 10s timer created
+    expect(setIntSpy.mock.calls.filter(([, ms]) => ms === 10_000)).toHaveLength(0);
+
+    vi.useFakeTimers({ now: startNow });
+    const setIntFake = vi.spyOn(globalThis, "setInterval");
+    const clearIntFake = vi.spyOn(globalThis, "clearInterval");
+
+    flushSync(() => summary()!.click());
+    expect(setIntFake.mock.calls.filter(([, ms]) => ms === 10_000)).toHaveLength(1);
+    expect(host.querySelector('[data-bot-exchange="h1"] [data-bot-exchange-elapsed]')!.textContent).toBe("20s");
+
+    flushSync(() => { vi.advanceTimersByTime(10_000); });
+    expect(host.querySelector('[data-bot-exchange="h1"] [data-bot-exchange-elapsed]')!.textContent).toBe("30s");
+
+    const clearsBefore = clearIntFake.mock.calls.length;
+    flushSync(() => summary()!.click());
+    expect(popover()).toBeNull();
+    expect(clearIntFake.mock.calls.length).toBeGreaterThan(clearsBefore);
+    expect(clearIntSpy).toBeDefined();
+  });
+});
+
+describe("an opened exchange", () => {
+  // The server writes a hand-off's request into the helper's thread as Pepper's line, tagged with the assignment.
+  const request = (id: string, text: string, at: number, parentId: string, exchange: string): Message =>
+    ({ id, role: "bot", kind: "text", text, at, parentId, from: { botId: "pepper", name: "Pepper", color: "blue" }, roomRequest: { id: exchange, phase: "request" } } as Message);
+  const line1: Message = { id: "old", role: "bot", kind: "text", text: "An earlier request's answer", at: 8_000, parentId: null };
+  const ask = request("ask", "Count the rows", 10_100, "old", "h1");
+  const reply: Message = { id: "reply", role: "bot", kind: "text", text: "There are 12 rows", at: 20_000, parentId: "ask" };
+  const later = request("next", "Now the totals", 31_000, "reply", "h0");
+  const shown = () => Array.from(host.querySelectorAll("[data-side]")).map((row) => row.textContent);
+  const note = () => host.querySelector("[data-exchange-note]")?.textContent;
+  async function openOne(id: string) {
+    render();
+    await settle();
+    const sum = summary();
+    if (sum) flushSync(() => sum.click());
+    flushSync(() => host.querySelector<HTMLButtonElement>(`[data-bot-exchange="${id}"]`)!.click());
+    await settle();
+  }
+
+  it("shows only that exchange's lines of the helper's thread", async () => {
+    fixture.load.mockResolvedValue({ messages: [line1, ask, reply, later], activeLeafId: "next" });
+    await openExchange();
+    expect(fixture.load).toHaveBeenCalledWith("work-1");
+    expect(shown()).toEqual(["PepperCount the rows", "EngineerThere are 12 rows"]);
+  });
+
+  it.each([
+    ["running", "Engineer is working on it…"],
+    ["waiting", "Engineer is waiting for results…"],
+  ] as const)("has Stop while the helper is %s and removes it when stopped", async (state, text) => {
+    current = job([root(), handoff({ status: state })]);
+    fixture.load.mockResolvedValue({ messages: [line1, ask], activeLeafId: "ask" });
+    await openExchange();
+    expect(shown()).toEqual(["PepperCount the rows"]);
+    expect(note()).toBeUndefined();
+    expect(status()!.textContent).toContain(text);
+    expect(status()!.querySelector("p")!.title).toBe(text);
+    expect(stopButton()!.disabled).toBe(false);
+    current = job([root(), handoff({ status: "cancelled", outcome: "stopped", finishedAt: 22_000 })], "v2");
+    flushSync(() => stopButton()!.click());
+    await settle();
+    expect(stops().map(([path, init]) => [path, init.method])).toEqual([["/api/threads/chat-1/job/h1/stop", "POST"]]);
+    expect(status()!.getAttribute("data-bot-exchange-status")).toBe("stopped");
+    expect(status()!.textContent).toBe("Stopped after 12s");
+    expect(stopButton()).toBeNull();
+    expect(host.querySelector("[role=alert]")).toBeNull();
+  });
+
+  it("takes an exchange that already ended as done, with no error", async () => {
+    fixture.load.mockResolvedValue({ messages: [ask], activeLeafId: "ask" });
+    await openExchange();
+    stop = () => ({ ok: true, outcome: "already-ended" });
+    current = job([root(), handoff({ status: "completed", finishedAt: 52_000 })], "v2");
+    flushSync(() => stopButton()!.click());
+    await settle();
+    expect(status()!.textContent).toBe("Engineer answered in 42s");
+    expect(host.querySelector("[role=alert]")).toBeNull();
+  });
+
+  it.each([
+    [403, "Only the person who asked can stop this."],
+    [404, "This exchange can't be stopped from here."],
+    [500, "Couldn't stop it. Check that you're online and try again."],
+  ])("says why a stop answered %i was refused, and keeps Stop to try again", async (code, text) => {
+    fixture.load.mockResolvedValue({ messages: [ask], activeLeafId: "ask" });
+    await openExchange();
+    stop = () => { throw new ApiError("refused", code, code === 403 ? { code: "stop_not_yours" } : {}); };
+    flushSync(() => stopButton()!.click());
+    await settle();
+    expect(host.querySelector("[role=alert]")!.textContent).toBe(text);
+    expect(stopButton()!.disabled).toBe(false);
+  });
+
+  it("keeps two hand-offs to the same thread apart: the one waiting its turn shows none of the running one's lines", async () => {
+    // B was handed out 300 ms after A's latest line: a window by time alone would take that line as B's.
+    const queued = handoff({ id: "h2", status: "queued", createdAt: 20_300 });
+    current = job([root(), handoff(), queued]);
+    fixture.load.mockResolvedValue({ messages: [line1, ask, reply], activeLeafId: "reply" });
+    await openOne("h2");
+    expect(shown()).toEqual([]);
+    expect(note()).toBe("Engineer hasn't started on this yet. It's waiting its turn.");
+    expect(status()!.textContent).toContain("Pepper is asking Engineer…");
+    expect(stopButton()).not.toBeNull();
+    flushSync(() => host.querySelector<HTMLButtonElement>("[data-exchange-back]")!.click());
+    flushSync(() => summary()!.click());
+    flushSync(() => host.querySelector<HTMLButtonElement>('[data-bot-exchange="h1"]')!.click());
+    await settle();
+    expect(shown()).toEqual(["PepperCount the rows", "EngineerThere are 12 rows"]);
+  });
+
+  it("gives each of two hand-offs that ran in turn in the same thread only its own lines", async () => {
+    const askB = request("ask-b", "Now the totals", 20_400, "reply", "h2");
+    const replyB: Message = { id: "reply-b", role: "bot", kind: "text", text: "The totals add up", at: 25_000, parentId: "ask-b" };
+    current = job([root(), handoff(), handoff({ id: "h2", status: "queued", createdAt: 20_300 })]);
+    fixture.load.mockResolvedValue({ messages: [line1, ask, reply, askB, replyB], activeLeafId: "reply-b" });
+    await openOne("h2");
+    expect(shown()).toEqual(["PepperNow the totals", "EngineerThe totals add up"]);
+    flushSync(() => host.querySelector<HTMLButtonElement>("[data-exchange-back]")!.click());
+    flushSync(() => summary()!.click());
+    flushSync(() => host.querySelector<HTMLButtonElement>('[data-bot-exchange="h1"]')!.click());
+    await settle();
+    expect(shown()).toEqual(["PepperCount the rows", "EngineerThere are 12 rows"]);
+  });
+
+  it("says so, instead of guessing, when the hand-off's request line is not in the thread", async () => {
+    fixture.load.mockResolvedValue({ messages: [line1, reply], activeLeafId: "reply" });
+    await openExchange();
+    expect(shown()).toEqual([]);
+    expect(note()).toBe("It isn't clear which lines of Engineer's conversation belong to this exchange, so none are shown.");
+  });
+});

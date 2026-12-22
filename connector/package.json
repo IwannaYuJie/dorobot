@@ -1,0 +1,10 @@
+{
+  "name": "mausbot-connector",
+  "private": true,
+  "type": "module",
+  "description": "Runs a DoroBot Cloud home on a server of its owner's, under DoroBot's control, over one outbound connection.",
+  "license": "SEE LICENSE IN LICENSE",
+  "engines": {
+    "node": ">=24"
+  }
+}

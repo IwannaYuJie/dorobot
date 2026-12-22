@@ -1,0 +1,10 @@
+# Maintainer review is required on the edition settings, the cloud seam and
+# the licensing files. Enforced when the ruleset requires code-owner review.
+/server/edition.ts              @milind-soni
+/server/edition.test.ts         @milind-soni
+/server/brand.ts                @milind-soni
+/server/tunnel.ts               @milind-soni
+/cloudflare/control-plane/      @milind-soni
+/LICENSE                        @milind-soni
+/LICENSING.md                   @milind-soni
+/.github/                       @milind-soni

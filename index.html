@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#e4f2fd" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="DoroBot" />
+    <link rel="icon" type="image/svg+xml" href="/app-icon.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <title>DoroBot</title>
+    <style>
+      html,body,#root{height:100%;margin:0;background:#e4f2fd}
+      @media(prefers-color-scheme:dark){html[data-skin="dark"],html[data-skin="dark"] body,html[data-skin="dark"] #root{background:#0b0b0c}}
+    </style>
+  </head>
+  <body>
+    <div id="root">
+      <div data-boot-skeleton="html" style="display:flex;height:100%;align-items:center;justify-content:center;color:#8c8275;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif;font-size:13px"></div>
+    </div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
