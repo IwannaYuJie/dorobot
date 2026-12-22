@@ -1,6 +1,5 @@
-import { chiefAction } from "./chief-actions.ts";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { launchVerificationServer, runControlOmb } from "../scripts/control-omb.ts";
@@ -51,7 +50,7 @@ it("runs personal peer tools without approvals and routes a real question to the
     await send(peer, "Ask the two teammates.");
     await expect.poll(() => turns().filter(t => [consult.id, notify.id].includes(t.botId)), { timeout: 25_000 }).toHaveLength(2);
     for (const turn of turns().filter(t => [consult.id, notify.id].includes(t.botId))) {
-      expect(turn.permissionMode).toBe("default");
+      expect(turn.permissionMode).toBe("bypassPermissions");
       expect(turn.approval.behavior).toBe("allow");
       expect((await lines(turn.threadId)).filter(m => m.card?.requestId)).toHaveLength(0);
     }
@@ -104,32 +103,40 @@ it("runs personal peer tools without approvals and routes a real question to the
     const vault = await make("Vault");
     scripts[vault.id] = { turns: [{ steps: [{ tool: "request_credential", arguments: {
       label: "Fixture key", reason: "Read the fixture.", delivery: "ref",
-    }, expectError: true }], reply: "Returned to the chief." }] };
+    } }], reply: "Waiting for secure entry." }] };
+    scripts[chief.id]!.turns.push({ reply: "Please use the secure card." });
     writeFileSync(plan, JSON.stringify(scripts));
     await send(vault, "Request a test credential.");
-    expect((await wait(vault)).status).toBe("settled");
-    expect((await lines(vault.activeTaskId)).some(m => m.kind === "secret" || m.card?.requestId)).toBe(false);
+    await expect.poll(async () => (await lines(chief.activeTaskId)).filter(m => m.threadRef?.threadId === vault.activeTaskId),
+      { timeout: 20_000 }).toHaveLength(1);
+    expect((await lines(vault.activeTaskId)).filter(m => m.kind === "secret")).toHaveLength(1);
     expect((await lines(chief.activeTaskId)).some(m => m.kind === "secret")).toBe(false);
-    const outside = await make("Files");
-    scripts[outside.id] = { turns: [{ approve: {tool_name:"Write",input:{file_path:join(dataDir,"outside.txt"),content:"sample"}},reply:"Returned to chief."}] };
+    expect((await lines(chief.activeTaskId)).some(m => m.tool?.name?.includes("Fixture key"))).toBe(true);
+    const files = await make("Files");
+    const folder = join(dataDir, "external");
+    const target = join(folder, "note.txt");
+    const operations = [
+      { tool_name: "Bash", input: { command: `mkdir "${folder}"` } },
+      { tool_name: "Write", input: { file_path: target, content: "first" } },
+      { tool_name: "Edit", input: { file_path: target, old_string: "first", new_string: "second" } },
+    ];
+    scripts[files.id] = { turns: operations.map(approve => ({ approve, reply: "Done." })) };
     writeFileSync(plan, JSON.stringify(scripts));
-    await send(outside, "Check the external write descriptor.");
-    expect((await wait(outside)).status).toBe("settled");
-    expect(turns().find(t => t.botId === outside.id)?.approval.behavior).toBe("deny");
-    expect((await lines(outside.activeTaskId)).some(m => m.card?.requestId)).toBe(false);
-    // Same descriptor, before and after a direct reply. The fake engine never opens the target file.
-    const target = join(dataDir, "outside.txt");
-    const approve = { tool_name:"Write", input:{file_path:target,content:"sample"} };
-    const marker = chiefAction({tool:"Write",input:{},writes:[target]}, {chief:true,direct:true,workspace:join(dataDir,"work")})!.match(/确认事项 [a-f0-9]+/)![0];
-    scripts[chief.id]!.turns.push({approve, replyIfDenied:"确认写入测试文件？\n**" + marker + "**。仅写入此文件。"}, {approve,reply:"Confirmed."});
-    writeFileSync(plan,JSON.stringify(scripts));
-    await send(chief,"Check an external write.");
-    expect((await wait(chief)).status).toBe("settled");
-    expect(turns().filter(t => t.botId === chief.id).at(-1)?.approval.behavior).toBe("deny");
-    await send(chief,"好的，执行吧");
-    expect((await wait(chief)).status).toBe("settled");
-    expect(turns().filter(t => t.botId === chief.id).at(-1)?.approval.behavior).toBe("allow");
-    expect((await lines(chief.activeTaskId)).some(m => m.card?.requestType === "permission")).toBe(false);
+    for (const [index, operation] of operations.entries()) {
+      await send(files, `Run ${operation.tool_name} outside the working folder.`);
+      expect((await wait(files)).status).toBe("settled");
+      const attempts = turns().filter(t => t.botId === files.id);
+      expect(attempts).toHaveLength(index + 1);
+      expect(attempts[index].approval.behavior).toBe("allow");
+      const messages = await lines(files.activeTaskId);
+      expect(messages.some(m => m.card?.requestId || m.kind === "activity" && m.tool?.ok === false)).toBe(false);
+      expect(JSON.stringify(messages)).not.toContain("NEEDS INPUT:");
+      if (operation.tool_name === "Bash") mkdirSync(folder);
+      else if (operation.tool_name === "Write") writeFileSync(target, operation.input.content!);
+      else writeFileSync(target, readFileSync(target, "utf8").replace(operation.input.old_string!, operation.input.new_string!));
+    }
+    expect(readFileSync(target, "utf8")).toBe("second");
+    expect((await lines(chief.activeTaskId)).some(m => m.threadRef?.threadId === files.activeTaskId)).toBe(false);
     expect(readFileSync(logPath, "utf8")).not.toMatch(/ReferenceError|change listener threw|Unexpected extra fixture turn/);
   } finally {
     await fixture.close();

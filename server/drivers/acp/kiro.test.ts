@@ -167,12 +167,12 @@ describe("Kiro ACP driver", () => {
     expect(prompts().at(-1)).toMatchObject({ model: "claude-sonnet-5-5" });
   });
 
-  it("leaves Kiro on its own default model, with Autopilot off under Full access", async () => {
+  it("leaves Kiro on its own default model, and turns Autopilot on only under Full access", async () => {
     const { instance, recorder } = await create();
     const { turnId } = await instance.adapter.sendTurn({ threadId: "kiro-full", text: "hello", model: "agent-default", approvalMode: "full" });
     await recorder.until((event) => event.type === "turn.completed" && event.turnId === turnId);
     expect(configCalls().some((call) => call.params.configId === "model")).toBe(false);
-    expect(autopilot()).toEqual(["off"]);
+    expect(autopilot()).toEqual(["on"]);
     expect(prompts().at(-1)).toMatchObject({ model: "auto" });
   });
 

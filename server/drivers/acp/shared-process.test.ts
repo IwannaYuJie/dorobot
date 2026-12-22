@@ -107,7 +107,7 @@ describe("ACP threads sharing one agent process", () => {
   });
 
   it("gives a thread with another spawn contract, and every thread of a driver that does not share, its own process", async () => {
-    const f = await fixture({ spawnArgs: (_, turn) => ["--policy", turn.approvalMode!] });
+    const f = await fixture();
     await f.run("thread-a");
     await f.run("thread-b", { approvalMode: "ask" });
     expect(f.spawned).toHaveLength(2);

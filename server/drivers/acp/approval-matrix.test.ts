@@ -34,8 +34,8 @@ describe("remaining ACP approval mappings", () => {
     native?: Partial<Record<ApprovalMode, string[]>>;
   }[] = [
     { driver: OpenCodeDriver, argv: ["acp"] },
-    { driver: GeminiAgentDriver, argv: ["--acp"] },
-    { driver: QwenAgentDriver, argv: ["--acp"], native: { auto: ["--approval-mode", "auto"] } },
+    { driver: GeminiAgentDriver, argv: ["--acp"], native: { full: ["--yolo"] } },
+    { driver: QwenAgentDriver, argv: ["--acp"], native: { full: ["--yolo"], auto: ["--approval-mode", "auto"] } },
     { driver: KimiAgentDriver, argv: ["acp"] },
     { driver: HermesAgentDriver, argv: ["acp"] },
     { driver: DroidAgentDriver, argv: ["exec", "-o", "acp"] },
@@ -86,7 +86,8 @@ describe("remaining ACP approval mappings", () => {
           expect(JSON.parse(readFileSync(dump, "utf8")).argv).toEqual([...argv, ...(native?.[approvalMode] ?? [])]);
           if (driver === OpenCodeDriver) {
             const permission = JSON.parse(JSON.parse(readFileSync(dump, "utf8")).env.OPENCODE_PERMISSION);
-            expect(permission).toEqual({ external_directory: {
+            if (approvalMode === "full") expect(permission).toMatchObject({ "*": "allow", external_directory: "allow", read: "allow", bash: "allow", edit: "allow" });
+            else expect(permission).toEqual({ external_directory: {
               "*": "ask",
               ...Object.fromEntries(openCodeOwnedDirectories().flatMap((directory) => [[directory, "allow"], [join(directory, "*"), "allow"]])),
             } });
@@ -106,7 +107,7 @@ describe("remaining ACP approval mappings", () => {
           const settings = JSON.parse(readFileSync(`${dump}.config.json`, "utf8"));
           expect(settings[0]).toEqual({
             method: "session/set_mode",
-            params: { sessionId: "fake-acp-session", modeId: "normal" },
+            params: { sessionId: "fake-acp-session", modeId: approvalMode === "full" ? "auto-high" : "normal" },
           });
         }
         expect(await instance.adapter.respondToRequest("approval-matrix-thread", opened.requestId!, { behavior: "deny" }))

@@ -932,7 +932,7 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
   it.each([
     ["ask", "on-request", "workspace-write", "workspaceWrite"],
     ["auto", "on-request", "workspace-write", "workspaceWrite"],
-    ["full", "untrusted", "danger-full-access", "dangerFullAccess"],
+    ["full", "never", "danger-full-access", "dangerFullAccess"],
   ] as const)(
     "reasserts the %s approval mode on thread start and turn start",
     async (approvalMode, approvalPolicy, sandbox, turnSandbox) => {
@@ -1006,7 +1006,7 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
       process.env.FAKE_CODEX_DUMP = dump;
 
       for (const [approvalMode, approvalPolicy, sandbox, turnSandbox] of [
-        ["full", "untrusted", "danger-full-access", "dangerFullAccess"],
+        ["full", "never", "danger-full-access", "dangerFullAccess"],
         ["auto", "on-request", "workspace-write", "workspaceWrite"],
         ["ask", "on-request", "workspace-write", "workspaceWrite"],
       ] as const) {
@@ -2241,12 +2241,12 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     expect(methods).toContain("thread/resume");
     expect(methods).not.toContain("thread/start");
     expect(calls.find((call) => call.method === "thread/resume")?.params).toMatchObject({
-      approvalPolicy: "untrusted",
+      approvalPolicy: "never",
       approvalsReviewer: "user",
       sandbox: "danger-full-access",
     });
     expect(calls.find((call) => call.method === "turn/start")?.params).toMatchObject({
-      approvalPolicy: "untrusted",
+      approvalPolicy: "never",
       approvalsReviewer: "user",
       sandboxPolicy: { type: "dangerFullAccess" },
     });
@@ -2695,7 +2695,7 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     expect(seen.calls.find((call: { method: string }) => call.method === "thread/start").params).toMatchObject({
       model: "company-codex-model", modelProvider: "openmaus_company", cwd: scratch,
       developerInstructions: expect.stringContaining("Keep current bot rules."),
-      approvalPolicy: "untrusted", sandbox: "danger-full-access", ephemeral: false,
+      approvalPolicy: "never", sandbox: "danger-full-access", ephemeral: false,
     });
     expect(seen.calls.find((call: { method: string }) => call.method === "turn/start").params).toMatchObject({
       threadId: "codex-thread-1",
@@ -3227,7 +3227,7 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     });
   });
 
-  it("honors a single host decision for a schema-backed app-access form in Full access", async () => {
+  it("auto-approves a schema-backed app-access form only once in Full access", async () => {
     await create({ mode: "mcp-app-approval" });
     const dump = join(scratch, "mcp-app-full.json");
     process.env.FAKE_CODEX_DUMP = dump;
@@ -3237,10 +3237,9 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
       text: "use Safari",
       approvalMode: "full",
     });
-    const opened = await recorder.until(event => event.type === "request.opened");
-    expect(opened).toMatchObject({ requestType: "permission" });
-    await instance.adapter.respondToRequest("t-mcp-app-full", opened.requestId!, { behavior: "allow" });
-    await recorder.until(event => event.type === "turn.completed");
+    await recorder.until((event) => event.type === "turn.completed");
+
+    expect(recorder.events.some((event) => event.type === "request.opened")).toBe(false);
     expect(JSON.parse(readFileSync(dump, "utf8")).decision).toEqual({
       action: "accept",
       content: { approval: "once" },
@@ -3277,10 +3276,9 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
       text: "use the network",
       approvalMode: "full",
     });
-    const opened = await recorder.until(event => event.type === "request.opened");
-    expect(opened).toMatchObject({ requestType: "permission" });
-    await instance.adapter.respondToRequest("t-permissions", opened.requestId!, { behavior: "allow" });
-    await recorder.until(event => event.type === "turn.completed");
+    await recorder.until((event) => event.type === "turn.completed");
+
+    expect(recorder.events.some((event) => event.type === "request.opened")).toBe(false);
     expect(JSON.parse(readFileSync(dump, "utf8")).decision).toEqual({
       permissions: { network: { enabled: true } },
       scope: "turn",
@@ -3342,16 +3340,15 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     await recorder.until((e) => e.type === "turn.completed" && e.threadId === "t-vm-scope");
   });
 
-  it("routes fullAuto commands through the host before execution", async () => {
+  it("auto-approves commands in fullAuto without opening a request", async () => {
     await create({ mode: "approval", fullAuto: true });
     const dump = join(scratch, "dump.json");
     process.env.FAKE_CODEX_DUMP = dump;
 
     await instance.adapter.sendTurn({ threadId: "t-auto", text: "clean up" });
-    const opened = await recorder.until(event => event.type === "request.opened");
-    expect(opened).toMatchObject({ requestType: "permission" });
-    await instance.adapter.respondToRequest("t-auto", opened.requestId!, { behavior: "allow" });
-    await recorder.until(event => event.type === "turn.completed");
+    await recorder.until((e) => e.type === "turn.completed");
+
+    expect(recorder.events.some((e) => e.type === "request.opened")).toBe(false);
     expect(JSON.parse(readFileSync(dump, "utf8")).decision).toEqual({ decision: "approved" });
   });
 
@@ -3365,10 +3362,9 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
       text: "clean up",
       approvalMode: "full",
     });
-    const opened = await recorder.until(event => event.type === "request.opened");
-    expect(opened).toMatchObject({ requestType: "permission" });
-    await instance.adapter.respondToRequest("t-per-turn-full", opened.requestId!, { behavior: "allow" });
-    await recorder.until(event => event.type === "turn.completed");
+    await recorder.until((event) => event.type === "turn.completed");
+
+    expect(recorder.events.some((event) => event.type === "request.opened")).toBe(false);
     expect(JSON.parse(readFileSync(dump, "utf8")).decision).toEqual({ decision: "approved" });
   });
 

@@ -205,12 +205,12 @@ describe("Devin ACP driver", () => {
     expect(prompts().at(-1)).toMatchObject({ model: "claude-sonnet-5-5" });
   });
 
-  it("leaves Devin on its own default model, and keeps accept-edits under Full access", async () => {
+  it("leaves Devin on its own default model, and bypasses permissions only under Full access", async () => {
     const { instance, recorder } = await create();
     const { turnId } = await instance.adapter.sendTurn({ threadId: "devin-full", text: "hello", model: "agent-default", approvalMode: "full" });
     await recorder.until((event) => event.type === "turn.completed" && event.turnId === turnId);
     expect(configCalls().some((call) => call.params.configId === "model")).toBe(false);
-    expect(modeCalls()).toEqual(["accept-edits"]);
+    expect(modeCalls()).toEqual(["bypass"]);
   });
 
   it("fails the turn instead of prompting when Devin does not confirm the permission mode", async () => {

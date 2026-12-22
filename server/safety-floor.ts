@@ -708,11 +708,3 @@ export function floorVerdict(command: string, platform: NodeJS.Platform = proces
   const reading = floorReading(command, platform, home);
   return reading.read ? reading.verdict : null;
 }
-
-/** Reuse the shell reader for explicit file destinations; ordinary command text is never a path. */
-export function shellOperations(line: string, windows: boolean) {
-  return lex(line, windows).commands.map(({ words, writes }) => {
-    const i = commandIndex(words, () => {});
-    return { program: i < 0 ? "" : programName(words[i] ?? "").toLowerCase(), args: words.slice(i + 1), writes };
-  });
-}

@@ -168,12 +168,12 @@ describe("Command Code ACP driver", () => {
     expect(launchCount()).toBe(afterFirst + 1);
   });
 
-  it("leaves Command Code on its own default model, and keeps the default permission mode under Full access", async () => {
+  it("leaves Command Code on its own default model, and runs Bypass Permissions only under Full access", async () => {
     const { instance, recorder } = await create();
     const { turnId } = await instance.adapter.sendTurn({ threadId: "command-code-full", text: "hello", model: "agent-default", approvalMode: "full" });
     await recorder.until((event) => event.type === "turn.completed" && event.turnId === turnId);
     expect(configCalls().some((call) => call.method === "session/set_config_option" && call.params.configId === "model")).toBe(false);
-    expect(configCalls().filter((call) => call.method === "session/set_mode").map((call) => call.params.modeId)).toEqual(["default"]);
+    expect(configCalls().filter((call) => call.method === "session/set_mode").map((call) => call.params.modeId)).toEqual(["bypass"]);
     expect(prompts().at(-1)).toMatchObject({ model: "deepseek/deepseek-v4.1-flash" });
   });
 

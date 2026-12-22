@@ -40,7 +40,7 @@ export function safetyFloorOn(): boolean {
 
 export interface FloorBlock {
   /** `unreadable`: a command the floor could not read where nobody can be asked instead. */
-  rule: FloorRule | "unreadable" | "chief";
+  rule: FloorRule | "unreadable";
   label: string;
   /** The line a person sees. */
   line: string;
@@ -156,10 +156,6 @@ export function shellCommandOfToolCall(input: Record<string, unknown>): string |
 
 /** For a runtime about to run a tool call without asking anyone: the block, already logged, or null. An unreadable
  * command is refused too, since such a runtime has no card to fall back on. */
-export type HostedToolCheck = (botId: string, threadId: string, action: import("./chief-actions.ts").Action) => string | undefined;
-let hostedToolCheck: HostedToolCheck | undefined;
-export function bindHostedToolCheck(check: HostedToolCheck) { hostedToolCheck = check; }
-
 export function floorBlockForToolCall(call: {
   threadId: string;
   botId?: string;
@@ -168,8 +164,6 @@ export function floorBlockForToolCall(call: {
   summary?: string;
   input: Record<string, unknown>;
 }): FloorBlock | null {
-  const reason = call.botId && hostedToolCheck?.(call.botId, call.threadId, { tool: call.tool, input: call.input });
-  if (reason) return { rule: "chief", label: "主控确认", line: "需要主控对话确认", reason };
   const found = finding(shellCommandOfToolCall(call.input));
   if (found.state === "clear") return null;
   appendDecision(DATA_DIR, {

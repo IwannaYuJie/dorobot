@@ -49,7 +49,7 @@ import { codexBackgroundProviderArgs, codexBackgroundRoute, runCodexBackgroundRo
 import { augmentedPath } from "../env-path.ts";
 import { classifyError, computeBackoff, interruptibleDelay, RETRY_MAX_ATTEMPTS } from "./retry.ts";
 import { appendNative } from "./native.ts";
-import { permissionLaunchCwd, shellRequest } from "./permission-command.ts";
+import { answersAlone, permissionLaunchCwd, shellRequest } from "./permission-command.ts";
 import { commandSummary, toolDetailPreview } from "../tool-summary.ts";
 import { codexDeveloperInstructions, codexWorkspaceContext, syncCodexInstructions } from "./codex-instructions.ts";
 import { volatileContextNote, withContextNote } from "./prompt-split.ts";
@@ -165,12 +165,12 @@ function namedApprovalParams(mode: Exclude<ApprovalMode, "custom">): CodexApprov
   if (mode === "full") {
     return {
       thread: {
-        approvalPolicy: "untrusted",
+        approvalPolicy: "never",
         approvalsReviewer: "user",
         sandbox: "danger-full-access",
       },
       turn: {
-        approvalPolicy: "untrusted",
+        approvalPolicy: "never",
         approvalsReviewer: "user",
         sandboxPolicy: { type: "dangerFullAccess" },
       },
@@ -512,7 +512,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       const { threadId } = turn;
       const approvalMode: ApprovalMode = turn.approvalMode ?? (config.fullAuto ? "full" : "ask");
       turn = perTurnCustomMcp(turn);
-
+      let autoAcceptPermissions = approvalMode === "full";
       const chatgptTurn = ownLogin &&
         decodeCodexSelection(turn.model || models.default).modelProvider === OFFICIAL_CODEX_PROVIDER;
       const route: CodexRoute = plan ? "plan" : chatgptTurn ? "own" : "other";
@@ -894,6 +894,13 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
               ? { permissions: allow ? grantedPermissions(params.permissions) : {}, scope: "turn" }
               : { decision: allow ? (legacy ? "approved" : "accept") : legacy ? "denied" : "decline" };
         const shell = method === "execCommandApproval" || method === "item/commandExecution/requestApproval" ? params.command : undefined;
+        if (autoAcceptPermissions && isPermission && answersAlone(shell)) {
+          return send({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: permissionResult(true),
+          });
+        }
         const requestId = newId();
         const summary =
           isAdditionalPermission
@@ -936,7 +943,6 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           requestType: isQuestion ? "question" : "permission",
           tool,
           summary, ...mcpAppApprovalText(mcpAppApproval),
-          ...(tool === "edit" ? { writes: [params.grantRoot, ...Object.keys(params.changes ?? {})].filter((p): p is string => typeof p === "string") } : {}),
           ...shellRequest(shell, params.cwd ?? (
             !params.threadId || params.threadId === codexThreadId ? commandCwd : undefined
           )),
@@ -1362,7 +1368,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         }
         // Codex's `never` means "do not ask to escalate", not "grant every requested permission":
         // only Full may synthesize approvals.
-
+        autoAcceptPermissions = approvalMode === "full";
         const selection: { model?: string | null; modelProvider: string | null; serviceTier?: string } = routed
           ? { model: turn.model, modelProvider: routedProvider }
           : config.authMode === "chatgpt-plan"

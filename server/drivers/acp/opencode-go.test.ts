@@ -1222,7 +1222,7 @@ describe("OpenCode access to folders OpenMaus owns", () => {
     }
   });
 
-  it.each(["ask", "full"] as const)("keeps OpenCode folder rules for %s turns", async (approvalMode) => {
+  it.each([["ask", false], ["full", true]] as const)("sets OpenCode's folder policy for %s turns", async (approvalMode, full) => {
     const scratch = mkdtempSync(join(tmpdir(), "omb-opencode-permission-"));
     const dump = join(scratch, "env.json");
     const driver = createOpenCodeDriver(async () => catalog("opencode/big-pickle"));
@@ -1240,7 +1240,10 @@ describe("OpenCode access to folders OpenMaus owns", () => {
       await instance.adapter.sendTurn({ threadId: "t-permission", botId: "bot-7", text: "read the attachment", model: "opencode/big-pickle", approvalMode });
       expect(await recorder.until((event) => event.type === "turn.completed")).toMatchObject({ ok: true });
       const policy = JSON.parse((JSON.parse(readFileSync(dump, "utf8")) as { env: Record<string, string> }).env.OPENCODE_PERMISSION);
-      expect(policy["*"]).toBeUndefined();
+      if (full) {
+        expect(policy).toMatchObject({ "*": "allow", external_directory: "allow" });
+        return;
+      }
       expect(JSON.parse(readFileSync(dump, "utf8")).env.OPENCODE_DISABLE_PROJECT_CONFIG).toBeUndefined();
       expect(policy.bash).toBe("ask");
       expect(Object.entries(policy.external_directory)).toEqual([

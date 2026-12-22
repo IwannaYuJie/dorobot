@@ -57,8 +57,7 @@ import { createRoomTurnLevels } from "./room-turn-level.ts";
 import { createSignInSettle } from "./host/sign-in-settle.ts"; import { createPersonLanguages, THIS_COMPUTER } from "./host/person-languages.ts"; import "./server-line-packs.ts"; import { conversationLanguage, serverLine, setConversationLanguage } from "./server-lines.ts";
 import { RoomMemberLock } from "./room-member-lock.ts";
 import { approvalHeldNote, approvalHeldReason, approvalModeForOrigin, autoVerdict, deliverFullAccessApproval, undeliveredApprovalTool } from "./auto-approve.ts"; import { readsOwnFiles } from "./own-file-reads.ts";
-import { chiefAction, routeAction, type Action } from "./chief-actions.ts";
-import { bindHostedToolCheck, bindSafetyFloor, denyAtSafetyFloor, heldAtSafetyFloor, safetyFloorOn } from "./safety-floor-gate.ts";
+import { bindSafetyFloor, denyAtSafetyFloor, heldAtSafetyFloor, safetyFloorOn } from "./safety-floor-gate.ts";
 import { CommandAllowlistStore, commandAllowlistCandidate } from "./command-allowlist.ts";
 import { providerMcpTool, providerToolAllowKey } from "./provider-tool-allow.ts";
 import type { CommandAllowlistCandidate, CommandAllowlistResponse } from "../shared/command-allowlist.ts";
@@ -3468,26 +3467,6 @@ function assignedMode(own: ApprovalMode, parent: ApprovalMode, target: BotRecord
 function automaticPermission(event: Extract<RuntimeEvent, { type: "request.opened" }>): boolean {
   return event.requestType === "permission" && !event.questions?.length && personalTools(event.threadId);
 }
-
-// Only a first-party chat reply in the main conversation can confirm a specific action.
-function checkChiefAction(botId: string, threadId: string, action: Action) {
-  const bot = store.bot(botId);
-  if (!bot) return;
-  const request = directRequestOwners.get(threadId);
-  const chief = !!bot.chiefOfStaff || (!store.bots.some(other => other.chiefOfStaff && !other.hidden)
-    && (chiefLevel(bot) || store.bots.length === 1));
-  const direct = !!request?.personLine && request.kind === "person" && personalTools(threadId)
-    && !store.groupByThread(threadId) && !isInternalTurn(threadId);
-  const workspace = store.taskByThread(botId, threadId)?.cwd || bot.cwd || workspaceDir(botId);
-  const history = direct && chief ? store.activePath(threadId) : [];
-  const i = history.findLastIndex(m => m.id === request?.messageId && m.role === "user");
-  const line = history[i];
-  const previous = i > 0 ? history.slice(0, i).findLast(m => m.kind === "text") : undefined;
-  return chiefAction(action, { workspace, chief, direct,
-    previous: previous?.role === "bot" ? previous.text : undefined,
-    answer: line && !line.relay && !line.relayed && !line.fromApp && !line.peerAsk ? line.text : undefined });
-}
-bindHostedToolCheck(checkChiefAction);
 
 function personalTools(threadId: string): boolean {
   const request = directRequestOwners.get(threadId);
@@ -7144,20 +7123,6 @@ bus.subscribe((event: RuntimeEvent) => {
         break;
       }
       if (asker && proactive.fence.answers(event, asker, pushMessage)) break;
-      if (asker && event.requestId) {
-        const reason = checkChiefAction(asker.id, event.threadId, {
-          tool: permission ? event.tool : "ask_user", writes: event.writes,
-          input: event.command ?? { command: event.commandLine },
-        });
-        if (reason) {
-          if (!permission) confirmWithChief(asker, event.threadId, event.requestId,
-            event.questions?.map(q => [q.question, ...q.options.map(o => o.label)].join(" · ")).join("\n") || event.summary);
-          void answerRequest(event.threadId, event.providerInstanceId ?? asker.modelSelection.instanceId,
-            event.requestId, permission || event.questions?.some(q => q.custom === false) ? "deny" : "answer", reason);
-          pushMessage({ role: "bot", kind: "activity", tool: { name: reason, ok: false } });
-          break;
-        }
-      }
       if (permission && asker && event.requestId && requestOwner?.autoApproveTools?.length) {
         const relayDecision = matchThreadAccessAutoApproveTool(requestOwner.autoApproveTools, {
           tool: event.tool,
@@ -14252,10 +14217,6 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
               throw Object.assign(new Error("the internal capability belongs to a different conversation"), { status: 403 });
             }
           }
-        }
-        if (method === "POST") {
-          const reason = checkChiefAction(internalSender.id, internalCapability.threadId, routeAction(path, body));
-          if (reason) throw Object.assign(new Error(reason), { status: 403 });
         }
         return body;
       };
