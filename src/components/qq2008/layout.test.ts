@@ -70,6 +70,7 @@ afterEach(() => {
   history.replaceState(null, "", "/");
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 it("follows only the classic theme and keeps the modern preference after a restart", () => {
@@ -105,15 +106,48 @@ it("orders each contact once and ignores locked history in recents", () => {
   expect(friendList(parts, true)).toEqual([other, bot]);
 });
 
-async function drawFriends(others: Bot[] = []) {
+async function drawFriends(others: Bot[] = [], connected = false) {
   const dispatch = vi.fn();
   const running = { ...bot, tasks: [{ threadId: "main", title: "Main", createdAt: 10, busy: true }] };
   await act(async () => root.render(h(StoreContext, {
-    value: { state: { ...initialState, bots: [running, ...others] }, dispatch, refreshInstances: vi.fn(), refreshModels: vi.fn(), flushBotPatches: vi.fn() },
+    value: { state: { ...initialState, connected, bots: [running, ...others] }, dispatch, refreshInstances: vi.fn(), refreshModels: vi.fn(), flushBotPatches: vi.fn() },
     children: h(QQProfileProvider, { children: h(Sidebar, { open: true, onClose: vi.fn() }) }),
   })));
   return { dispatch, footer: host.querySelector<HTMLElement>(".qq-footer")! };
 }
+
+function expectLamp(online: boolean) {
+  const lamp = host.querySelector(".qq-lamp")!;
+  expect(lamp.hasAttribute("data-off")).toBe(!online);
+  expect(lamp.parentElement!.textContent).toBe(online ? "在线" : "连接中");
+}
+
+it("keeps the classic lamp online through a short interruption and cancels the timeout", async () => {
+  vi.useFakeTimers();
+  await drawFriends([], true);
+  await drawFriends([], false);
+  expectLamp(true);
+  act(() => { vi.advanceTimersByTime(1_999); });
+  expectLamp(true);
+  await drawFriends([], true);
+  act(() => { vi.advanceTimersByTime(2_000); });
+  expectLamp(true);
+});
+
+it("shows connecting at two seconds on a fresh interruption and recovers immediately", async () => {
+  vi.useFakeTimers();
+  await drawFriends();
+  expectLamp(false);
+  await drawFriends([], true);
+  expectLamp(true);
+  await drawFriends([], false);
+  act(() => { vi.advanceTimersByTime(1_999); });
+  expectLamp(true);
+  act(() => { vi.advanceTimersByTime(1); });
+  expectLamp(false);
+  await drawFriends([], true);
+  expectLamp(true);
+});
 
 it("keeps all three visible specialists in the heading when switching to recent contacts", async () => {
   const other = { ...bot, id: "second", name: "Recent peer", chiefOfStaff: false, singleWindowMode: false };

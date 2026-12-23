@@ -592,6 +592,7 @@ import {
 } from "./bot-visibility.ts";
 import { describeBrand, loadBrand } from "./brand.ts";
 import { deliverSseFrame, openSseHeartbeat } from "./sse-fanout.ts";
+import { createBotBroadcasts } from "./host/bot-broadcasts.ts";
 import { PhoneSecretBridge, PhoneSecretSubmissionRegistry } from "./phone-secret.ts";
 // Keep these two last, so loading the route table leaves module start-up order as is.
 import { gzipTunnelReplies, json, onJsonBody, parsedBodyOf, readBody } from "./harness/http.ts";
@@ -4395,7 +4396,7 @@ const handoffTicks = createHandoffTicks(), coordinator: Coordinator = createCoor
       for (const threadId of directThreadIds) {
         settleTrackedRequest(threadId);
         const bot = store.botByThread(threadId);
-        if (bot) broadcast({ kind: "bot", bot: wireBot(bot) });
+        if (bot) botBroadcasts.changed(bot.id);
       }
       // Node changes are the release signal for messages parked behind a settled coordination: no later turn.completed arrives.
       if (directThreadIds.size > 0) drainQueuedSends();
@@ -4972,6 +4973,10 @@ function pageIfThreadChanged(id: string, threadId: string) {
   sentThreads.set(id, threadId);
   return messagePage(threadId, DEFAULT_PAGE);
 }
+const botBroadcasts = createBotBroadcasts((id) => {
+  const bot = store.bot(id);
+  if (bot) broadcastNow({ kind: "bot", bot: { ...wireBot(bot), ...pageIfThreadChanged(id, bot.threadId) } });
+});
 store.onChange((change) => {
   if (change.type !== "message" && change.type !== "message.patch" && change.type !== "thread" && change.type !== "sections") forgetVisibility();
   if (change.type === "bot" || change.type === "bot.deleted" || change.type === "thread.deleted") temporaryGrants.reconcile();
@@ -5011,13 +5016,14 @@ store.onChange((change) => {
       break;
     case "bot": {
       const bot = store.bot(change.botId);
-      if (bot) broadcast({ kind: "bot", bot: { ...wireBot(bot), ...pageIfThreadChanged(bot.id, bot.threadId) } });
+      if (bot) botBroadcasts.changed(bot.id);
       if (bot) for (const group of store.groups.filter((candidate) => candidate.memberIds.includes(bot.id))) settleRoomFloor(group);
       break;
     }
     case "bots.order": broadcast({ kind: "bots.order", botIds: store.bots.map((bot) => bot.id) }); break;
     case "groups.order": broadcast({ kind: "groups.order", groupIds: store.groups.map((group) => group.id) }); break;
     case "bot.deleted":
+      botBroadcasts.flush();
       sentThreads.delete(change.botId);
       try { commandAllowlist.clear(change.botId); mcpServersHost.botDeleted(change.botId); logins.forgetBot(change.botId); }
       catch { console.error("[command-allowlist] Could not remove deleted bot's saved rules."); }
@@ -5112,6 +5118,7 @@ const { streams: sseClients, ...teamPresence } = createTeamPresenceHost<SseClien
 
 let audienceChangedAt = 0;
 function audienceChanged(): void {
+  botBroadcasts.flush();
   audienceChangedAt = lastSeq;
   browserLive.recheck();
   for (const client of sseClients) {
@@ -5232,7 +5239,16 @@ function scheduleTaskBoardBroadcast() {
 }
 
 /** `adminOnly` frames are withheld from client sessions, live and on replay; a `person`'s frames reach only their streams. */
-function broadcast(payload: Record<string, unknown>, options: { adminOnly?: boolean; person?: string } = {}) {
+type BroadcastOptions = { adminOnly?: boolean; person?: string };
+function broadcast(payload: Record<string, unknown>, options?: BroadcastOptions) {
+  if (payload.kind === "bot" && !options) {
+    const bot = payload.bot as WireBot;
+    if (!("messages" in bot)) return botBroadcasts.changed(bot.id);
+  }
+  botBroadcasts.ordered(() => broadcastNow(payload, options));
+}
+
+function broadcastNow(payload: Record<string, unknown>, options: BroadcastOptions = {}) {
   // Close stale email streams before any further workspace data is delivered.
   sessions.recheckMembership();
   const seq = ++lastSeq;
@@ -5777,7 +5793,7 @@ const cacheKeepWarm = createCacheKeepWarm({
   book: bookForkUsage,
   changed: ({ threadId }) => {
     const bot = store.botByThread(threadId);
-    if (bot) broadcast({ kind: "bot", bot: wireBot(bot) });
+    if (bot) botBroadcasts.changed(bot.id);
   },
 });
 cacheKeepWarmStatus = (threadId) => cacheKeepWarm.status(threadId);
@@ -16613,6 +16629,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     }
 
     if (method === "GET" && path === "/api/events") {
+      botBroadcasts.flush();
       const threadScope = auth.kind === "session" ? auth.threadScope : undefined;
       const pushKey = threadScope ? undefined : phoneKey(auth);
       const close = openSseHeartbeat(res, {
@@ -17380,6 +17397,7 @@ function runtimeHoldsRoot(threadId: string): boolean {
 const gracefulShutdown = createGracefulShutdown({
   cleanup: [
     () => {
+      botBroadcasts.close();
       limitClock.stop();
       followupsReady = false;
       companyShutdown = true;

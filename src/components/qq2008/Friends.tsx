@@ -5,6 +5,7 @@ import { t } from "@/lib/i18n";
 import { resolveSingleWindowThreadId } from "@/state/thread-navigation";
 import { useStoreDispatch, useStoreSelector } from "@/state/store-select";
 import type { Bot } from "@/state/store";
+import { useReconnecting } from "../LiveConnectionStrip";
 import { SearchResults } from "../SearchResults";
 import { SidebarBookmarksButton, SidebarFooterNav } from "../SidebarFooterNav";
 import { SidebarProfileMenu } from "../SidebarProfileMenu";
@@ -40,6 +41,7 @@ export function QQFriends({ bots, row, query, onQuery, rooms, plus, liveCall, ch
   const name = useQQName();
   const chatting = useStoreSelector((s) => s.activeView === "chat");
   const connected = useStoreSelector((s) => s.connected);
+  const reconnecting = useReconnecting(!connected, true);
   const dispatch = useStoreDispatch();
   const input = useRef<HTMLInputElement>(null);
   const [section, setSection] = useState<Section | null>("friends");
@@ -62,7 +64,7 @@ export function QQFriends({ bots, row, query, onQuery, rooms, plus, liveCall, ch
         <QQAvatar size={54} />
         <div className="min-w-0">
           <div className="flex items-center gap-1"><Star size={17} fill="#ffdd56" stroke="#af7100" /><strong className="truncate">{name}</strong></div>
-          <div className="flex items-center gap-1"><i className="qq-lamp" data-off={!connected || undefined} />{connected ? "在线" : "连接中"}</div>
+          <div className="flex items-center gap-1"><i className="qq-lamp" data-off={reconnecting || undefined} />{reconnecting ? "连接中" : "在线"}</div>
         </div>
         <CloudSun className="qq-weather" aria-hidden="true" />
       </div>

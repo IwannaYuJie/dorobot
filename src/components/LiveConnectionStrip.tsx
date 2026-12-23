@@ -8,10 +8,22 @@ import { noteRefusedRequest } from "@/lib/session-ended";
 export const RECONNECTING_AFTER_MS = 2_000;
 export const CONNECTION_HELP_AFTER_MS = 20_000;
 
+export function useReconnecting(disconnected: boolean, initiallyVisible = false) {
+  const [late, setLate] = useState(disconnected && initiallyVisible);
+  useEffect(() => {
+    if (!disconnected) {
+      setLate(false);
+      return;
+    }
+    const timer = setTimeout(() => setLate(true), RECONNECTING_AFTER_MS);
+    return () => clearTimeout(timer);
+  }, [disconnected]);
+  return disconnected && late;
+}
+
 /** The live stream is down: replies and other people's messages wait until it is back. A blip shorter than a few
  * seconds says nothing; a Cloud asleep has its own strip. */
 export function LiveConnectionStrip({ connected, hydrated }: { connected: boolean; hydrated: boolean }) {
-  const [late, setLate] = useState(false);
   const [help, setHelp] = useState(false);
   const [online, setOnline] = useState(() => typeof navigator === "undefined" || navigator.onLine !== false);
   const [asleep, setAsleep] = useState(cloudAsleep);
@@ -25,20 +37,21 @@ export function LiveConnectionStrip({ connected, hydrated }: { connected: boolea
       window.removeEventListener("offline", off);
     };
   }, []);
+  const late = useReconnecting(!connected && !asleep && online);
   useEffect(() => {
-    setLate(false);
-    setHelp(false);
-    if (connected || asleep || !online) return;
     // The stream is a browser EventSource, so a refused handshake looks like any other drop. Ask the session endpoint
     // once it is late: an ended sign-in then shows the pairing page instead of "Connecting…" forever. Neither a sleeping
     // Cloud nor an offline device is woken just to ask.
-    const probe = setTimeout(() => noteRefusedRequest(), RECONNECTING_AFTER_MS);
-    const timer = setTimeout(() => setLate(true), RECONNECTING_AFTER_MS);
+    if (late) noteRefusedRequest();
+  }, [late]);
+  useEffect(() => {
+    setHelp(false);
+    if (connected || asleep || !online) return;
     const helpTimer = setTimeout(() => { setHelp(true); noteRefusedRequest(); }, CONNECTION_HELP_AFTER_MS);
-    return () => { clearTimeout(probe); clearTimeout(timer); clearTimeout(helpTimer); };
+    return () => clearTimeout(helpTimer);
   }, [connected, asleep, online]);
   if (asleep) return null;
-  const notice = !online ? "offline" : !connected && late && (hydrated || help) ? "reconnecting" : null;
+  const notice = !online ? "offline" : late && (hydrated || help) ? "reconnecting" : null;
   if (!notice) return null;
   return <div role="status" data-live-connection={notice} className="flex flex-wrap items-center justify-center gap-2 border-b border-hairline/40 bg-panel px-3 py-1.5 text-[13px] text-ink-secondary">
     {notice === "offline" ? <CloudOff size={14} className="shrink-0" aria-hidden="true" /> : <Loader2 size={14} className="shrink-0 animate-spin" aria-hidden="true" />}

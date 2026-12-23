@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { SessionRegistry } from "./sessions.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
+import { openSse } from "./testing/sse.ts";
 import { workerPort } from "./testing/worker-port.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -38,38 +39,6 @@ async function waitFor<T>(read: () => Promise<T | null | undefined> | T | null |
     if (Date.now() > deadline) return null;
     await new Promise((r) => setTimeout(r, 200));
   }
-}
-
-function openStream() {
-  const controller = new AbortController();
-  const frames: any[] = [];
-  const state: { hello: any } = { hello: null };
-  void (async () => {
-    try {
-      const res = await fetch(`${BASE}/api/events`, { headers: { authorization: `Bearer ${token}` }, signal: controller.signal });
-      const reader = res.body!.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        let end: number;
-        while ((end = buffer.indexOf("\n\n")) >= 0) {
-          const chunk = buffer.slice(0, end);
-          buffer = buffer.slice(end + 2);
-          for (const line of chunk.split("\n")) {
-            if (!line.startsWith("data: ")) continue;
-            const frame = JSON.parse(line.slice(6));
-            if (frame.kind === "hello") state.hello = frame;
-            else if (frame.kind !== "ping") frames.push(frame);
-          }
-        }
-      }
-    } catch {
-    }
-  })();
-  return { frames, ready: () => waitFor(() => state.hello, 10_000), close: () => controller.abort() };
 }
 
 posixOnly("a routine run's task on the event stream", () => {
@@ -131,18 +100,40 @@ posixOnly("a routine run's task on the event stream", () => {
     });
     expect(routine.status, JSON.stringify(routine.body)).toBe(201);
 
-    const stream = openStream();
+    const url = `${BASE}/api/events`;
+    const headers = { authorization: `Bearer ${token}` };
+    const stream = await openSse(url, headers);
     try {
-      expect(await stream.ready()).not.toBeNull();
+      const hello = await stream.until((frame) => frame.kind === "hello");
       expect((await api("POST", `/api/routines/${routine.body.routine.id}/run`)).status).toBeLessThan(300);
 
-      const finished = await waitFor(() => stream.frames.find((frame) =>
-        frame.kind === "routine.run" && ["completed", "failed"].includes(frame.run?.status)));
-      expect(finished, log.slice(-2_000)).not.toBeNull();
+      await stream.until((frame) =>
+        frame.kind === "routine.run" && ["completed", "failed"].includes(frame.run?.status), 30_000);
       const botFrames = stream.frames.filter((frame) => frame.kind === "bot" && frame.bot?.id === bot.id);
       expect(Math.max(...botFrames.map((frame) => (frame.bot.tasks ?? []).length))).toBeGreaterThan(1);
       expect(botFrames.filter((frame) => "messages" in frame.bot)).toEqual([]);
       expect(botFrames.every((frame) => frame.bot.threadId === bot.threadId)).toBe(true);
+      const running = stream.frames.find((frame) => frame.kind === "routine.run" && frame.run.status === "running");
+      const threadId = running.run.threadId;
+      const message = stream.frames.find((frame) => frame.kind === "message" && frame.threadId === threadId);
+      const startup = botFrames.filter((frame) => frame.seq < message.seq &&
+        frame.bot.tasks.some((task: { threadId: string }) => task.threadId === threadId));
+      expect(startup).toHaveLength(1);
+      expect(startup[0].seq).toBeLessThan(running.seq);
+      expect(running.seq).toBeLessThan(message.seq);
+      expect(startup[0].bot.tasks).toContainEqual(expect.objectContaining({
+        threadId, routineRunId: running.run.id, busy: true, unread: false,
+      }));
+
+      const replay = await openSse(url, { ...headers, "last-event-id": hello.cursor });
+      try {
+        expect((await replay.until((frame) => frame.kind === "hello")).resumed).toBe(true);
+        await replay.until((frame) => frame.seq === message.seq);
+        const startupFrames = (frames: typeof stream.frames) => frames.filter((frame) => frame.seq <= message.seq);
+        expect(startupFrames(replay.frames)).toEqual(startupFrames(stream.frames));
+      } finally {
+        replay.close();
+      }
     } finally {
       stream.close();
     }

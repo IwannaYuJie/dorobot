@@ -5,6 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { createBotBroadcasts } from "./host/bot-broadcasts.ts";
 import { deliverSseFrame, openSseHeartbeat, SSE_MAX_BUFFERED_BYTES, type SseFanoutClient } from "./sse-fanout.ts";
 
 type TestClient = SseFanoutClient & { drains: (() => void)[] };
@@ -24,6 +25,79 @@ function fakeClient(resOverrides: Partial<SseFanoutClient["res"]> = {}): TestCli
     },
   };
 }
+
+describe("bot broadcasts", () => {
+  it("sends one complete final task list to a slow client across a burst of five changes", async () => {
+    const tasks = Array.from({ length: 1_177 }, (_, i) => ({ threadId: String(i), title: "x".repeat(800) }));
+    const frames: string[] = [];
+    const client = fakeClient({
+      write(frame) {
+        client.res.writableLength += Buffer.byteLength(frame);
+        frames.push(frame);
+        return false;
+      },
+    });
+    const broadcasts = createBotBroadcasts((id) => {
+      const frame = `data: ${JSON.stringify({ kind: "bot", bot: { id, tasks } })}\n\n`;
+      deliverSseFrame(client, "bot", frame);
+    });
+    for (let i = 0; i < 5; i++) {
+      tasks[i].title = String(i).repeat(800);
+      broadcasts.changed("worker");
+    }
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(frames).toHaveLength(1);
+    expect(client.res.writableLength * 5).toBeGreaterThan(SSE_MAX_BUFFERED_BYTES);
+    expect(client.res.writableLength).toBeLessThan(SSE_MAX_BUFFERED_BYTES);
+    expect(client.abort).not.toHaveBeenCalled();
+    expect(JSON.parse(frames[0].slice(6)).bot).toEqual({ id: "worker", tasks });
+  });
+
+  it("keeps the first position of each bot and all intervening frames through microtasks", async () => {
+    const sent: string[] = [];
+    let version = 1;
+    const broadcasts = createBotBroadcasts((id) => sent.push(id + version));
+    broadcasts.ordered(() => sent.push("before"));
+    expect(sent).toEqual(["before"]);
+    broadcasts.changed("a");
+    broadcasts.ordered(() => sent.push("routine.run"));
+    broadcasts.changed("b");
+    broadcasts.ordered(() => sent.push("message"));
+    await Promise.resolve();
+    version++;
+    broadcasts.changed("a");
+    broadcasts.ordered(() => sent.push("message.patch"));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(sent).toEqual(["before", "a2", "routine.run", "b2", "message", "message.patch"]);
+  });
+
+  it("starts a new batch after a cursor boundary", async () => {
+    const sent: string[] = [];
+    const broadcasts = createBotBroadcasts((id) => sent.push(id));
+    broadcasts.changed("a");
+    broadcasts.flush();
+    expect(sent).toEqual(["a"]);
+    broadcasts.changed("a");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(sent).toEqual(["a", "a"]);
+  });
+
+  it("drains once on shutdown without leaving a scheduled broadcast", () => {
+    vi.useFakeTimers();
+    try {
+      const sent: string[] = [];
+      const broadcasts = createBotBroadcasts((id) => sent.push(id));
+      broadcasts.changed("a");
+      broadcasts.ordered(() => sent.push("message"));
+      broadcasts.close();
+      broadcasts.changed("b");
+      expect(sent).toEqual(["a", "message", "b"]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe("deliverSseFrame", () => {
   it("sends normally while write() returns true", () => {
