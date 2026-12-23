@@ -378,7 +378,7 @@ description: "The one way to hand work on: ask existing teammates a question or 
         cwd: {
           type: "string",
           maxLength: 1024,
-          description: "Absolute path of the folder this specialist's tools read and write in (for example /Users/me/Projects/site). It must already exist. Leave it out for the specialist's private workspace.",
+          description: "Absolute path of the folder this specialist's tools read and write in (for example /projects/site). It must already exist. Leave it out for the specialist's private workspace.",
         },
       },
       required: ["name"],

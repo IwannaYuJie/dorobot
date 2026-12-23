@@ -8,6 +8,35 @@
 [![Stack](https://img.shields.io/badge/TypeScript-React_19-3178C6?logo=typescript&logoColor=white)](package.json)
 [![Upstream](https://img.shields.io/badge/Upstream-OpenMausBot-1084fe)](https://github.com/milind-soni/OpenMausBot)
 
+## 一键安装
+
+下载 [GitHub 最新正式版](https://github.com/IwannaYuJie/dorobot/releases/latest) 并核对 SHA-256。包内已有 Node.js 和编译好的本地服务、网页界面，无需另外安装 Node.js、pnpm 或 Electron。
+
+**Windows x64** · 在 PowerShell 中运行
+
+```powershell
+irm https://raw.githubusercontent.com/IwannaYuJie/dorobot/main/install.ps1 | iex
+```
+
+打开 `%LOCALAPPDATA%\DoroBot`，双击 `DoroBot.cmd`。等窗口显示 `Listening` 后双击 `Pair.cmd`，打开它给出的本机登录链接。
+
+**macOS / Linux** · 在终端中运行（Apple 芯片、Intel Mac、Linux glibc x64 或 ARM64）
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/IwannaYuJie/dorobot/main/install.sh | bash
+```
+
+运行 `~/.local/share/dorobot/dorobot`，另开终端执行 `~/.local/share/dorobot/dorobot pair` 获取登录链接。Intel Mac 包不含本地向量嵌入组件。
+
+保持启动窗口开启，按 `Ctrl+C` 停止。默认仅监听本机 `127.0.0.1:8799`，请同时留出相邻的 `8800` 端口。需要更换端口时，在启动和配对命令中分别使用 `serve --port 9000` 和 `pair --port 9000`。
+
+**手动下载**　从 [Releases](https://github.com/IwannaYuJie/dorobot/releases/latest) 选择 `dorobot-windows-x64.zip` 或对应平台和架构的 `.tar.gz`，用 `Get-FileHash`、`shasum -a 256` 或 `sha256sum` 与同版 `SHA256SUMS.txt` 核对，再完整解压。在 `DoroBot` 目录中使用上述启动文件，macOS / Linux 可执行 `./dorobot` 和 `./dorobot pair`。
+
+- Windows SmartScreen 提示未签名时，确认来源和校验值无误后选「更多信息」→「仍要运行」。
+- macOS 首次运行受 Gatekeeper 限制时，确认来源和校验值无误后到「系统设置」→「隐私与安全性」为对应文件选择「仍要打开」。
+
+**升级**　先备份[数据目录](#数据目录说明)，停止程序后重跑同一条安装命令。可在安装前用环境变量 `DOROBOT_INSTALL_DIR` 改变程序目录，升级时沿用该值。脚本只覆盖包内文件，保留默认的 `~/.agent-data`、已有的 `~/.openmausbot` 或自定义数据目录。请将数据与程序分开存放。
+
 > [!IMPORTANT]
 > **个人项目说明与使用须知**
 >
@@ -77,6 +106,8 @@ DoroBot 延续上游 OpenMausBot「把多个 AI 代理放进本地聊天软件�
 ---
 
 ## 快速开始
+
+以下步骤供从源码构建使用。使用预编译包请见[一键安装](#一键安装)。
 
 ### 环境要求
 
@@ -182,6 +213,10 @@ dorobot/
 ---
 
 ## 开发与测试
+
+### 生成分发包
+
+在装有 Xcode 命令行工具、Node.js 24、npm 和 pnpm 的 macOS 上，安装锁定依赖并完成上面的前后端构建后，执行 `node scripts/build-portable.mjs`。脚本会下载并校验固定版本的 Node.js，按目标架构整理运行时依赖，在 `release/portable/` 生成五个压缩包和 `SHA256SUMS.txt`。
 
 常用开发与自检命令（均在仓库根目录执行，每条命令可直接复制运行）：
 
