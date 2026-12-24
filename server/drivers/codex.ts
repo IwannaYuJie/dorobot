@@ -190,6 +190,16 @@ function namedApprovalParams(mode: Exclude<ApprovalMode, "custom">): CodexApprov
   };
 }
 
+export function scopedCodexApproval(native: string[]): CodexApprovalParams {
+  const write = native.includes("native:workspace");
+  const mode = native.includes("native:command") ? "danger-full-access" : write ? "workspace-write" : "read-only";
+  const policy = { approvalPolicy: "never", approvalsReviewer: "user" };
+  return {
+    thread: { ...policy, sandbox: mode },
+    turn: { ...policy, sandboxPolicy: { type: mode === "danger-full-access" ? "dangerFullAccess" : write ? "workspaceWrite" : "readOnly" } },
+  };
+}
+
 function withResolvedSandbox(params: CodexApprovalParams, session: unknown): CodexApprovalParams {
   const requested = plainRecord(params.turn.sandboxPolicy);
   if (!requested) return params;
@@ -459,7 +469,9 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
 
     const sendTurn = async (turn: SendTurnInput) => {
       if (startupModelRefresh) await startupModelRefresh;
-      turn = { ...turn, toolScope: assertToolScopeSupported(DRIVER_KIND, turn.toolScope) };
+      if (!turn.nativeAccess) turn = { ...turn, toolScope: assertToolScopeSupported(DRIVER_KIND, turn.toolScope) };
+      const scoped = turn.nativeAccess;
+      const noEnvironment = turn.guestConfined || scoped && !scoped.includes("native:workspace") && !scoped.includes("native:command");
       const generation = planGeneration;
       const assertPlanCurrent = () => {
         if (disposed) throw new Error("This provider was removed. Select a connected account and send again.");
@@ -512,7 +524,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       const { threadId } = turn;
       const approvalMode: ApprovalMode = turn.approvalMode ?? (config.fullAuto ? "full" : "ask");
       turn = perTurnCustomMcp(turn);
-      let autoAcceptPermissions = approvalMode === "full";
+      let autoAcceptPermissions = !scoped && approvalMode === "full";
       const chatgptTurn = ownLogin &&
         decodeCodexSelection(turn.model || models.default).modelProvider === OFFICIAL_CODEX_PROVIDER;
       const route: CodexRoute = plan ? "plan" : chatgptTurn ? "own" : "other";
@@ -589,6 +601,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         const mountSelected = (name: string, mountName: string, server: McpServerSpec, approval: McpApprovalMode = "auto", forward: readonly string[] = []) => {
           const selected = scopedServer(name, mountName, server);
           if (selected) {
+            if (scoped && !turn.guestConfined) approval = "approve";
             selectedMcp.set(mountName, selected);
             selectedApprovals.set(mountName, approval);
             mountMcpServer(appServerArgs, env, mountName, selected, approval, literalEnvs.get(mountName), mountedNames, forward);
@@ -1347,7 +1360,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           }
         }
         // A Codex that did not take the overrides runs nothing for a guest.
-        if (turn.guestConfined && !codexShellDisabled(effectiveConfig)) {
+        if ((turn.guestConfined || scoped?.length === 0) && !codexShellDisabled(effectiveConfig)) {
           throw new Error(`This Codex could not turn its shell off, so it can't run this turn. Update Codex, or switch this bot to Claude.${turn.confinedWhy ? ` ${turn.confinedWhy}` : ""}`);
         }
         const stableInstructions = typeof turn.systemStable === "string" && typeof turn.systemVolatile === "string"
@@ -1360,7 +1373,9 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           codexWorkspaceContext(stableInstructions ?? turn.system ?? ""),
         );
         let approvalParams: CodexApprovalParams;
-        if (approvalMode === "custom") {
+        if (scoped) {
+          approvalParams = scopedCodexApproval(scoped);
+        } else if (approvalMode === "custom") {
           // Omitting these on a resumed thread would keep the previous named mode.
           approvalParams = customApprovalParams(effectiveConfig);
         } else {
@@ -1368,7 +1383,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         }
         // Codex's `never` means "do not ask to escalate", not "grant every requested permission":
         // only Full may synthesize approvals.
-        autoAcceptPermissions = approvalMode === "full";
+        autoAcceptPermissions = !scoped && approvalMode === "full";
         const selection: { model?: string | null; modelProvider: string | null; serviceTier?: string } = routed
           ? { model: turn.model, modelProvider: routedProvider }
           : config.authMode === "chatgpt-plan"
@@ -1382,11 +1397,12 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         if (cursor) {
           const resumeThread = () => request("thread/resume", {
             ...selectionConfig,
-            threadId: cursor,
+            threadId: cursor, excludeTurns: true,
             developerInstructions,
             model: selection.model,
             ...(selection.modelProvider ? { modelProvider: selection.modelProvider } : {}),
             ...approvalParams.thread,
+            ...(noEnvironment ? { environments: [] } : {}),
           });
           // An archived session is unarchived and resumed; if that fails it is rebuilt like a missing one.
           const resumeUnarchived = () => resumeThread().catch((error) => !archivedNativeCodexThread(error, cursor) ? Promise.reject(error)
@@ -1428,7 +1444,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
               model: selection.model,
               ...(selection.modelProvider ? { modelProvider: selection.modelProvider } : {}),
               ...approvalParams.thread,
-              ...(turn.guestConfined ? { environments: [] } : {}),
+              ...(noEnvironment ? { environments: [] } : {}),
               ephemeral: false,
             });
           let started;
@@ -1475,7 +1491,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             ...approvalParams.turn,
             // No environment: exec_command, apply_patch and view_image are refused (codex-cli 0.159.0).
             // Without the experimental API the field is rejected, not ignored.
-            ...(turn.guestConfined ? { environments: [] } : {}),
+            ...(noEnvironment ? { environments: [] } : {}),
             // Spread, not `effort ?? null`: codex-cli 0.146.0 treats null as absent (the thread keeps
             // its effort), rejects "", and thread/start takes no effort, so a thread keeps its last level.
             ...(turn.effort ? { effort: turn.effort } : {}), ...(selection.serviceTier ? { serviceTierForTurn: selection.serviceTier } : {}),

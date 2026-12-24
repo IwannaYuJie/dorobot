@@ -15,6 +15,23 @@ afterEach(() => {
 });
 
 describe("SelfUpdate UI components", () => {
+  it("shows just the current version without update controls when disabled", () => {
+    resetSelfUpdateStoreForTests({
+      status: {
+        currentVersion: "0.1.161-doro.110", currentBuild: 110, mode: "disabled",
+        canApply: false, phase: "idle", available: false, busyBots: [],
+      },
+    });
+    const settings = renderToStaticMarkup(createElement(SelfUpdateSettings));
+    expect(settings).toContain("v0.1.161-doro.110");
+    expect(settings).not.toContain("data-self-update");
+    expect(settings).not.toContain('data-settings-block="updates"');
+    const sidebar = renderToStaticMarkup(createElement(SidebarUpdateButton));
+    expect(sidebar).toContain("v0.1.161-doro.110");
+    expect(sidebar).not.toContain("data-sidebar-update");
+    expect(renderToStaticMarkup(createElement(SidebarUpdateButton, { iconOnly: true }))).toBe("");
+  });
+
   it("renders sidebar version quietly when up to date and lights red dot when update is available", () => {
     resetSelfUpdateStoreForTests({
       status: {

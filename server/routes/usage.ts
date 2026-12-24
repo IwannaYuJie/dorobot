@@ -1,4 +1,5 @@
 import { redactSecretsInText } from "../../shared/redact.ts";
+import type { PerfHost } from "../perf/perf-host.ts";
 import type { PriceList } from "../prices.ts";
 import type { RequestAuth } from "../request-auth.ts";
 import type { SpendState } from "../spend.ts";
@@ -24,6 +25,7 @@ export interface UsageRouteDeps {
   prices(): PriceList | null;
   budget(): SpendState | null;
   currency(): string;
+  byTurn: PerfHost["byTurn"];
   recorder: TraceServiceDeps["recorder"];
   messages: TraceServiceDeps["messages"];
   liveBot: TraceServiceDeps["liveBot"];
@@ -61,7 +63,7 @@ export function createUsageRoutes(deps: UsageRouteDeps): RouteHandler {
       const around = url.searchParams.get("at");
       if (around !== null && !/^\d{10,14}$/.test(around)) return json(res, 400, { error: "at must be a time in milliseconds" });
       await flushUsageLedger(deps.dataDir);
-      const found = await traces.detail(id, around === null ? null : Number(around), deps.canSee(auth));
+      const found = await traces.detail(id, around === null ? null : Number(around), deps.canSee(auth), deps.byTurn);
       res.setHeader("cache-control", "no-store");
       return found ? json(res, 200, found) : json(res, 404, { error: "no such trace" });
     }

@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { CoordinateBotsCall, HandoffView } from "./coordinator.ts";
 import { Store, toWireTask } from "./store.ts";
 import { createTemporaryToolGrants } from "./temporary-tool-grant.ts";
+import { turnAccess, type TurnAccess } from "./host/turn-access.ts";
 import { grantSchema } from "./temporary-tool-policy.ts";
 import { inspectTools } from "./temporary-tool-proxy.ts";
 import { noteGrantInput, takeGrantInput } from "./typed-sends.ts";
@@ -24,7 +25,7 @@ function fixture() {
   const threadId = task.threadId;
   const issuer = { botId: chief.id, threadId: chief.threadId, generation: "root" };
   const turn = { botId: bot.id, threadId, generation: "initial" };
-  const root = { ...issuer, id: "root", rootId: "root", status: "source", restarts: 0 } as unknown as HandoffView;
+  const root = { ...issuer, id: "root", rootId: "root", origin: { kind: "user" }, status: "source", restarts: 0 } as unknown as HandoffView;
   const node = { ...turn, id: "job", rootId: "root", parentId: "root", mode: "work", reply: "resume", status: "running", restarts: 0 } as unknown as HandoffView;
   const rows = new Map([[root.id, root], [node.id, node]]);
   const tools = [tool()];
@@ -34,11 +35,13 @@ function fixture() {
   const generation = new Map([[threadId, turn.generation], [chief.threadId, issuer.generation]]);
   type Deps = Parameters<typeof createTemporaryToolGrants>[0];
   const mint = vi.fn((binding: Parameters<Deps["mint"]>[0]) => "opaque-" + binding.generation);
-  const deps: Deps = { store, bot: id => store.bot(id), mounted: () => ({ vps: spec }), supported: () => true,
+  const access = new Map<string, TurnAccess>([[issuer.threadId, turnAccess({ bot_id: {}, routine_id: {}, excluded_targets: ["excluded"] },
+    { botId: chief.id, main: true, chief: true, ownerRequest: true })]]);
+  const deps: Deps = { store, access: t => access.get(t.threadId), bot: id => store.bot(id), mounted: () => ({ vps: spec }), supported: () => true,
     personal: () => false, active: t => generation.get(t.threadId) === t.generation, node: id => rows.get(id),
     open: async () => ({ request, close }), mint, retire, reset, origin: "http://127.0.0.1" };
   const manager = createTemporaryToolGrants(deps);
-  manager.begin(issuer, { typed: true, messageId: "typed", excluded: false });
+  manager.begin(issuer, { excluded: false });
   const call: CoordinateBotsCall = { botIds: [bot.id], message: "Check fixture", thread: "new", consult: false, rework: false, reply: "resume",
     temporary_tool_grant: { allow: ["mcp:vps:*"], targets: [target] } };
   const prepare = () => manager.prepare(issuer, call, bot.id);
@@ -48,11 +51,11 @@ function fixture() {
     manager.activate(draft, threadId, node, false);
   };
   const mount = () => {
-    const mounted = manager.mount(turn, node.id, bot.toolScope)!;
+    const mounted = manager.mount(turn, node.id)!;
     const binding = mint.mock.calls.at(-1)![0];
     return { mounted, binding, rpc: (message: unknown) => manager.respond(binding, "vps", message) };
   };
-  return { manager, deps, prepare, activate, mount, issuer, turn, threadId, root, node, call, task, store, chief, bot, generation, reset, retire, request, close, tools };
+  return { manager, rows, access, deps, prepare, activate, mount, issuer, turn, threadId, root, node, call, task, store, chief, bot, generation, reset, retire, request, close, tools };
 }
 
 it("freezes the full wildcard, isolates parallel threads and only serializes a summary", async () => {
@@ -63,13 +66,13 @@ it("freezes the full wildcard, isolates parallel threads and only serializes a s
   expect(f.manager.protectedTurn(f.threadId)).toBe(true);
   f.tools.push(tool("added"));
   const { mounted, rpc } = f.mount();
-  expect(mounted.scope?.deny).toEqual(["native:bash"]);
+  expect(Object.keys(mounted.custom)).toEqual(["vps"]);
   expect(f.bot.toolScope?.deny).toContain("mcp:vps:*");
   expect(JSON.stringify(mounted)).not.toContain("never-sent");
   expect(await rpc(list)).toMatchObject({ result: { tools: [tool()] } });
   expect(await rpc(invoke(target))).toMatchObject({ result: { content: [] } });
   expect(await rpc({ ...list, method: "tools/call", params: { name: "added" } })).toHaveProperty("error");
-  expect(f.manager.mount({ ...f.turn, threadId: f.bot.threadId }, "job", f.bot.toolScope)).toBeUndefined();
+  expect(f.manager.mount({ ...f.turn, threadId: f.bot.threadId }, "job")).toBeUndefined();
   const wire = toWireTask(f.task, selection());
   expect(wire.toolGrant).toEqual({ allow: ["mcp:vps:host_info"], targets: [target], expiresAt: expect.any(Number) });
   expect(wire).not.toHaveProperty("temporaryToolGrant");
@@ -77,43 +80,65 @@ it("freezes the full wildcard, isolates parallel threads and only serializes a s
   f.manager.revoke(f.threadId, "manual");
 });
 
-it("checks Chief authority, department, static scopes, installed catalog, key and service boundaries", async () => {
+it("freezes a mixed VPS catalog and only requires aliases on tools that declare them", async () => {
   const f = fixture();
-  f.chief.chiefOfStaff = false;
+  const docs = { name: "docs_list", inputSchema: { type: "object", properties: {} } };
+  f.request.mockImplementation(async method => method === "tools/list" ? { tools: [tool(), docs] } : { content: [] });
+  f.call.temporary_tool_grant = { allow: ["mcp:vps:docs_list"] };
+  expect((await f.prepare()).record.allow).toEqual(["mcp:vps:docs_list"]);
+  f.call.temporary_tool_grant = { allow: ["mcp:vps:*"] };
+  await expect(f.prepare()).rejects.toThrow("Missing explicit service target");
+  f.call.temporary_tool_grant.targets = [target];
+  await f.activate();
+  const { rpc } = f.mount();
+  expect(await rpc(list)).toMatchObject({ result: { tools: [tool(), docs] } });
+  expect(await rpc({ ...list, method: "tools/call", params: { name: "docs_list", arguments: {} } })).toHaveProperty("result");
+  expect(await rpc(invoke(target))).toHaveProperty("result");
+  expect(await rpc(invoke("excluded"))).toHaveProperty("error");
+  f.manager.revoke(f.threadId, "manual");
+});
+
+it("keeps built-in selectors on the host and never looks them up as custom servers", async () => {
+  const f = fixture();
+  const allow = ["mcp:agents:trigger", "mcp:agents:attach_file", "mcp:email:EMAIL_SEND_MESSAGE", "mcp:data:*"];
+  f.deps.mounted = () => { throw new Error("unexpected custom server"); };
+  f.call.temporary_tool_grant = { allow };
+  await f.activate();
+  expect(f.manager.activeRecord(f.threadId)?.allow).toEqual([...allow].sort());
+  expect(f.mount().mounted.custom).toEqual({});
+  expect(f.request).not.toHaveBeenCalled();
+  f.manager.revoke(f.threadId, "manual");
+});
+
+it("uses the issuer catalog for a recipient with no static tools and checks service ownership", async () => {
+  const f = fixture();
+  f.bot.mcpServers = [];
+  f.bot.toolScope = { allow: [] };
+  f.deps.mounted = bot => bot.id === f.chief.id ? { vps: spec } : Object.create(null);
+  await expect(f.prepare()).resolves.toBeTruthy();
+  f.deps.supported = () => false;
   await expect(f.prepare()).rejects.toThrow();
-  f.chief.chiefOfStaff = true;
-  f.bot.section = "another";
-  await expect(f.prepare()).rejects.toThrow();
-  f.bot.section = "";
-  f.bot.mcpServers = ["tavily", "x-search"];
-  await expect(f.prepare()).rejects.toThrow();
-  f.bot.mcpServers = ["vps"];
-  f.bot.toolScope = { allow: ["native:*"] };
-  await expect(f.prepare()).rejects.toThrow();
-  f.bot.toolScope = { deny: ["mcp:vps:*"] };
-  f.chief.toolScope = { deny: ["mcp:vps:other"] };
-  f.tools.push(tool("other"));
-  await expect(f.prepare()).rejects.toThrow();
-  f.chief.toolScope = undefined;
+  f.deps.supported = () => true;
   f.deps.personal = () => true;
   await expect(f.prepare()).rejects.toThrow();
   f.deps.personal = () => false;
-  f.deps.mounted = bot => bot === f.bot ? { vps: { ...spec, env: {} } } : { vps: spec };
-  await expect(f.prepare()).rejects.toThrow();
   f.deps.mounted = () => ({});
   await expect(f.prepare()).rejects.toThrow();
 });
 
 it("rejects unbounded operations, invalid durations and corporate aliases at creation and call time", async () => {
   const f = fixture();
-  for (const bad of [0, -1, 0.1, 241, "60"]) expect(grantSchema.safeParse({ ...f.call.temporary_tool_grant, ttl_minutes: bad }).success).toBe(false);
+  for (const bad of [0, -1, 0.1, 481, "60"]) expect(grantSchema.safeParse({ ...f.call.temporary_tool_grant, ttl_minutes: bad }).success).toBe(false);
   for (const bad of ["native:bash", "mcp:agents:*", "mcp:computer:*", "mcp:browser:*", "mcp:*:*"]) {
     expect(grantSchema.safeParse({ allow: [bad] }).success).toBe(false);
   }
   const blocked = ["bad name", "sample-pc ", "*"];
   for (const bad of blocked) expect(grantSchema.safeParse({ allow: ["mcp:vps:*"], targets: [target, bad] }).success).toBe(false);
   f.tools[0]!.inputSchema.required = [];
+  await expect(f.prepare()).resolves.toBeTruthy();
+  f.call.temporary_tool_grant!.targets = undefined;
   await expect(f.prepare()).rejects.toThrow();
+  f.call.temporary_tool_grant!.targets = [target];
   f.tools[0] = tool();
   f.call.temporary_tool_grant!.allow.push("mcp:vps:missing");
   await expect(f.prepare()).rejects.toThrow();
@@ -129,7 +154,7 @@ it("rejects unbounded operations, invalid durations and corporate aliases at cre
 it("accepts only a single new work assignment", async () => {
   const f = fixture();
   for (const patch of [{ botIds: ["a", "b"] }, { thread: "standing" }, { thread: "old" }, { consult: true },
-    { reply: "none" as const }, { groupId: "room" }, { answers: "job" }, { rework: true }]) {
+    { reply: "none" as const }, { groupId: "room" }, { answers: "job" }]) {
     await expect(f.manager.prepare(f.issuer, { ...f.call, ...patch }, f.bot.id)).rejects.toThrow();
   }
   expect(f.request).not.toHaveBeenCalled();
@@ -148,16 +173,19 @@ it("requires a fresh non-transferable human proof and rejects session shares or 
   expect(trustedGrantOwner({ kind: "session", scopes: ["admin"], via: "bearer", threadScope: {} } as unknown as RequestAuth, true)).toBe(false);
 });
 
-it("accepts only a matching root result resume, never an old generation, retry or second loan", async () => {
+it("accepts a verified owner resume without the earlier cache and rejects stale or outside turns", async () => {
   const f = fixture();
   const resumed = { ...f.issuer, generation: "resumed" };
   f.generation.set(resumed.threadId, resumed.generation);
-  const input = { typed: false, messageId: "typed", assignment: "root", resumed: true, excluded: false };
+  const input = { assignment: "root", resumed: true, excluded: false };
   f.manager.begin(resumed, input);
   await expect(f.prepare()).rejects.toThrow();
   await expect(f.manager.prepare(resumed, f.call, f.bot.id)).resolves.toBeTruthy();
   f.manager.begin(resumed, { ...input, excluded: true });
   await expect(f.manager.prepare(resumed, f.call, f.bot.id)).rejects.toThrow();
+  f.manager.begin(resumed, input);
+  await expect(f.manager.prepare(resumed, f.call, f.bot.id)).resolves.toBeTruthy();
+  f.root.origin = { kind: "outside" };
   f.manager.begin(resumed, input);
   await expect(f.manager.prepare(resumed, f.call, f.bot.id)).rejects.toThrow();
   f.bot.chiefOfStaff = true;
@@ -171,7 +199,7 @@ it("never activates a pending record on an enqueue failure, duplicate or wrong d
     const draft = await f.prepare();
     f.manager.pending(draft, f.threadId);
     expect(toWireTask(f.task, selection()).toolGrant).toBeUndefined();
-    expect(f.manager.mount(f.turn, "job", undefined)).toBeUndefined();
+    expect(f.manager.mount(f.turn, "job")).toBeUndefined();
     if (!duplicate) f.node.threadId = "other";
     expect(() => f.manager.activate(draft, f.threadId, f.node, duplicate)).toThrow();
     f.manager.discard(draft, f.threadId);
@@ -185,7 +213,7 @@ it("parks without credentials, rotates on resume, and never extends the original
   vi.useFakeTimers();
   await f.activate();
   const first = f.mount();
-  const expiry = Date.now() + 60 * 60_000;
+  const expiry = Date.now() + 120 * 60_000;
   f.node.status = "waiting";
   f.manager.reconcile();
   expect(f.retire).toHaveBeenCalledWith("opaque-initial");
@@ -200,7 +228,7 @@ it("parks without credentials, rotates on resume, and never extends the original
   expect(await second.rpc(list)).toHaveProperty("result");
   f.manager.beforeAddition(f.threadId, f.chief.id, f.chief.threadId, "job", "root");
   expect(f.task.temporaryToolGrant?.expiresAt).toBe(expiry);
-  vi.advanceTimersByTime(50 * 60_000);
+  vi.advanceTimersByTime(110 * 60_000);
   expect(f.task.temporaryToolGrant?.endReason).toBe("expired");
   expect(await second.rpc(list)).toHaveProperty("error");
 });
@@ -212,13 +240,13 @@ it("retires credentials and remembered decisions on terminal status, policy chan
     const { rpc } = f.mount();
     if (end === "policy") f.chief.chiefOfStaff = false;
     else if (end === "archive") f.task.archivedAt = Date.now();
-    else if (end === "message") f.manager.begin(f.turn, { typed: true, messageId: "next", excluded: false });
+    else if (end === "message") f.manager.begin(f.turn, { excluded: false });
     else if (end === "unverified") f.manager.unverifiedInput(f.threadId);
     else if (end === "unrelated") f.manager.beforeAddition(f.threadId, f.chief.id, "other", "job", "root");
     else f.node.status = end;
     f.manager.reconcile();
     expect(f.manager.granted(f.threadId)).toBe(false);
-    expect(f.reset).toHaveBeenCalledWith(f.bot.id, f.threadId);
+    expect(f.reset).toHaveBeenCalledWith(f.bot.id, f.threadId, true);
     expect(await rpc(invoke(target))).toHaveProperty("error");
   }
 });
@@ -271,7 +299,7 @@ it("closes on a hidden catalog, changed schema or unavailable proxy without retr
   expect(f.request.mock.calls.some(([method]) => method === "tools/call")).toBe(false);
 });
 
-it("T13 个人文件目录限制、独占上传、同任务续期和结束回收", async () => {
+it("T13 个人文件目录限制、独占上传、固定到期和结束回收", async () => {
   const { realpathSync, mkdtempSync, symlinkSync, rmSync, readFileSync, writeFileSync, mkdirSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
@@ -289,9 +317,8 @@ it("T13 个人文件目录限制、独占上传、同任务续期和结束回收
     for (const bad of ["../x", "..\\x", "/tmp/x", "C:\\secret", "a//b", "foo:bar", "CON.txt", "a/.. /other"]) expect(relativeFile(bad)).toBe(false);
     const f = fixture();
     f.deps.validRoot = () => true;
-    f.deps.folderAllowed = (_, alias, folder) => alias === target && folder === root;
     f.call.temporary_tool_grant = { allow: ["mcp:vps:read_file", "mcp:vps:upload_file", "mcp:vps:download_file", "mcp:vps:host_resources"],
-      targets: [target], directories: [{ alias: target, root }], renew: true };
+      targets: [target], directories: [{ alias: target, root }] };
     const catalog = [{ name: "run_command", inputSchema: { type: "object", properties: { alias: { type: "string" }, command: { type: "string" } }, required: ["alias", "command"] } }];
     f.deps.open = async () => ({ close: async () => {}, request: async (method, params) => {
       if (method === "tools/list") return { tools: catalog };
@@ -320,7 +347,7 @@ it("T13 个人文件目录限制、独占上传、同任务续期和结束回收
     const expires = f.task.temporaryToolGrant!.expiresAt;
     vi.advanceTimersByTime(31 * 60_000);
     await run("read_file", "new");
-    expect(f.task.temporaryToolGrant!.expiresAt).toBeGreaterThan(expires);
+    expect(f.task.temporaryToolGrant!.expiresAt).toBe(expires);
     f.node.status = "completed";
     f.manager.reconcile();
     expect(await run("read_file", "new")).toHaveProperty("error");
@@ -329,18 +356,64 @@ it("T13 个人文件目录限制、独占上传、同任务续期和结束回收
 
 it("已完成派单的返工重新核验主人、目录、设备和工具范围", async () => {
   const f = fixture();
-  f.deps.verified = () => true;
   f.deps.validRoot = () => true;
   await f.activate();
+  f.call.rework = true;
+  f.call.thread = f.threadId;
+  const busy = await f.prepare();
+  expect(() => f.manager.pending(busy, f.threadId)).toThrow("still active");
   f.node.status = "completed";
   f.manager.reconcile();
-  f.call.rework = true;
   const draft = await f.prepare();
-  expect(draft.record.grantId).not.toBe(f.task.temporaryToolGrant!.grantId);
+  f.manager.pending(draft, f.threadId);
+  expect(f.task.temporaryToolGrant?.grantId).toBe(draft.record.grantId);
+  f.manager.discard(draft, f.threadId);
+  f.call.thread = "new";
+  expect((await f.prepare()).record.grantId).not.toBe(f.task.temporaryToolGrant!.grantId);
   f.call.temporary_tool_grant!.ttl_minutes = 240;
-  await expect(f.prepare()).rejects.toThrow("范围已改变");
+  expect((await f.prepare()).ttl).toBe(240 * 60_000);
   delete f.call.temporary_tool_grant!.ttl_minutes;
   f.deps.validRoot = () => false;
-  await expect(f.prepare()).rejects.toThrow("返工需要");
+  await expect(f.prepare()).rejects.toThrow("Invalid owner request");
 });
 
+it("rechecks a second hop and rework against the direct parent, including its deadline", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  f.call.temporary_tool_grant = { allow: ["mcp:vps:*", "agents:coordinate_bots", "native:read"], targets: [target], ttl_minutes: 90 };
+  await f.activate();
+  const parent = f.manager.activeRecord(f.threadId)!;
+  f.access.set(f.threadId, turnAccess({ bot_id: {}, routine_id: {}, excluded_targets: [] },
+    { botId: f.bot.id, main: false, chief: false, ownerRequest: false, temporary: parent }));
+  f.manager.begin(f.turn, { excluded: false, assignment: f.node.id });
+  const worker = f.store.createBot({ name: "Worker" });
+  const issue = async (rework: boolean, ttl: number, allow: string[], targets = [target]) => {
+    const draft = await f.manager.prepare(f.turn, { ...f.call, botIds: [worker.id], rework,
+      temporary_tool_grant: { allow, targets, ttl_minutes: ttl } }, worker.id);
+    const task = f.store.createTask(worker.id, "Execution", false, undefined,
+      { botId: f.bot.id, threadId: f.threadId, name: f.bot.name, at: Date.now() })!;
+    const child = { ...f.node, id: task.threadId, botId: worker.id, parentId: f.node.id, threadId: task.threadId };
+    f.rows.set(child.id, child);
+    f.manager.pending(draft, child.threadId);
+    f.manager.activate(draft, child.threadId, child, false);
+    return child;
+  };
+  const first = await issue(false, 20, ["native:read"]);
+  first.status = "completed";
+  f.manager.reconcile();
+  vi.advanceTimersByTime(10 * 60000);
+  await expect(issue(true, 81, ["native:read"])).rejects.toThrow("deadline");
+  await expect(issue(true, 10, ["native:command"])).rejects.toThrow("Tool");
+  await expect(issue(true, 10, ["native:read"], ["other"])).rejects.toThrow("Target");
+  const second = await issue(true, 30, ["mcp:vps:host_info"]);
+  expect(f.manager.activeRecord(second.threadId)?.expiresAt).toBe(Date.now() + 30 * 60000);
+  f.manager.revoke(f.threadId, "manual");
+  expect(f.manager.granted(second.threadId)).toBe(false);
+});
+
+it("accepts a Chief self-thread grant only with the matching self address", async () => {
+  const f = fixture();
+  const own = { ...f.call, botIds: [f.chief.id], ownThread: {}, temporary_tool_grant: { allow: ["native:read"] } };
+  expect((await f.manager.prepare(f.issuer, own, f.chief.id)).record.allow).toEqual(["native:read"]);
+  await expect(f.manager.prepare(f.issuer, own, f.bot.id)).rejects.toThrow();
+});

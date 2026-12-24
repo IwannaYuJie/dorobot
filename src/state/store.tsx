@@ -243,6 +243,7 @@ export interface ThreadOpener {
   botId: string;
   name: string;
   delegationId?: string;
+  threadId?: string;
   at: number; burstId?: string;
 }
 

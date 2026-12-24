@@ -501,6 +501,23 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(existsSync(dump)).toBe(false);
   });
 
+  it("starts scoped turns without built-ins or approval proxy and exactly the selected MCP tool", async () => {
+    const dump = join(scratch, "scoped.json"); process.env.FAKE_CLAUDE_DUMP = dump;
+    await create("echo", { FAKE_CLAUDE_VERSION: "2.1.284" }, { tools: ["Read"] });
+    await instance.adapter.sendTurn({ threadId: "empty", text: "Fixture", nativeAccess: [], approvalMode: "full",
+      toolScope: { allow: ["mcp:agents:list_bots"] }, integrations: {
+        agents: { command: "node", args: ["agents"], env: {} }, browser: { command: "node", args: ["browser"], env: {} },
+      } });
+    await recorder.until(e => e.type === "turn.completed");
+    const { argv, mcpConfig } = JSON.parse(readFileSync(dump, "utf8"));
+    expect(argv[argv.indexOf("--tools") + 1]).toBe("");
+    expect(argv[argv.indexOf("--permission-mode") + 1]).toBe("dontAsk");
+    expect(argv[argv.indexOf("--allowedTools") + 1]).toBe("mcp__agents__list_bots");
+    expect(argv).toContain("--strict-mcp-config");
+    expect(argv).not.toContain("--permission-prompt-tool");
+    expect(Object.keys(mcpConfig.mcpServers)).toEqual(["agents"]);
+  });
+
   it("gates every eligible MCP mount while preserving guest and instance restrictions", async () => {
     const dump = join(scratch, "scope-mcp.json"); process.env.FAKE_CLAUDE_DUMP = dump;
     await create("echo", { FAKE_CLAUDE_VERSION: "2.1.284" }, { tools: ["Read"], disallowedTools: ["Write"] });

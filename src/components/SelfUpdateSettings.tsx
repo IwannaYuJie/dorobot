@@ -36,7 +36,14 @@ export function SelfUpdateSettings() {
   }, []);
 
   const currentVersion = status?.currentVersion || appVersion();
-  const currentBuild = status?.currentBuild ?? 0;
+  if (!status || status.mode === "disabled") {
+    return (
+      <p className="px-4 text-[13px] leading-5 text-ink-secondary">
+        {t("settings.selfUpdate.currentTitle")} {t("settings.selfUpdate.currentLine", { version: currentVersion })}
+      </p>
+    );
+  }
+  const currentBuild = status.currentBuild;
   const phase = status?.phase ?? "idle";
   const isActive = applying || ACTIVE_PHASES.has(phase);
   const available = status?.available === true;

@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   canonicalManifestPayload,
@@ -80,7 +80,7 @@ describe("self-update core verification & mode detection", () => {
     const { privateKey, publicKey } = makeKeyPair();
     const unsigned: UnsignedUpdateManifest = {
       schemaVersion: 1,
-      channel: "preview",
+      channel: "friends",
       version: "0.1.161-doro.46",
       build: 46,
       publishedAt: "2026-11-29T10:00:00Z",
@@ -97,6 +97,23 @@ describe("self-update core verification & mode detection", () => {
     expect(() => parseAndVerifyManifest({ ...signed, build: 47 }, { publicKeyPem: publicKey })).toThrow(SelfUpdateError);
     expect(() => parseAndVerifyManifest({ ...signed, url: "https://evil.test/x.tgz" }, { publicKeyPem: publicKey })).toThrow(SelfUpdateError);
     expect(() => parseAndVerifyManifest({ ...signed, signature: "" }, { publicKeyPem: publicKey })).toThrow(SelfUpdateError);
+  });
+
+  it("leaves the update feed off by default and checks a configured URL", async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 503 }));
+    const options = {
+      dataDir: makeTempDir("omb-su-custom-"), currentVersion: "0.1.161-doro.110",
+      fetchImpl, getBusyBots: () => [], requestRestart: () => {},
+    };
+    const service = createSelfUpdateService({ ...options, env: {} });
+    expect(await service.check()).toMatchObject({ mode: "disabled", canApply: false, available: false });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    service.dispose();
+    const url = "https://example.org/manifest.json";
+    const custom = createSelfUpdateService({ ...options, env: { OMB_UPDATE_FEED_URL: url } });
+    await expect(custom.check()).rejects.toMatchObject({ code: "fetch_failed" });
+    expect(fetchImpl).toHaveBeenCalledWith(url, expect.anything());
+    custom.dispose();
   });
 
   it("enables canApply strictly in writable launcher mode and blocks systemd/electron/git modes", () => {
@@ -139,7 +156,7 @@ describe("self-update core verification & mode detection", () => {
 
     const manifest = signManifest({
       schemaVersion: 1,
-      channel: "preview",
+      channel: "friends",
       version: "0.1.161-doro.109-preview",
       build: 109,
       publishedAt: "2026-11-29T10:30:00Z",

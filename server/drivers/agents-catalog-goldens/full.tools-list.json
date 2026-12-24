@@ -1,6 +1,37 @@
 {
   "tools": [
     {
+      "name": "set_bot_access",
+      "description": "Chief main conversation only. Get, set or clear permanent access for exactly one bot_id or routine_id.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "get",
+              "set",
+              "clear"
+            ]
+          },
+          "bot_id": {
+            "type": "string"
+          },
+          "routine_id": {
+            "type": "string"
+          },
+          "access": {
+            "type": "object",
+            "description": "allow, targets and directories as in temporary_tool_grant."
+          }
+        }
+      }
+    },
+    {
       "name": "tool_result_read",
       "description": "Read a missing portion of an oversized agents-tool result using the saved id and next offset from its notice. Returns at most 16,000 characters, only from this bot in this conversation. Use only when the preview is insufficient; do not load every page by default. Results expire after one hour, on app restart, or under cache pressure. This never reruns the original action.",
       "inputSchema": {
@@ -181,24 +212,24 @@
             "required": [
               "allow"
             ],
-            "description": "Chief only, for the person's own chat. One new work thread, reply resume. Lend installed custom tools for this assignment only. VPS requires exact personal host aliases. Defaults to 60 minutes. Rework rechecks the same owner request, completed assignment and unchanged scope.",
+            "description": "New or rework by thread ID, reply resume. Default 120 min, parent cap.",
             "properties": {
               "allow": {
                 "type": "array",
                 "items": {
                   "type": "string"
                 },
-                "description": "Selectors such as mcp:vps:host_info. A wildcard freezes the current list and fails if any entry is unavailable."
+                "description": "mcp:server:tool or mcp:server:*, native:read/workspace/command/web/image, agents:coordinate_bots, shared_computer, browser."
               },
               "targets": {
                 "type": "array",
                 "items": {
                   "type": "string"
-                }
+                },
+                "description": "Host aliases, computer IDs or instance numbers."
               },
               "directories": {
                 "type": "array",
-                "description": "For VPS read_file, download_file and upload_file, one exact personal directory per target named by the owner. Queries: host_status, host_resources, host_services.",
                 "items": {
                   "type": "object",
                   "additionalProperties": false,
@@ -216,13 +247,9 @@
                   }
                 }
               },
-              "renew": {
-                "type": "boolean",
-                "description": "Extend only during this active assignment within its unchanged scope."
-              },
               "ttl_minutes": {
                 "type": "integer",
-                "maximum": 240
+                "maximum": 480
               }
             }
           },
@@ -415,6 +442,53 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "temporary_tool_grant": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "allow"
+            ],
+            "description": "New or rework by thread ID, reply resume. Default 120 min, parent cap.",
+            "properties": {
+              "allow": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "mcp:server:tool or mcp:server:*, native:read/workspace/command/web/image, agents:coordinate_bots, shared_computer, browser."
+              },
+              "targets": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Host aliases, computer IDs or instance numbers."
+              },
+              "directories": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "alias",
+                    "root"
+                  ],
+                  "properties": {
+                    "alias": {
+                      "type": "string"
+                    },
+                    "root": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "ttl_minutes": {
+                "type": "integer",
+                "maximum": 480
+              }
+            }
+          },
           "title": {
             "type": "string",
             "description": "The thread's name: one short line, at most 80 characters, specific enough to tell it apart from the others (for example \"QA: PR #412 login fix\")."
@@ -787,7 +861,7 @@
           },
           "cwd": {
             "type": "string",
-            "description": "Absolute path of the folder this specialist's tools read and write in (for example /projects/site). It must already exist. Leave it out for the specialist's private workspace."
+            "description": "Absolute path of the folder this specialist's tools read and write in (for example /Users/me/Projects/site). It must already exist. Leave it out for the specialist's private workspace."
           }
         },
         "required": [

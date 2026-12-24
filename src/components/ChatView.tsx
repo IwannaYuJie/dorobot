@@ -12,7 +12,7 @@ import { AlertTriangle, Archive, ChevronLeft, ChevronRight, Monitor, RefreshCw, 
 import { WorkingDots } from "@/components/WorkingIndicator";
 import { BookmarkAction, ChatBusyContext, CopyButton, MESSAGE_ROW, MessageActions, messageActionClass, ReplyAction } from "@/components/MessageActions";
 import { ReactAction, ReactionChips } from "@/components/Reactions";
-import { replyAndCopy, useBotMessageMenu, userMessageMenu } from "@/components/message-menu";
+import { replyAndCopy, turnTraceTarget, useBotMessageMenu, userMessageMenu } from "@/components/message-menu";
 import { forkMessageItem, ForkLinks } from "@/components/ForkMessage";
 import { useSpeech } from "@/lib/tts/useSpeech";
 import { localSystemVoiceActive } from "@/lib/local-voice";
@@ -95,11 +95,11 @@ import { CallRecordRow } from "./CallRecordRow";
 import { AttachmentGallery, collectMessageFiles, replyAttachmentGroup, splitMessageAttachments } from "./AttachmentGallery";
 import { ScreenFrame } from "./ScreenFrame";
 import { CompactionChip, DigestChip } from "./DigestChip";
+import { TraceDialog } from "./usage/TraceView";
 import { RenameTitle } from "./RenameTitle"; import { ChatHeadRole, chiefOfStaffBadge } from "./BotRole";
 import { BotActivityPicker } from "./TaskPicker"; import { ChatHeadPill } from "./ChatHeadPill"; import { HeaderShare } from "./bot-access/HeaderShare"; import { ThreadPresenceFaces } from "./TeamPresence"; import { useStoreRef } from "@/state/store-ref"; import { sameFields, useStoreDispatch, useStoreSelector } from "@/state/store-select"; import { sameDrawnBots } from "@/lib/drawn-bots";
 import { ELEVATED_FLOAT, ELEVATED_HOVER } from "./elevated";
 import { ModelPicker } from "./ModelPicker";
-import { TemporaryToolGrant } from "./TemporaryToolGrant";
 import { ChatHeaderMenu, ChatMoreMenu } from "./ChatMoreMenu"; import { TeamOwnHelperHeader, TeamPrivateFirstLine, TeamPrivateHeader, TeamSharedHeader } from "./TeamPrivateChatsLine"; import { ownChatStarted } from "@/state/team-chats";
 import { useChatFindRequests, useChatFindShortcut } from "@/lib/chat-find";
 import { requestThreadBookmarks, useThreadBookmarksDrawerRequests } from "@/lib/bookmark-drawer";
@@ -359,6 +359,8 @@ const Bubble = memo(function Bubble({
   const [expanded, setExpanded] = useState(false), [folded, setFolded] = useState(false);
   const focusedSearch = focus?.messageId === message.id && Boolean(focus.matchText);
   const [viewRaw, setViewRaw] = useState(false);
+  const [tracing, setTracing] = useState(false);
+  const traceTarget = turnTraceTarget(threadId, message, Boolean(peer));
   const speech = useSpeech();
   const speaking = speech.messageId === message.id && speech.status !== "idle";
   const rawText = peer ? peer.body : botLineText(message);
@@ -396,6 +398,7 @@ const Bubble = memo(function Bubble({
     canSpeak: message.kind === "text" && !peer,
     viewRaw,
     onToggleRaw: () => setViewRaw((raw) => !raw),
+    onViewTrace: traceTarget ? () => setTracing(true) : undefined,
     onRegenerate: !busy ? onRegenerate : undefined,
     pin: remoteClient ? undefined : { pinned, onToggle: () => dispatch({ type: "updateTask", botId, threadId, patch: { pinnedMessageId: pinned ? "" : message.id } }) },
     bookmark: !message.id.startsWith("optimistic-") ? { bookmarked: Boolean(primaryMessageBookmark), onOpen: () => openMessageBookmark() } : undefined,
@@ -826,6 +829,7 @@ const Bubble = memo(function Bubble({
       <ReactionChips threadId={threadId} message={message} bots={bots} align={user ? "end" : "start"} canReact={canReact} />
       {peer && expanded && peerLong && <PeerOpenedActions peer={peer} bots={bots} botId={botId} botName={botName} onFold={() => { setExpanded(false); setFolded(true); }} />}
       <ForkLinks kind="bot" ownerId={botId} threadId={threadId} messageId={message.id} phone={phone} />
+      {tracing && traceTarget && <TraceDialog id={traceTarget.id} at={traceTarget.at} onClose={() => setTracing(false)} />}
       {forks.length > 1 && (
         <div className="mt-1 flex items-center gap-0.5 pr-1 text-[12px] text-ink-secondary">
           <button
@@ -1489,7 +1493,6 @@ export const ChatView = memo(function ChatView({ bot: profile, inForkPanel = fal
       <GlassBar edge="top" fade={!remoteClient} className="z-[25]">
       {classic ? <QQSignature bot={bot} instances={state.instances} onOpen={openProfile} /> : header}
 
-      {currentTask?.toolGrant && <TemporaryToolGrant botId={bot.id} task={currentTask} />}
       {(advanced || remoteClient) && <BotActivityPicker bot={bot} />}{privateChat && team && <TeamPrivateFirstLine key={team.id} team={team} />}
       {routineExecution && <div className="mx-5 mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-hairline/40 bg-inset px-3 py-2 text-[12px] text-ink-secondary">
         <span className="min-w-0 flex-1 truncate">{t("routines.executionDetails", { name: routineExecution.routineName })}</span>
@@ -1618,7 +1621,7 @@ export const ChatView = memo(function ChatView({ bot: profile, inForkPanel = fal
           <JumpToLatestButton onClick={jumpToLatest} className="pointer-events-auto bottom-2" />
         </div>
       )}
-      <BotExchangeLine botId={bot.id} />
+      <BotExchangeLine botId={bot.id} threadId={bot.threadId} />
       <LiveCallBar bot={bot} />
       {canWrite === false ? (
         <NewConversationInstead bot={bot} onNew={() => dispatch({ type: "newTask", botId: bot.id })} />

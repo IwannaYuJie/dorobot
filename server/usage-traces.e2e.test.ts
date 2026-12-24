@@ -17,18 +17,27 @@ it("traces a person's message to the Chief through the teammate it delegated to 
     const chief = (await cli("new-bot", "--name", "Clive", "--section", "Leadership")).bot;
     const researcher = (await cli("new-bot", "--name", "Researcher", "--section", "Engineering")).bot;
     await api(`/api/bots/${chief.id}`, { chiefOfStaff: true, managedSections: ["Engineering"], acknowledgePeerScope: true }, "PATCH");
+    writeFileSync(join(session.info.dataDir, "turn-access.json"), JSON.stringify({ bot_id: {
+      [researcher.id]: { allow: ["mcp:agents:list_room_targets", "mcp:agents:list_bots", "mcp:agents:list_rooms"] },
+    } }));
     writeFileSync(join(session.info.dataDir, "room-plan.json"), JSON.stringify({
       [chief.id]: { steps: [{ arguments: { bot_ids: [researcher.id], message: "Compare the pricing pages" } }], reply: "Assigned", resumeReply: "Pricing compared" },
       [researcher.id]: { steps: [{ tool: "list_bots", arguments: {} }, { tool: "list_rooms", arguments: {} }], reply: "Two pages compared" },
     }));
-    await cli("send", "--bot", chief.id, "--task", chief.activeTaskId, "--text", "Launch the new pricing page by Friday");
+    const pair = await api("/api/auth/pairing", { scopes: ["admin", "client"] });
+    const { token } = await api("/api/auth/pair", { code: pair.code, label: "Owner fixture" });
+    const response = await fetch(session.info.url + "/api/bots/" + chief.id + "/messages", {
+      method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + token },
+      body: JSON.stringify({ threadId: chief.activeTaskId, text: "Launch the new pricing page by Friday", sendId: "fixture-owner-send" }),
+    });
+    expect(response.status).toBe(202);
     expect((await cli("wait", "--bot", chief.id, "--task", chief.activeTaskId, "--timeout", "30")).status).toBe("settled");
     const today = new Date().toISOString().slice(0, 10);
     const settled = async () => {
       const list: TraceList = await api(`/api/usage/traces?from=${today}&to=${today}`, undefined, "GET");
       // A teammate's reply can cost its requester a one-word check (runtime/status-reply.ts), booked like any side job as a root
       // of its own: the person's message is the one root they started.
-      const own = list.roots.filter((one) => one.source === "owner");
+      const own = list.roots.filter((one) => one.source === "person");
       const root = own.length === 1 && !own[0]!.running ? own[0]! : null;
       if (!root) return null;
       const detail: TraceDetail = await api(`/api/usage/traces/${encodeURIComponent(root.id)}?at=${root.startedAt}`, undefined, "GET");
@@ -40,13 +49,14 @@ it("traces a person's message to the Chief through the teammate it delegated to 
     await expect.poll(settled, { timeout: 20_000, interval: 250 }).toBeTruthy();
     const { list, root, detail } = (await settled())!;
     expect(root).toMatchObject({
-      title: "Launch the new pricing page by Friday", source: "owner", timed: true, running: false, errors: 0,
+      title: "Launch the new pricing page by Friday", source: "person", timed: true, running: false, errors: 0,
       bots: [{ id: chief.id, name: "Clive" }, { id: researcher.id, name: "Researcher" }],
     });
     for (const other of list.roots.filter((one) => one.id !== root.id)) expect(other).toMatchObject({ source: "bot", tools: 0, bots: [{ id: chief.id, name: "Clive" }] });
     const sum = (key: "tools" | "steps" | "input" | "output") => list.roots.reduce((total, one) => total + one[key], 0);
     expect(list.totals).toMatchObject({ tools: sum("tools"), steps: sum("steps"), input: sum("input"), output: sum("output") });
 
+    expect(detail.timing).toMatchObject({ running: false, ms: { total: expect.any(Number), model: expect.any(Number) } });
     const [first] = detail.turns;
     expect(first).toMatchObject({ kind: "turn", botId: chief.id, threadId: chief.activeTaskId, timed: true, status: "ok" });
     const nested = first!.children.filter((child): child is TraceTurn => child.kind === "turn");

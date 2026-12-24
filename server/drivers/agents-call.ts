@@ -392,11 +392,10 @@ export async function callTool(called: string, input: Json, context: ToolCallCon
     if (canonical.done_when === undefined) canonical.done_when = args.doneWhen;
     const ids = canonical.bot_ids;
     const grant = canonical.temporary_tool_grant;
-    if (grant && typeof grant === "object" && ("renew" in grant && typeof grant.renew !== "boolean" ||
-        "directories" in grant && !Array.isArray(grant.directories))) return { text: "临时权限续期和目录参数无效。", isError: true };
     if (grant !== undefined && (!grant || typeof grant !== "object" || Array.isArray(grant) || !Array.isArray(ids) || ids.length !== 1 ||
-        canonical.thread !== "new" || canonical.group_id != null || canonical.consult || canonical.reply === "none" || canonical.answers !== undefined)) {
-      return { text: "temporary_tool_grant requires one teammate, new work, thread new and reply resume.", isError: true };
+        (canonical.thread !== "new" && !(canonical.rework === true && canonical.thread && canonical.thread !== "standing")) ||
+        canonical.group_id != null || canonical.consult || canonical.reply === "none" || canonical.answers !== undefined)) {
+      return { text: "temporary_tool_grant requires one teammate, reply resume and thread new or rework by thread ID.", isError: true };
     }
     const optional = (key: string, type: "boolean" | "string") => canonical[key] === undefined || typeof canonical[key] === type;
     const usable = Array.isArray(ids) && ids.length > 0 && ids.every((id) => typeof id === "string")
@@ -589,6 +588,10 @@ export async function callTool(called: string, input: Json, context: ToolCallCon
     }
     return { text: `Closed ${thread}. ${r.archived === true ? "It was archived already, so it stays out of the person's sidebar, with a note that you closed it." : "It stays in the person's sidebar, idle, with a note that you closed it."}` };
   }
+  if (name === "set_bot_access") {
+    const r = await api("/api/internal/bot-access", { method: "POST", body: JSON.stringify(args) });
+    return { text: JSON.stringify(r), isError: !!r.error };
+  }
   if (name === "start_thread") {
     const title = String(args.title ?? "").trim();
     const message = String(args.message ?? "").trim();
@@ -606,6 +609,7 @@ export async function callTool(called: string, input: Json, context: ToolCallCon
       }
       body.modelSelection = { instanceId: fields.instanceId.trim(), model: fields.model.trim(), ...(typeof fields.effort === "string" ? { effort: fields.effort.trim() } : {}) };
     }
+    if (args.temporary_tool_grant !== undefined) body.temporary_tool_grant = args.temporary_tool_grant;
     if (args.report_back === true) body.reportBack = true;
     const r = await api("/api/internal/threads", { method: "POST", body: JSON.stringify(body) });
     if (r.error && r.state !== "failed") return { text: `Couldn't open that thread: ${String(r.error)}`, isError: true };

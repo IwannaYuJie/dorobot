@@ -92,7 +92,7 @@ const settle = async () => {
 };
 const render = (shown: Bot = { ...pepper, busy: true }, passBotId = true) => flushSync(() => view.render(createElement(HandoffExchangeHost, {
   bot: shown,
-  children: createElement("main", { "data-chat": "" }, createElement(BotExchangeLine, passBotId ? { botId: shown.id } : {}), createElement("textarea")),
+  children: createElement("main", { "data-chat": "" }, createElement(BotExchangeLine, passBotId ? { botId: shown.id, threadId: shown.threadId } : {}), createElement("textarea")),
 })));
 const line = () => host.querySelector<HTMLButtonElement>("[data-bot-exchange]");
 const summary = () => host.querySelector<HTMLButtonElement>("[data-bot-exchange-summary]");
@@ -108,17 +108,199 @@ async function openExchange() {
 }
 
 describe("the bot exchange line", () => {
-  it("binds the compact revoke button to the assignment thread, never the helper's current chat", async () => {
-    helper.tasks = [{ threadId: "work-1", toolGrant: { allow: ["mcp:vps:host_info"], targets: ["sample-host"], expiresAt: Date.now() + 60_000 } }] as Bot["tasks"];
+  it("folds active temporary access into the summary pill and binds revoke to the assignment thread, never the helper's current chat", async () => {
+    helper.tasks = [{ threadId: "work-1", title: "", createdAt: 0, openedBy: { botId: "pepper", name: "Pepper", threadId: "chat-1", at: 0 }, toolGrant: { allow: ["mcp:vps:host_info"], targets: ["sample-host"], expiresAt: Date.now() + 60_000 } }] as Bot["tasks"];
     try {
       render();
       await settle();
-      const revoke = host.querySelectorAll<HTMLButtonElement>("[data-tool-grant] button")[1]!;
+      // Default collapsed: single summary pill with subtle grant count, no flat yellow bar outside
+      expect(summary()).not.toBeNull();
+      expect(summary()!.querySelector("[data-bot-exchange-grants-badge]")!.textContent).toBe("1 access");
+      expect(host.querySelector("[data-tool-grant]")).toBeNull();
+
+      flushSync(() => summary()!.click());
+      const revoke = host.querySelector<HTMLButtonElement>("[data-tool-grant-revoke]")!;
       expect(revoke.textContent).toBe("Revoke now");
       flushSync(() => revoke.click());
       await settle();
       expect(fixture.api).toHaveBeenCalledWith("/api/bots/engineer/tasks/work-1/tool-grant/revoke", { method: "POST" });
       expect(host.querySelector("[data-tool-grant]")).toBeNull();
+      // With 1 exchange remaining and 0 grants left, collapses back to the plain single-exchange pill
+      expect(summary()).toBeNull();
+      expect(line()!.getAttribute("data-bot-exchange")).toBe("h1");
+    } finally { delete helper.tasks; }
+  });
+
+  it("merges 3 exchanges + 3 grants into one folded summary pill, expands both sections, and preserves details & exchange navigation", async () => {
+    setLocale("zh");
+    const now = Date.now();
+    current = job([
+      root(),
+      handoff({ id: "h1", botId: "engineer", botName: "Engineer", threadId: "work-1", createdAt: now - 120_000 }),
+      handoff({ id: "h2", botId: "designer", botName: "Designer", threadId: "work-2", createdAt: now - 90_000 }),
+      handoff({ id: "h3", botId: "reviewer", botName: "Reviewer", threadId: "work-3", createdAt: now - 60_000 }),
+    ]);
+    helper.tasks = [{ threadId: "work-1", title: "", createdAt: 0, openedBy: { botId: "pepper", name: "Pepper", threadId: "chat-1", at: 0 }, toolGrant: { allow: ["mcp:h3-autodl:inspect_board"], targets: ["autodl-gpu"], expiresAt: now + 41 * 60_000 } }] as Bot["tasks"];
+    designer.tasks = [{ threadId: "work-2", title: "", createdAt: 0, openedBy: { botId: "pepper", name: "Pepper", threadId: "chat-1", at: 0 }, toolGrant: { allow: ["mcp:tavily:tavily_search"], targets: [], expiresAt: now + 120 * 60_000 } }] as Bot["tasks"];
+    reviewer.tasks = [{ threadId: "work-3", title: "", createdAt: 0, openedBy: { botId: "pepper", name: "Pepper", threadId: "chat-1", at: 0 }, toolGrant: { allow: ["mcp:tavily:tavily_extract"], targets: [], expiresAt: now + 120 * 60_000 } }] as Bot["tasks"];
+    try {
+      render();
+      await settle();
+      expect(summary()).not.toBeNull();
+      expect(summary()!.textContent).toContain("3 个协作进行中 · Engineer、Designer 等");
+      expect(summary()!.querySelector("[data-bot-exchange-grants-badge]")!.textContent).toBe("3 项权限");
+      expect(host.querySelectorAll("[data-tool-grant]")).toHaveLength(0);
+
+      flushSync(() => summary()!.click());
+      expect(popover()).not.toBeNull();
+      expect(host.querySelectorAll("[data-bot-exchange]")).toHaveLength(3);
+      expect(host.querySelector("[data-tool-grants-section]")).not.toBeNull();
+      const grantRows = host.querySelectorAll("[data-tool-grant]");
+      expect(grantRows).toHaveLength(3);
+      expect(grantRows[0]!.textContent).toContain("Engineer");
+      expect(grantRows[0]!.textContent).toContain("H3-AUTODL");
+      expect(grantRows[0]!.textContent).toContain("剩余 41 分钟");
+
+      // Expand details on the first grant row
+      flushSync(() => grantRows[0]!.querySelector<HTMLButtonElement>("[data-tool-grant-toggle]")!.click());
+      const details = grantRows[0]!.querySelector("[data-tool-grant-details]")!;
+      expect(details.textContent).toContain("来自Pepper · 仅限本次任务");
+      expect(details.textContent).toContain("autodl-gpu");
+      expect(details.textContent).toContain("mcp:h3-autodl:inspect_board");
+      expect(details.textContent).toContain("无法撤销");
+    } finally {
+      delete helper.tasks;
+      delete designer.tasks;
+      delete reviewer.tasks;
+    }
+  });
+
+  it("lists unmatched active grants alongside matched exchange grants without duplication", async () => {
+    setLocale("zh");
+    const now = Date.now();
+    current = job([
+      root(),
+      handoff({ id: "h1", botId: "engineer", botName: "Engineer", threadId: "work-1", createdAt: now - 60_000 }),
+      handoff({ id: "h2", botId: "designer", botName: "Designer", threadId: "work-2", status: "completed", finishedAt: now - 10_000, createdAt: now - 50_000 }),
+    ]);
+    helper.tasks = [{ threadId: "work-1", title: "", createdAt: 0, openedBy: { botId: "pepper", name: "Pepper", threadId: "chat-1", at: 0 }, toolGrant: { allow: ["mcp:vps:host_info"], targets: ["node-a"], expiresAt: now + 30 * 60_000 } }] as Bot["tasks"];
+    designer.tasks = [{ threadId: "work-2", title: "", createdAt: 0, openedBy: { botId: "pepper", name: "Pepper", threadId: "chat-1", at: 0 }, toolGrant: { allow: ["mcp:tavily:tavily_search"], targets: [], expiresAt: now + 45 * 60_000 } }] as Bot["tasks"];
+    reviewer.tasks = [{ threadId: "work-orphan", title: "", createdAt: 0, openedBy: { botId: "pepper", name: "Pepper", threadId: "chat-1", at: 0 }, toolGrant: { allow: ["mcp:pansou:pansou_search"], targets: [], expiresAt: now + 15 * 60_000 } }] as Bot["tasks"];
+    try {
+      render();
+      await settle();
+      expect(summary()!.querySelector("[data-bot-exchange-grants-badge]")!.textContent).toBe("3 项权限");
+      flushSync(() => summary()!.click());
+      expect(host.querySelectorAll("[data-bot-exchange]")).toHaveLength(1);
+      const keys = Array.from(host.querySelectorAll("[data-tool-grant]")).map((el) => el.getAttribute("data-tool-grant-key"));
+      expect(keys).toEqual(["engineer:work-1", "reviewer:work-orphan", "designer:work-2"]);
+    } finally {
+      delete helper.tasks;
+      delete designer.tasks;
+      delete reviewer.tasks;
+    }
+  });
+
+  it("renders a single foldable pill when 0 exchanges remain but unexpired grants exist, and disappears after all are revoked", async () => {
+    setLocale("zh");
+    const now = Date.now();
+    current = job([root()]);
+    helper.tasks = [{ threadId: "work-1", title: "", createdAt: 0, openedBy: { botId: "pepper", name: "Pepper", threadId: "chat-1", at: 0 }, toolGrant: { allow: ["mcp:h3-autodl:inspect_board"], targets: [], expiresAt: now + 20 * 60_000 } }] as Bot["tasks"];
+    designer.tasks = [{ threadId: "work-2", title: "", createdAt: 0, openedBy: { botId: "pepper", name: "Pepper", threadId: "chat-1", at: 0 }, toolGrant: { allow: ["mcp:tavily:tavily_search"], targets: [], expiresAt: now + 50 * 60_000 } }] as Bot["tasks"];
+    try {
+      render({ ...pepper, busy: false });
+      await settle();
+      expect(summary()).not.toBeNull();
+      expect(summary()!.textContent).toBe("2 项临时权限 · Engineer、Designer");
+      expect(host.querySelector("[data-tool-grant]")).toBeNull();
+
+      flushSync(() => summary()!.click());
+      expect(host.querySelectorAll("[data-bot-exchange]")).toHaveLength(0);
+      expect(host.querySelectorAll("[data-tool-grant]")).toHaveLength(2);
+
+      // Revoke first grant
+      flushSync(() => host.querySelectorAll<HTMLButtonElement>("[data-tool-grant-revoke]")[0]!.click());
+      await settle();
+      expect(fixture.api).toHaveBeenCalledWith("/api/bots/engineer/tasks/work-1/tool-grant/revoke", { method: "POST" });
+      expect(host.querySelectorAll("[data-tool-grant]")).toHaveLength(1);
+      expect(summary()!.textContent).toBe("1 项临时权限 · Designer");
+
+      // Revoke last grant -> double zero renders nothing
+      flushSync(() => host.querySelectorAll<HTMLButtonElement>("[data-tool-grant-revoke]")[0]!.click());
+      await settle();
+      expect(fixture.api).toHaveBeenCalledWith("/api/bots/designer/tasks/work-2/tool-grant/revoke", { method: "POST" });
+      expect(host.querySelector("[data-bot-exchange-line]")).toBeNull();
+    } finally {
+      delete helper.tasks;
+      delete designer.tasks;
+    }
+  });
+
+  it("folds the current thread's own temporary grant into the single pill when 0 exchanges are active", async () => {
+    setLocale("zh");
+    const now = Date.now();
+    current = job([]);
+    helper.tasks = [{ threadId: "work-1", title: "", createdAt: 0, openedBy: { botId: "pepper", name: "Pepper", threadId: "chat-1", at: 0 }, toolGrant: { allow: ["mcp:vps:host_info"], targets: ["node-1"], expiresAt: now + 15 * 60_000 } }] as Bot["tasks"];
+    try {
+      render({ ...helper, threadId: "work-1", busy: false });
+      await settle();
+      expect(summary()).not.toBeNull();
+      expect(summary()!.textContent).toBe("1 项临时权限 · Engineer");
+      flushSync(() => summary()!.click());
+      expect(host.querySelectorAll("[data-tool-grant]")).toHaveLength(1);
+      expect(host.querySelector("[data-tool-grant]")!.textContent).toContain("VPS · 剩余 15 分钟");
+    } finally { delete helper.tasks; }
+  });
+
+  it("renders nothing when 0 exchanges exist and all grants are already expired, and drops grants automatically on expiry", async () => {
+    vi.useFakeTimers();
+    const base = 1_700_000_000_000;
+    vi.setSystemTime(base);
+    current = job([root()]);
+    helper.tasks = [{ threadId: "work-expired", title: "", createdAt: 0, openedBy: { botId: "pepper", name: "Pepper", threadId: "chat-1", at: 0 }, toolGrant: { allow: ["mcp:vps:host_info"], targets: [], expiresAt: base - 1_000 } }] as Bot["tasks"];
+    try {
+      render({ ...pepper, busy: false });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(host.querySelector("[data-bot-exchange-line]")).toBeNull();
+
+      // Add a grant expiring in 60s, verify it shows and disappears on expiry
+      helper.tasks = [{ threadId: "work-soon", title: "", createdAt: 0, openedBy: { botId: "pepper", name: "Pepper", threadId: "chat-1", at: 0 }, toolGrant: { allow: ["mcp:vps:host_info"], targets: [], expiresAt: base + 60_000 } }] as Bot["tasks"];
+      render({ ...pepper, busy: false });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(summary()).not.toBeNull();
+
+      flushSync(() => { vi.advanceTimersByTime(60_000); });
+      expect(host.querySelector("[data-bot-exchange-line]")).toBeNull();
+    } finally { delete helper.tasks; }
+  });
+
+  it("suppresses duplicate revoke clicks, shows an inline error on failure, and succeeds on retry inside the merged popover", async () => {
+    const now = Date.now();
+    current = job([root()]);
+    helper.tasks = [{ threadId: "work-1", title: "", createdAt: 0, openedBy: { botId: "pepper", name: "Pepper", threadId: "chat-1", at: 0 }, toolGrant: { allow: ["mcp:vps:host_info"], targets: [], expiresAt: now + 120_000 } }] as Bot["tasks"];
+    let revokeAttempts = 0;
+    fixture.api.mockImplementation(async (reqPath: string, init?: { signal?: AbortSignal }) => {
+      if (reqPath.endsWith("/tool-grant/revoke")) {
+        revokeAttempts += 1;
+        if (revokeAttempts === 1) throw new Error("network");
+        return { ok: true };
+      }
+      if (reqPath.includes("wait=")) return new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(new Error("aborted"))));
+      return current;
+    });
+    try {
+      render({ ...pepper, busy: false });
+      await settle();
+      flushSync(() => summary()!.click());
+      const btn = () => host.querySelector<HTMLButtonElement>("[data-tool-grant-revoke]")!;
+      flushSync(() => { btn().click(); btn().click(); });
+      expect(revokeAttempts).toBe(1);
+      await settle();
+      expect(host.querySelector("[role=alert]")!.textContent).toContain("Try again");
+      flushSync(() => btn().click());
+      await settle();
+      expect(revokeAttempts).toBe(2);
+      expect(host.querySelector("[data-bot-exchange-line]")).toBeNull();
     } finally { delete helper.tasks; }
   });
 

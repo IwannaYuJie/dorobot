@@ -43,9 +43,13 @@ export function codexDisabledNativeSkillArgs(botId: string | undefined, env: Rec
 }
 
 /** Guest confinement and per-bot native skill disables for one Codex turn. */
-export function codexTurnConfigArgs(turn: { guestConfined?: boolean; botId?: string }, env: Record<string, string | undefined>): string[] {
+export function codexTurnConfigArgs(turn: { guestConfined?: boolean; botId?: string; nativeAccess?: string[] }, env: Record<string, string | undefined>): string[] {
   return [
-    ...(turn.guestConfined ? GUEST_CONFINED_CODEX_ARGS : []),
+    ...(turn.guestConfined ? GUEST_CONFINED_CODEX_ARGS : turn.nativeAccess ? [
+      ...(!turn.nativeAccess.includes("native:command") ? GUEST_CONFINED_CODEX_ARGS.slice(0, 4) : []),
+      ...(!turn.nativeAccess.includes("native:read") ? GUEST_CONFINED_CODEX_ARGS.slice(4, 6) : []),
+      ...(!turn.nativeAccess.includes("native:web") ? GUEST_CONFINED_CODEX_ARGS.slice(6) : []),
+    ] : []),
     ...codexDisabledNativeSkillArgs(turn.botId, env),
   ];
 }

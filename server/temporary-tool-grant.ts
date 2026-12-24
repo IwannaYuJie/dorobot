@@ -1,12 +1,10 @@
 import { randomUUID } from "node:crypto";
 
-import { allowsTool, type ToolScope } from "../shared/tool-scope.ts";
-import { ownerContextsEnabled } from "./host/owner-contexts.ts";
-import { chiefLevel } from "./chief-level.ts";
+import { canDelegate, checkChild, type TurnAccess } from "./host/turn-access.ts";
 import type { McpServerSpec } from "./contracts.ts";
 import type { CoordinateBotsCall, HandoffView } from "./coordinator.ts";
 import type { Store } from "./store.ts";
-import { fingerprint, freezeCatalog, grantPolicy, grantSchema, proxyScope, requireGrant, services, type GrantPolicyDeps } from "./temporary-tool-policy.ts";
+import { customSelector, freezeCatalog, grantPolicy, grantSchema, requireGrant, services, type GrantPolicyDeps } from "./temporary-tool-policy.ts";
 import { GRANT_PATH, inspectTools, openTemporary, TemporaryProxy, type FrozenTools, type Open } from "./temporary-tool-proxy.ts";
 
 export { grantSchema, type GrantRequest } from "./temporary-tool-policy.ts";
@@ -18,6 +16,9 @@ export interface TemporaryToolGrant {
   issuerThreadId: string;
   rootId: string;
   assignmentId?: string;
+  parentId?: string;
+  directories?: import("./temporary-tool-policy.ts").GrantRequest["directories"];
+  owners?: Record<string, string>;
   allow: string[];
   targets: string[];
   issuedAt: number;
@@ -30,29 +31,28 @@ export interface TemporaryToolGrant {
 type Turn = { botId: string; threadId: string; generation: string };
 type Binding = { grantId: string; assignmentId: string };
 type Credential = Turn & { temporary?: Binding };
-type Source = Turn & { rootId: string; messageId: string; completed: Map<string, string> };
-type Draft = { scope: string; rework: boolean; renew?: boolean; record: TemporaryToolGrant; frozen: FrozenTools; ttl: number; source: Source; recipient: string };
+type Source = Turn & { rootId: string; parentId: string; access: TurnAccess };
+type Draft = { record: TemporaryToolGrant; frozen: FrozenTools; ttl: number; source: Source; recipient: string; reworkThread?: string };
 type Active = {
-  scope: string; botId: string; record: TemporaryToolGrant; frozen: FrozenTools; timer: NodeJS.Timeout; renew?: number;
+  botId: string; record: TemporaryToolGrant; frozen: FrozenTools; timer: NodeJS.Timeout;
   turn?: { generation: string; token: string; proxy: TemporaryProxy };
 };
 interface Deps extends GrantPolicyDeps {
   store: Pick<Store, "bots" | "taskByThread" | "setTemporaryToolGrant">;
   node(id: string): HandoffView | undefined;
   active(turn: Turn): boolean;
-  verified?(turn: Turn): boolean | undefined;
+  access(turn: Turn): TurnAccess | undefined;
   validRoot?(id: string, nodeId?: string): boolean;
-  folderAllowed?(rootId: string, alias: string, root: string): boolean;
   origin: string;
   mint(turn: Turn & { temporary: Binding }): string;
   retire(token: string): void;
-  reset(botId: string, threadId: string): void;
+  reset(botId: string, threadId: string, revoked?: boolean): void;
   open?: Open;
 }
 
 const terminal = new Set(["completed", "failed", "cancelled"]);
 function sameJob(node: HandoffView | undefined, botId: string, threadId: string, record: TemporaryToolGrant) {
-  return node && node.id === record.assignmentId && node.rootId === record.rootId && node.parentId === record.rootId &&
+  return node && node.id === record.assignmentId && node.rootId === record.rootId && node.parentId === record.parentId &&
     node.botId === botId && node.threadId === threadId && node.mode === "work" && node.reply === "resume" &&
     !node.groupId && !node.stoppedBy && !node.restart && !node.restarts && !node.proactiveOrigin && !node.proactiveExecutor && !terminal.has(node.status);
 }
@@ -62,6 +62,32 @@ export function createTemporaryToolGrants(deps: Deps) {
   const { store, open = openTemporary } = deps;
   const grants = new Map<string, Active>();
   const sources = new Map<string, Source>();
+  const scoped = new Map<string, { proxy: TemporaryProxy; servers: Record<string, McpServerSpec>; token: string; threadId: string }>();
+
+  async function scopeTargets(turn: Turn, access: TurnAccess, custom: Record<string, McpServerSpec>) {
+    if (access.root && !access.excluded.length) return;
+    const servers: Record<string, McpServerSpec> = {};
+    const frozen: FrozenTools = new Map();
+    for (const name of ["vps", "mumu-lite"]) {
+      const server = custom[name];
+      if (!server) continue;
+      if (access.root) {
+        if (name === "vps") servers[name] = server;
+        continue;
+      }
+      const listed = await inspectTools(open, server);
+      const entries = freezeCatalog(name, access.allow, access.targets, listed, access.directories);
+      for (const [id, item] of entries) frozen.set(id, item);
+      servers[name] = server;
+    }
+    if (!Object.keys(servers).length) return;
+    requireGrant(deps.active(turn));
+    const token = deps.mint({ ...turn, temporary: { grantId: turn.generation, assignmentId: turn.generation } });
+    scoped.set(turn.generation, { proxy: new TemporaryProxy(open, frozen, access.root ? access.excluded : undefined), servers, token, threadId: turn.threadId });
+    for (const name of Object.keys(servers)) {
+      custom[name] = { type: "http", url: deps.origin + GRANT_PATH + name, headers: { authorization: "Bearer " + token } };
+    }
+  }
   for (const bot of store.bots) {
     for (const task of bot.tasks ?? []) {
       const row = task.temporaryToolGrant;
@@ -72,24 +98,25 @@ export function createTemporaryToolGrants(deps: Deps) {
   }
 
   function endTurn(threadId: string, generation?: string) {
+    for (const [id, state] of scoped) if (state.threadId === threadId && (!generation || generation === id)) {
+      deps.retire(state.token);
+      state.proxy.close();
+      scoped.delete(id);
+    }
     const current = grants.get(threadId);
     if (!current?.turn || (generation && current.turn.generation !== generation)) return;
     const turn = current.turn;
     delete current.turn;
     deps.retire(turn.token);
     turn.proxy.close();
-    deps.reset(current.botId, threadId);
+    deps.reset(current.botId, threadId, current.record.revokedAt !== undefined);
   }
 
   function revoke(threadId: string, reason: string) {
     const current = grants.get(threadId);
     if (!current) return;
     const { record, botId } = current;
-    const source = sources.get(record.issuerThreadId);
-    if (reason === "completed" && source?.rootId === record.rootId && record.assignmentId &&
-        deps.node(record.assignmentId)?.status === "completed" && record.expiresAt > Date.now()) {
-      source.completed.set(botId, current.scope);
-    }
+    for (const [id, child] of grants) if (child.record.parentId === record.assignmentId) revoke(id, "parent ended");
     record.revokedAt = Date.now();
     record.endReason = reason;
     clearTimeout(current.timer);
@@ -101,7 +128,7 @@ export function createTemporaryToolGrants(deps: Deps) {
   }
 
   function policy(record: TemporaryToolGrant, recipient: string, threadId?: string) {
-    const current = grantPolicy(deps, record.issuerBotId, recipient, record.allow, record.issuerThreadId, threadId);
+    const current = grantPolicy(deps, record.issuerBotId, recipient, record.allow, record.issuerThreadId, threadId, record.owners);
     requireGrant(current.hash === record.policyFingerprint, "Temporary tool policy changed");
     return current.servers;
   }
@@ -116,7 +143,7 @@ export function createTemporaryToolGrants(deps: Deps) {
     if (record.revokedAt !== undefined || Date.now() >= record.expiresAt) {
       revoke(threadId, "expired");
     } else if (!task || task.temporaryToolGrant?.grantId !== record.grantId || task.archivedAt !== undefined || task.closedBy ||
-        deps.validRoot?.(record.rootId, record.assignmentId) === false || !issuer || issuer.closedBy || issuer.archivedAt !== undefined || !sameJob(node, botId, threadId, record)) {
+        (!record.parentId || terminal.has(deps.node(record.parentId)?.status ?? "failed")) || !issuer || issuer.closedBy || issuer.archivedAt !== undefined || !sameJob(node, botId, threadId, record)) {
       revoke(threadId, node && terminal.has(node.status) ? node.status : "closed");
     } else {
       try {
@@ -137,76 +164,82 @@ export function createTemporaryToolGrants(deps: Deps) {
     }
   }
 
-  function begin(turn: Turn, input: { typed: boolean; messageId?: string; assignment?: string; resumed?: boolean; excluded: boolean }) {
+  function begin(turn: Turn, input: { assignment?: string; resumed?: boolean; excluded: boolean }) {
     const { botId, threadId, generation } = turn;
     const current = grants.get(threadId);
     if (current && (input.excluded || !input.assignment || current.record.assignmentId !== input.assignment || botId !== current.botId)) {
       revoke(threadId, "different request");
     }
-    const previous = sources.get(threadId);
     sources.delete(threadId);
-    if (input.excluded || !input.messageId || !chiefLevel(deps.bot(botId)) || current) return;
-    if (input.typed && !input.assignment) {
-      sources.set(threadId, { ...turn, rootId: generation, messageId: input.messageId, completed: new Map() });
-    } else if (input.resumed && input.assignment && previous && previous.rootId === input.assignment &&
-        previous.messageId === input.messageId && previous.botId === botId) {
-      sources.set(threadId, { ...previous, generation });
-    }
+    const access = deps.access(turn);
+    if (!access || input.excluded || !canDelegate(access)) return;
+    const parentId = input.assignment ?? generation;
+    const parent = deps.node(parentId);
+    if (input.assignment && !parent) return;
+    if (access.root && input.assignment && (!input.resumed || parent?.parentId || parent?.origin?.kind !== "user" ||
+      deps.validRoot?.(parent.rootId) === false)) return;
+    sources.set(threadId, { ...turn, rootId: parent?.rootId ?? generation, parentId, access });
   }
 
   function prove(turn: Turn) {
     const source = sources.get(turn.threadId);
     requireGrant(source && source.botId === turn.botId && turn.generation === source.generation &&
-      deps.active(turn) && !grants.has(turn.threadId), "Requires the current turn of a verified direct request");
-    const root = deps.node(source.rootId);
+      deps.active(turn) && deps.access(turn) === source.access, "Requires the current authorized turn");
+    const parent = deps.node(source.parentId);
     const task = store.taskByThread(turn.botId, turn.threadId);
-    const verified = deps.verified?.(turn);
-    requireGrant(task && !task.closedBy && task.archivedAt === undefined && !task.routineRunId && !task.botApi &&
-      (!task.outside || verified === true) && verified !== false &&
-      root && root.id === root.rootId && !root.parentId && !root.groupId && root.botId === turn.botId && root.threadId === turn.threadId &&
-      !root.proactiveOrigin && !root.restart && !root.restarts && !root.goalRunId && root.origin?.kind !== "outside" &&
-      (root.status === "source" || root.status === "running"), "This request cannot issue temporary access");
+    requireGrant(task && !task.closedBy && task.archivedAt === undefined && !task.botApi &&
+      parent && parent.rootId === source.rootId && !parent.groupId && parent.botId === turn.botId && parent.threadId === turn.threadId &&
+      !parent.proactiveOrigin && !parent.restart && !parent.restarts && !parent.goalRunId &&
+      (parent.status === "source" || parent.status === "running"), "This request cannot issue temporary access");
+    if (source.access.root) requireGrant(deps.validRoot?.(source.rootId) !== false, "Invalid owner request");
+    if (source.access.temporary) requireGrant(check(turn.threadId)?.current.record === source.access.temporary, "Parent grant ended");
     return source;
   }
 
   async function prepare(turn: Turn, call: CoordinateBotsCall, recipient: string) {
     const request = grantSchema.parse(call.temporary_tool_grant);
-    requireGrant(call.thread === "new" && call.botIds.length === 1 && !call.groupId && !call.consult &&
-      !call.answers && !call.ownThread && !call.post && call.reply === "resume", "Only one new work assignment can receive temporary tools");
+    const reworkThread = call.rework && call.thread !== "standing" && call.thread !== "new" ? call.thread : undefined;
+    requireGrant((call.thread === "new" || reworkThread) && call.botIds.length === 1 && call.botIds[0] === recipient && !call.groupId && !call.consult &&
+      !call.answers && !call.post && call.reply === "resume", "Use one new assignment or rework by thread ID");
     const source = prove(turn);
-    const earlier = source.completed.get(recipient);
-    if (call.rework) requireGrant(ownerContextsEnabled() && earlier && deps.verified?.(turn) === true &&
-      deps.validRoot?.(source.rootId) === true, "返工需要同一主人请求和已完成的原派单");
+    requireGrant(call.ownThread ? source.access.root && recipient === turn.botId : recipient !== turn.botId);
+    request.allow = request.allow.flatMap(selector => {
+      if (source.access.root || !selector.endsWith(":*") || source.access.allow.includes(selector)) return [selector];
+      const matches = source.access.allow.filter(entry => entry.startsWith(selector.slice(0, -1)));
+      requireGrant(matches.length, "No matching tools in parent");
+      return matches;
+    });
+    checkChild(source.access, request);
     const targets = [...new Set(request.targets ?? [])];
-    const { servers, hash } = grantPolicy(deps, turn.botId, recipient, request.allow, turn.threadId);
+    const parent = grants.get(turn.threadId)?.record;
+    const owners = Object.fromEntries(services(request.allow).map(name => [name, parent?.owners?.[name] ?? turn.botId]));
+    const { servers, hash } = grantPolicy(deps, turn.botId, recipient, request.allow, turn.threadId, undefined, owners);
     const frozen: FrozenTools = new Map();
-    if (request.directories) {
-      requireGrant(ownerContextsEnabled() && !!servers.vps && request.directories.every(d => targets.includes(d.alias) &&
-        deps.folderAllowed?.(source.rootId, d.alias, d.root) === true), "原任务没有开放这个个人目录");
-    }
     for (const [name, server] of Object.entries(servers)) {
-      requireGrant(name !== "vps" || targets.length, "VPS requires exact target aliases");
       const listed = await inspectTools(open, server);
       requireGrant(prove(turn) === source);
       for (const [selector, item] of freezeCatalog(name, request.allow, targets, listed, request.directories)) {
-        if (item.upstream !== item.entry.name) requireGrant(allowsTool(deps.bot(turn.botId)?.toolScope,
-          { kind: "mcp", server: name, name: item.upstream }), "主控没有受控运维权限");
         frozen.set(selector, item);
       }
     }
-    requireGrant(frozen.size > 0 && frozen.size <= 256, "Temporary tool list is empty or too large");
+    const allow = [...frozen.keys(), ...request.allow.filter(s => !customSelector(s))].sort();
+    requireGrant(allow.length > 0 && allow.length <= 256, "Temporary tool list is empty or too large");
     const record: TemporaryToolGrant = { grantId: randomUUID(), issuerBotId: turn.botId, issuerThreadId: turn.threadId,
-      rootId: source.rootId, allow: [...frozen.keys()].sort(), targets, policyFingerprint: hash, issuedAt: 0, expiresAt: 0 };
+      rootId: source.rootId, parentId: source.parentId, allow, owners, directories: request.directories,
+      targets, policyFingerprint: hash, issuedAt: 0, expiresAt: 0 };
     policy(record, recipient);
-    const scope = fingerprint([source.rootId, source.messageId, recipient, hash, request,
-      record.allow.map(key => [key, frozen.get(key)!.hash])]);
-    if (call.rework) requireGrant(earlier === scope, "返工的工具、目录、有效期或设备范围已改变");
-    return { record, frozen, scope, rework: call.rework === true, renew: request.renew === true && ownerContextsEnabled(), ttl: (request.ttl_minutes ?? 60) * 60_000, source, recipient };
+    return { record, frozen, ttl: (request.ttl_minutes ?? 120) * 60_000, source, recipient, reworkThread };
   }
 
   function pending(draft: Draft, threadId: string) {
     const task = store.taskByThread(draft.recipient, threadId);
-    requireGrant(task && !task.temporaryToolGrant && task.openedBy?.botId === draft.source.botId &&
+    const previous = task?.temporaryToolGrant;
+    if (draft.reworkThread) {
+      const last = previous?.assignmentId && deps.node(previous.assignmentId);
+      requireGrant(draft.reworkThread === threadId && !grants.has(threadId) &&
+        (!previous || (previous.revokedAt !== undefined && last && terminal.has(last.status))), "Previous assignment is still active");
+    } else requireGrant(!previous);
+    requireGrant(task && task.openedBy?.botId === draft.source.botId &&
       task.openedBy.threadId === draft.source.threadId && prove(draft.source) === draft.source);
     policy(draft.record, draft.recipient, threadId);
     store.setTemporaryToolGrant(draft.recipient, threadId, draft.record);
@@ -220,15 +253,13 @@ export function createTemporaryToolGrants(deps: Deps) {
       sameJob(node, recipient, threadId, { ...record, assignmentId: node.id }) && prove(draft.source) === draft.source,
     "Temporary access cannot attach to a duplicate or different assignment");
     policy(record, recipient, threadId);
-    if (draft.rework) requireGrant(draft.source.completed.get(recipient) === draft.scope &&
-      deps.verified?.(draft.source) === true && deps.validRoot?.(record.rootId) === true);
-    draft.source.completed.delete(recipient);
     record.assignmentId = node.id;
     record.issuedAt = Date.now();
-    record.expiresAt = record.issuedAt + draft.ttl;
-    const timer = setTimeout(() => revoke(threadId, "expired"), draft.ttl);
+    record.expiresAt = Math.min(record.issuedAt + draft.ttl, draft.source.access.expiresAt ?? Infinity);
+    requireGrant(record.expiresAt > record.issuedAt, "Parent grant expired");
+    const timer = setTimeout(() => revoke(threadId, "expired"), record.expiresAt - record.issuedAt);
     timer.unref?.();
-    grants.set(threadId, { botId: recipient, scope: draft.scope, record, frozen, timer, renew: draft.renew ? draft.ttl : undefined });
+    grants.set(threadId, { botId: recipient, record, frozen, timer });
     store.setTemporaryToolGrant(recipient, threadId, record);
   }
 
@@ -239,7 +270,7 @@ export function createTemporaryToolGrants(deps: Deps) {
     }
   }
 
-  function mount(turn: Turn, assignmentId: string | undefined, scope: ToolScope | undefined) {
+  function mount(turn: Turn, assignmentId: string | undefined) {
     const state = check(turn.threadId);
     if (!state) return;
     const { current, servers } = state;
@@ -252,7 +283,7 @@ export function createTemporaryToolGrants(deps: Deps) {
       requireGrant(Object.hasOwn(servers, name));
       custom[name] = { type: "http", url: deps.origin + GRANT_PATH + name, headers: { authorization: "Bearer " + token } };
     }
-    return { custom, scope: proxyScope(scope, record.allow) };
+    return { custom };
   }
 
   function nodeMatches(row: TemporaryToolGrant, threadId: string) {
@@ -264,6 +295,11 @@ export function createTemporaryToolGrants(deps: Deps) {
 
   async function respond(turn: Credential, server: string, frame: unknown) {
     const { threadId } = turn;
+    const permanent = scoped.get(turn.generation);
+    if (permanent && turn.temporary?.grantId === turn.generation && permanent.threadId === threadId) {
+      return permanent.proxy.respond(server, frame, () => deps.active(turn) && Object.hasOwn(permanent.servers, server)
+        ? permanent.servers[server] : undefined);
+    }
     const current = grants.get(threadId);
     const proxy = current?.turn?.proxy;
     if (!current || !proxy || !turn.temporary || current.botId !== turn.botId || current.turn?.generation !== turn.generation ||
@@ -274,15 +310,6 @@ export function createTemporaryToolGrants(deps: Deps) {
       const state = check(turn.threadId);
       if (state?.running && state.current === current && nodeMatches(current.record, turn.threadId) && current.turn?.proxy === proxy &&
           deps.active(turn) && Object.hasOwn(state.servers, server)) {
-        if (current.renew && current.record.expiresAt - Date.now() <= current.renew / 2 &&
-            deps.validRoot?.(current.record.rootId, current.record.assignmentId) === true &&
-            nodeMatches(current.record, threadId)) {
-          clearTimeout(current.timer);
-          current.record.expiresAt = Date.now() + current.renew;
-          current.timer = setTimeout(() => revoke(threadId, "expired"), current.renew);
-          current.timer.unref?.();
-          store.setTemporaryToolGrant(current.botId, threadId, current.record);
-        }
         return state.servers[server];
       }
     });
@@ -305,8 +332,8 @@ export function createTemporaryToolGrants(deps: Deps) {
     }
   }
 
-  return { begin, prepare, pending, activate, discard, mount, respond, beforeAddition, unverifiedInput, endTurn, revoke, reconcile,
-    disconnect: () => { sources.clear(); for (const id of grants.keys()) endTurn(id); },
+  return { scopeTargets, activeRecord: (threadId: string) => check(threadId)?.current.record, begin, prepare, pending, activate, discard, mount, respond, beforeAddition, unverifiedInput, endTurn, revoke, reconcile,
+    disconnect: () => { sources.clear(); for (const state of scoped.values()) endTurn(state.threadId); for (const id of grants.keys()) endTurn(id); },
     protectedTurn: (threadId: string) => grants.has(threadId) || [...grants.values()].some(g => g.record.issuerThreadId === threadId),
     issuing: (turn: Turn) => sources.get(turn.threadId)?.generation === turn.generation,
     granted: (threadId: string) => grants.has(threadId) };

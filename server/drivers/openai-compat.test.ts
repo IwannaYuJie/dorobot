@@ -71,6 +71,27 @@ describe("OpenAICompatDriver", () => {
     }
   });
 
+  it("sends plain text with no tool definitions for an empty turn", async () => {
+    const bodies: object[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      if (String(url).endsWith("/models")) return Response.json({ data: [] });
+      bodies.push(JSON.parse(String(init?.body)));
+      return new Response('data: {"choices":[{"delta":{"content":"Hello"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        { headers: { "content-type": "text/event-stream" } });
+    }));
+    const instance = await OpenAICompatDriver.create({
+      instanceId: "plain", displayName: "Fixture", enabled: true,
+      config: OpenAICompatDriver.decodeConfig({ model: "test" }), environment: { OPENAI_COMPAT_API_KEY: "fixture" },
+    });
+    const recorder = recordEvents(instance.adapter);
+    try {
+      await instance.adapter.sendTurn({ threadId: "zero", text: "Hi", nativeAccess: [], toolScope: { allow: [] } });
+      expect(await recorder.until(event => event.type === "turn.completed")).toMatchObject({ ok: true });
+      expect(bodies).toHaveLength(1);
+      expect(bodies[0]).not.toHaveProperty("tools");
+    } finally { recorder.stop(); await instance.dispose(); }
+  });
+
   it("honours an explicit url and apiKeyEnv override", () => {
     const cfg = OpenAICompatDriver.decodeConfig({
       url: "https://api.groq.com/openai/v1/",

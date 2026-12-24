@@ -97,6 +97,7 @@ export function createPerfHost(deps: PerfHostDeps) {
   return {
     timings,
     sampler,
+    byTurn: (threadId: string, turnId: string) => guarded("byTurn", () => timings.byTurn(threadId, turnId), undefined),
     noteHeld: (threadId: string, why: "plan-limit" | "memory") => guarded("held", () => timings.noteHeld(threadId, why), undefined),
     noteFailover: (threadId: string, why: FailoverWhy) => guarded("failover", () => timings.noteFailover(threadId, why), undefined),
     noteNotStarted: (threadId: string, turnId: string | null, refusal?: Refusal) => guarded("refused", () => timings.noteNotStarted(threadId, turnId, refusal), undefined),

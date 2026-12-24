@@ -403,15 +403,13 @@ export function createSelfUpdateService(options: SelfUpdateServiceOptions): Self
   const log = options.log ?? ((line: string) => console.log(`[self-update] ${line}`));
   const currentVersion = options.currentVersion;
   const currentBuild = parseDoroBuild(currentVersion, options.currentBuild, env);
-  const detected = detectSelfUpdateMode({
-    env,
-    serverRoot: options.serverRoot,
-    desktopManaged: options.desktopManaged,
-  });
-
   const stateDir = join(options.dataDir, "self-update");
   const lastResultPath = join(stateDir, "last-result.json");
   const feedOverridePath = join(stateDir, "feed-override.json");
+
+  const detected: DetectedSelfUpdateMode = resolveFeedUrl()
+    ? detectSelfUpdateMode({ env, serverRoot: options.serverRoot, desktopManaged: options.desktopManaged })
+    : { mode: "disabled", canApply: false, modeReason: "当前版本未启用便携更新。" };
 
   let phase: SelfUpdatePhase = "idle";
   let checkedAt: string | undefined;
@@ -513,7 +511,7 @@ export function createSelfUpdateService(options: SelfUpdateServiceOptions): Self
   }
 
   async function check(checkOptions: { force?: boolean; silent?: boolean } = {}): Promise<SelfUpdateStatus> {
-    if (applyInFlight) return buildStatus();
+    if (detected.mode === "disabled" || applyInFlight) return buildStatus();
     if (checkInFlight) return checkInFlight;
 
     const prevPhase = phase;
@@ -526,7 +524,6 @@ export function createSelfUpdateService(options: SelfUpdateServiceOptions): Self
     checkInFlight = (async () => {
       try {
         const feedUrl = resolveFeedUrl();
-        if (!feedUrl) throw new Error("No update feed configured.");
         const allowLoopback = isLoopbackUrl(feedUrl);
         const response = await fetchImpl(feedUrl, {
           cache: "no-store",
@@ -845,7 +842,8 @@ export function createSelfUpdateService(options: SelfUpdateServiceOptions): Self
   async function apply(applyOptions: { mode?: "now" | "when-idle" | "force" } = {}): Promise<SelfUpdateStatus> {
     const mode = applyOptions.mode ?? "now";
     if (!detected.canApply) {
-      throw new SelfUpdateError(409, "not_launcher_managed", detected.modeReason ?? "当前环境不支持一键自动更新。");
+      const code = detected.mode === "disabled" ? "update_disabled" : "not_launcher_managed";
+      throw new SelfUpdateError(409, code, detected.modeReason ?? "当前环境不支持一键自动更新。");
     }
     if (applyInFlight) {
       if (mode === "force" && phase === "waiting-idle") {
@@ -919,7 +917,7 @@ export function createSelfUpdateService(options: SelfUpdateServiceOptions): Self
   }
 
   function startBackgroundChecks(): void {
-    if (!resolveFeedUrl() || env.VITEST || env.NODE_ENV === "test") return;
+    if (detected.mode === "disabled" || env.VITEST || env.NODE_ENV === "test") return;
     if (initialTimer || periodicTimer) return;
     initialTimer = setTimeout(() => {
       initialTimer = null;

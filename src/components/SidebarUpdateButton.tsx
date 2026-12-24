@@ -13,7 +13,14 @@ export function SidebarUpdateButton({ iconOnly = false, className }: { iconOnly?
   const { status } = useSelfUpdate();
 
   const version = status?.currentVersion || appVersion();
-  const available = status?.available === true;
+  if (!status || status.mode === "disabled") {
+    return iconOnly ? null : (
+      <span className={cn("truncate rounded-lg px-2 py-1 font-mono text-[12px] leading-4 text-ink-tertiary", className)}>
+        v{version}
+      </span>
+    );
+  }
+  const available = status.available;
   const active = Boolean(status && ACTIVE_PHASES.has(status.phase));
 
   const openUpdates = () => {

@@ -158,6 +158,10 @@ it("P01 P02 P07 N11 sends through startTurn, two real handoffs and a settled res
   const make = async (name: string) => (await api("POST", "/api/bots", { name })).bot;
   const root = await make("Task owner"), peer = await make("Task peer"), last = await make("Task last");
   await api("PATCH", "/api/bots/" + root.id, { chiefOfStaff: true, singleWindowMode: true });
+  writeFileSync(file("turn-access.json"), JSON.stringify({ bot_id: {
+    [peer.id]: { allow: ["agents:coordinate_bots", "shared_computer"], targets: [computer] },
+    [last.id]: { allow: ["shared_computer"], targets: [computer] },
+  } }));
   await send(root.id, "Use the fixture and delegate the checks.");
   const rootToken = await tokenFor(root.threadId);
   expectMode(root.threadId);
@@ -433,6 +437,9 @@ it("P11 an existing owner-authored manual routine retains device access", async 
   const bot = (await api("POST", "/api/bots", { name: "Routine fixture" })).bot;
   const { routine } = await api("POST", "/api/routines", { name: "Owner job", prompt: "Check the fixture.", botId: bot.id,
     enabled: false, schedule: { type: "interval", everyMinutes: 60, anchorAt: Date.now() + 3_600_000 } });
+  writeFileSync(file("turn-access.json"), JSON.stringify({ routine_id: {
+    [routine.id]: { allow: ["shared_computer"], targets: [computer] },
+  } }));
   await api("POST", `/api/routines/${routine.id}/run`);
   await expect.poll(() => rows().find(n => n.botId === bot.id)?.threadId, { timeout: 15_000 }).toBeTruthy();
   const thread = rows().find(n => n.botId === bot.id)!.threadId;

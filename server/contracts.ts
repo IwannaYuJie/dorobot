@@ -139,6 +139,8 @@ export interface SendTurnInput {
   perTurnAgents?: boolean;
   /** Fresh owner selection, independent of execution approval and resume state. */
   toolScope?: ToolScope;
+  /** Host-selected native capabilities for a scoped turn, including the empty set. */
+  nativeAccess?: string[];
   /** Disables all MCP and native tools for a single-step text-only turn. */
   disableTools?: boolean;
   /** Optional shorter timeout in ms after session/cancel before force-closing an uncancelled turn. */

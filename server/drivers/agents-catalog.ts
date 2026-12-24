@@ -3,7 +3,7 @@ import { CREDENTIAL_TARGETS } from "../../shared/credential-request.ts";
 import { EMAIL_CREDENTIAL } from "../../shared/email.ts";
 import { OPTIONS_CARD_LIMITS, WATCHER_OPTIONS_CARD_BOT_ID } from "../../shared/options-card.ts";
 import { FILE_MAX_BYTES, limitMegabytes } from "../../shared/upload-limits.ts";
-import { agentToolAnnotations } from "../agent-tool-policy.ts";
+import { agentToolAnnotations, CHIEF_ONLY_TOOL_NAMES } from "../agent-tool-policy.ts";
 import { coordinateMessageMax } from "../too-long.ts";
 import { CHAT_CARD_TOOL_DEFINITIONS } from "./agents-chat-card-tools.ts";
 import { DEVS_TOOL_DEFINITIONS } from "./agents-devs-tools.ts";
@@ -116,7 +116,27 @@ const CHIEF_PROFILE_TARGET = " A Chief of Staff may pass for_bot_id (from list_b
 const APPLIES_OUTCOME = " It applies at once, with an Undo where possible: read the result before saying it did. It never raises another bot's execution permissions.";
 
 
+const accessProperties = {
+  allow: { type: "array", items: { type: "string" }, description: "mcp:server:tool or mcp:server:*, native:read/workspace/command/web/image, agents:coordinate_bots, shared_computer, browser." },
+  targets: { type: "array", items: { type: "string" }, description: "Host aliases, computer IDs or instance numbers." },
+  directories: { type: "array", items: { type: "object", additionalProperties: false, required: ["alias", "root"],
+    properties: { alias: { type: "string" }, root: { type: "string" } } } },
+};
+const temporaryGrant = {
+  type: "object", additionalProperties: false, required: ["allow"],
+  description: "New or rework by thread ID, reply resume. Default 120 min, parent cap.",
+  properties: { ...accessProperties, ttl_minutes: { type: "integer", minimum: 1, maximum: 480 } },
+};
+
 const TOOL_DEFINITIONS = [
+  {
+    name: "set_bot_access",
+    description: "Chief main conversation only. Get, set or clear permanent access for exactly one bot_id or routine_id.",
+    inputSchema: { type: "object", additionalProperties: false, required: ["action"], properties: {
+      action: { type: "string", enum: ["get", "set", "clear"] }, bot_id: { type: "string" }, routine_id: { type: "string" },
+      access: { type: "object", description: "allow, targets and directories as in temporary_tool_grant." },
+    } },
+  },
   {
     name: "create_options_card",
     description:
@@ -183,18 +203,7 @@ description: "The one way to hand work on: ask existing teammates a question or 
       title: { type: "string", maxLength: 80, description: "With thread \"new\": its short sidebar name." }, in_my_folder: { type: "boolean", description: "Default true." },
       reply: { type: "string", enum: ["resume", "none"], description: "none: a one-way notice; nothing comes back." },
       consult: { type: "boolean", description: "True for a question answered from what they know, acting on nothing." },
-      temporary_tool_grant: {
-        type: "object", additionalProperties: false, required: ["allow"],
-        description: "Chief only, for the person's own chat. One new work thread, reply resume. Lend installed custom tools for this assignment only. VPS requires exact personal host aliases. Defaults to 60 minutes. Rework rechecks the same owner request, completed assignment and unchanged scope.",
-        properties: {
-          allow: { type: "array", minItems: 1, maxItems: 64, items: { type: "string" }, description: "Selectors such as mcp:vps:host_info. A wildcard freezes the current list and fails if any entry is unavailable." },
-          targets: { type: "array", minItems: 1, maxItems: 64, items: { type: "string" } },
-          directories: { type: "array", minItems: 1, maxItems: 64, description: "For VPS read_file, download_file and upload_file, one exact personal directory per target named by the owner. Queries: host_status, host_resources, host_services.",
-            items: { type: "object", additionalProperties: false, required: ["alias", "root"], properties: { alias: { type: "string" }, root: { type: "string" } } } },
-          renew: { type: "boolean", description: "Extend only during this active assignment within its unchanged scope." },
-          ttl_minutes: { type: "integer", minimum: 1, maximum: 240 },
-        },
-      },
+      temporary_tool_grant: temporaryGrant,
       done_when: { type: "string", maxLength: 1000, description: "What must be true to count as done; the teammate is held to it." },
       answers: { type: "string", description: "Only to answer a teammate's question: the assignment id its note names; message is the answer." },
       files: { type: "array", items: { type: "string" }, maxItems: 5, description: "Paths as for attach_file, 100 MB together: copied into each teammate's inbox. Files a teammate attaches with attach_file come back with its result." },
@@ -274,6 +283,7 @@ description: "The one way to hand work on: ask existing teammates a question or 
       type: "object",
       additionalProperties: false,
       properties: {
+        temporary_tool_grant: temporaryGrant,
         title: { type: "string", description: "The thread's name: one short line, at most 80 characters, specific enough to tell it apart from the others (for example \"QA: PR #412 login fix\")." },
         message: { type: "string", description: "The complete first message of the thread — everything the run needs, since it will not see this conversation." },
         folder: { type: "string", description: "Optional: the name of one of your existing folders to file the thread under. Leave out unless the person named one." },
@@ -378,7 +388,7 @@ description: "The one way to hand work on: ask existing teammates a question or 
         cwd: {
           type: "string",
           maxLength: 1024,
-          description: "Absolute path of the folder this specialist's tools read and write in (for example /projects/site). It must already exist. Leave it out for the specialist's private workspace.",
+          description: "Absolute path of the folder this specialist's tools read and write in (for example /Users/me/Projects/site). It must already exist. Leave it out for the specialist's private workspace.",
         },
       },
       required: ["name"],
@@ -824,9 +834,6 @@ const SKILL_TOOL_NAMES = new Set(["skills_list", "skill_manage"]);
 // Never advertised when sharing is off: a model shown a tool it cannot use spends turns finding out.
 export const SHARED_COMPUTER_TOOL_NAMES = new Set(["list_shared_computers", "shared_computer"]);
 const VOICE_TOOL_NAMES = new Set(["send_voice_note"]);
-const CHIEF_ONLY_TOOL_NAMES = new Set([
-  "create_bot", "list_team_setup", "list_team_library", "propose_team_setup", "propose_bot_deletion", "manage_room", "retry_thread", "interrupt_bot",
-]);
 const CHIEF_TARGET_TOOL_NAMES = new Set(["propose_profile", "propose_model", "reset_cloud_computer", "select_computer", "start_thread"]);
 const CHIEF_TARGET_FIELDS = new Set(["for_bot_id", "thread_id", "bot_id", "browserProfile", "browser"]);
 const WATCHER_TOOL_NAMES = new Set(["create_options_card"]);

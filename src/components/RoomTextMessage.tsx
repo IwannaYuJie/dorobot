@@ -29,7 +29,8 @@ import { SIMPLE_BOT_BUBBLE, SIMPLE_BUBBLE_MAX, SIMPLE_BUBBLE_TEXT, SIMPLE_USER_B
 import { ReplyBlocks } from "./ReplyBlocks";
 import { BookmarkAction, CopyButton, MESSAGE_ROW, MessageActions, messageActionClass, ReplyAction } from "./MessageActions";
 import { ReactAction, ReactionChips } from "./Reactions";
-import { roomPin, useBotMessageMenu, userMessageMenu } from "./message-menu";
+import { roomPin, turnTraceTarget, useBotMessageMenu, userMessageMenu } from "./message-menu";
+import { TraceDialog } from "./usage/TraceView";
 import { MessageInlineEditor } from "./MessageInlineEditor";
 import { forkMessageItem, ForkLinks } from "./ForkMessage";
 import { RawMarkdownView, RawToggleAction } from "./RawMarkdownToggle";
@@ -116,6 +117,8 @@ export const RoomTextMessage = memo(function RoomTextMessage({
   const [expanded, setExpanded] = useState(false);
   const [editing, setEditing] = useState(false);
   const [viewRaw, setViewRaw] = useState(false);
+  const [tracing, setTracing] = useState(false);
+  const traceTarget = turnTraceTarget(threadId, m);
   const hasUserAttachments = Boolean(attachments && (attachments.images.length || attachments.files.length));
   const citedPrefix = cited?.citations.length && rawText.includes(cited.display) ? rawText.slice(0, rawText.indexOf(cited.display)) : "";
   const speech = useSpeech();
@@ -187,6 +190,7 @@ export const RoomTextMessage = memo(function RoomTextMessage({
     canSpeak: true,
     viewRaw,
     onToggleRaw: () => setViewRaw((raw) => !raw),
+    onViewTrace: traceTarget ? () => setTracing(true) : undefined,
     pin,
     bookmark: onOpenBookmarkEditor && !m.id.startsWith("optimistic-") ? { bookmarked: Boolean(primaryMessageBookmark), onOpen: () => openMessageBookmark() } : undefined,
     onEdit: m.kind === "text" && !m.id.startsWith("optimistic-") ? () => setEditing(true) : undefined,
@@ -504,6 +508,7 @@ export const RoomTextMessage = memo(function RoomTextMessage({
       <ReactionChips threadId={threadId} message={m} bots={members} align={user ? "end" : "start"} canReact={canReact} />
       <ForkLinks kind="group" ownerId={groupId} threadId={threadId} messageId={m.id} phone={phone} />
       {!user && m.routedBy && <RoutedByLine routedBy={m.routedBy} />}
+      {tracing && traceTarget && <TraceDialog id={traceTarget.id} at={traceTarget.at} onClose={() => setTracing(false)} />}
     </div>
   );
 }, sameRow);

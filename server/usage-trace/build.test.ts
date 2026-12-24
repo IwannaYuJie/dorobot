@@ -1,8 +1,10 @@
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TraceGroup, TraceStep, TraceTool, TraceTurn } from "../../shared/usage-trace.ts";
+import { callRoute } from "../routes/call-route.ts";
+import { createUsageRoutes } from "../routes/usage.ts";
 import { monthKey, type UsageRow } from "../usage-ledger.ts";
 import { groupRuns, linkTurns, summarizeRoot, traceTurn } from "./build.ts";
 import { ledgerRows } from "./ledger.ts";
@@ -102,6 +104,34 @@ describe("trace tree", () => {
 describe("trace service", () => {
   const dirs: string[] = [];
   afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+  it("GET /api/usage/traces/:id attaches timing only for the requested visible turn when recorded", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "omb-trace-timing-"));
+    dirs.push(dataDir);
+    mkdirSync(join(dataDir, "usage"));
+    const ledger = join(dataDir, "usage", `${monthKey(new Date(T0))}.jsonl`);
+    const parent = { threadId: "chief", turnId: "c1" };
+    for (const entry of [timed("chief", "chief", "c1", 0, 100), timed("worker", "worker", "w1", 10, 60, { parent })]) {
+      appendFileSync(ledger, JSON.stringify(entry) + "\n");
+    }
+    const timing = { running: false, ms: { total: 50, model: 50 } };
+    const byTurn = vi.fn((thread: string, turn: string) => thread === "worker" && turn === "w1" ? timing : undefined);
+    const route = createUsageRoutes({
+      dataDir, recorder: { liveTurns: () => [] }, liveBot: noBot, messages: () => [], byTurn,
+      prices: () => null, budget: () => null, currency: () => "USD", rowFor: () => (row) => row,
+      canSee: (auth) => (thread) => thread === "chief" || auth.scopes.includes("admin"),
+    });
+    const get = (id: string, admin = true) => callRoute((ctx) => {
+      Object.assign(ctx.res, { setHeader() {} });
+      return route(ctx);
+    }, { method: "GET", path: `/api/usage/traces/${id}?at=${T0}`, auth: { kind: "loopback", scopes: admin ? ["admin"] : ["client"] } });
+    expect((await get("worker~w1", false)).status).toBe(404);
+    expect(byTurn).not.toHaveBeenCalled();
+    expect(await get("worker~w1")).toMatchObject({ status: 200, body: { root: { id: "chief~c1" }, timing } });
+    const old = await get("chief~c1");
+    expect(old.status).toBe(200);
+    expect(old.body).not.toHaveProperty("timing");
+  });
 
   it("reads only the ledger lines added since the last read, once, however many requests overlap", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "omb-trace-ledger-"));

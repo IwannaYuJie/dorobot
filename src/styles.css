@@ -3633,6 +3633,18 @@ button:disabled.bg-danger {
 .trace-step-box { background: color-mix(in srgb, #8b7cf6 14%, var(--color-card)); border-color: color-mix(in srgb, #8b7cf6 30%, var(--color-card)); }
 .trace-step-ink { color: color-mix(in srgb, #7c6cf0 85%, var(--color-ink)); }
 .trace-tool-ink { color: color-mix(in srgb, #1f9a8c 80%, var(--color-ink)); }
+.trace-timing-strip { border-top: 1px solid color-mix(in srgb, var(--color-hairline) 40%, transparent); }
+.trace-timing-track { background: color-mix(in srgb, var(--color-ink) 8%, var(--color-card)); }
+.trace-timing-model { background: color-mix(in srgb, #8b7cf6 74%, var(--color-card)); }
+.trace-timing-tool { background: color-mix(in srgb, #2aa79a 74%, var(--color-card)); }
+.trace-timing-resource { background: color-mix(in srgb, #d99026 74%, var(--color-card)); }
+.trace-timing-person { background: color-mix(in srgb, #4a8ef0 74%, var(--color-card)); }
+.trace-timing-retry { background: color-mix(in srgb, var(--color-danger) 76%, var(--color-card)); }
+.trace-timing-dot-model { background: #8b7cf6; }
+.trace-timing-dot-tool { background: #2aa79a; }
+.trace-timing-dot-resource { background: #d99026; }
+.trace-timing-dot-person { background: #4a8ef0; }
+.trace-timing-dot-retry { background: var(--color-danger); }
 
 .fade-end {
   -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);

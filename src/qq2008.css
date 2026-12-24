@@ -265,6 +265,24 @@ html[data-layout="qq2008"] {
     background: transparent !important; border: none !important; padding: 0;
     box-shadow: none !important; max-width: 100%; font-size: 16px; line-height: 1.6;
   }
+  [data-qq-chat] [data-bot-exchange-summary],
+  [data-qq-chat] [data-bot-exchange-line] > [data-bot-exchange] {
+    border: 1px solid var(--qq-edge);
+    background: var(--qq-strip);
+    color: var(--qq-ink);
+    box-shadow: var(--qq-glint), 0 1px 4px #33688826;
+  }
+  [data-qq-chat] [data-bot-exchange-summary]:hover,
+  [data-qq-chat] [data-bot-exchange-line] > [data-bot-exchange]:hover {
+    background: var(--qq-gold);
+    border-color: #d69724;
+  }
+  [data-qq-chat] [data-bot-exchange-popover] {
+    border: 1px solid var(--qq-edge);
+    background: #ffffff;
+    color: var(--qq-ink);
+    box-shadow: 0 6px 18px #1b4f722e;
+  }
   [data-qq-composer] { padding: 4px 6px; background: var(--qq-strip); border-top: 1px solid var(--qq-edge); }
   [data-qq-composer] [data-composer-backdrop] { display: none; }
   [data-qq-composer="desktop"] [data-look="composer"]:has(> .contents) {

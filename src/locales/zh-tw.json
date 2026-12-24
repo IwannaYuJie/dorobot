@@ -10745,5 +10745,10 @@
   "chat.grant.expires": "到期時間 {time}",
   "chat.grant.targets": "目標主機 · {targets}",
   "chat.grant.warning": "撤回會阻止後續呼叫，已送出的遠端操作無法取消。",
-  "chat.grant.failed": "撤回失敗，請重試。"
+  "chat.grant.failed": "撤回失敗，請重試。",
+  "chat.grant.sectionTitle": "臨時權限",
+  "chat.grant.pillCount": "{count} 項權限",
+  "chat.grant.summaryOnly": "{count} 項臨時權限 · {names}",
+  "chat.grant.summaryOnlyCount": "{count} 項臨時權限",
+  "chat.grant.compactRemaining": "{services} · 剩餘 {minutes} 分鐘"
 }

@@ -174,6 +174,20 @@ describe("team creation with every optional field filled in", () => {
     expect(calls[0].body.modelSelection).toEqual({ instanceId: "codex", model: "gpt-5" });
   });
 
+  it("forwards a self-thread grant only when requested and addresses bot access separately", async () => {
+    const calls: Array<{ path: string; body: any }> = [];
+    const grant = { allow: ["native:read"], ttl_minutes: 15 };
+    const client = recording(calls, { self: true, state: "queued", threadId: "t-1", title: "Review" });
+    const input = { title: "Review", message: "Review it." };
+    await callTool("start_thread", input, client);
+    await callTool("start_thread", { ...input, temporary_tool_grant: grant }, client);
+    expect(calls[0].body).not.toHaveProperty("temporary_tool_grant");
+    expect(calls[1].body.temporary_tool_grant).toEqual(grant);
+    const args = { action: "set", routine_id: "job", access: { allow: ["browser"] } };
+    await callTool("set_bot_access", args, client);
+    expect(calls[2]).toMatchObject({ path: "/api/internal/bot-access", body: args });
+  });
+
   it("start_thread drops a blank effort from the model choice", async () => {
     const calls: Array<{ path: string; body: any }> = [];
     const result = await callTool("start_thread", { title: "Review", message: "Review it.", model_selection: { instanceId: "codex", model: "gpt-5", effort: " " } },
@@ -501,10 +515,15 @@ describe("coordinate_bots", () => {
     return { result, calls };
   }
 
-  it("forwards a temporary grant only on a single new work assignment", async () => {
+  it("forwards a temporary grant on new work or same-thread rework", async () => {
     const temporary_tool_grant = { allow: ["mcp:vps:host_info"], targets: ["sample-host"], ttl_minutes: 60 };
     const grant = { ...BASE, temporary_tool_grant, thread: "new" };
     expect((await coordinate(grant)).calls[0]?.body.temporary_tool_grant).toEqual(temporary_tool_grant);
+    const prior = { ...grant, thread: "existing-thread" };
+    expect((await coordinate(prior)).calls).toEqual([]);
+    expect((await coordinate({ ...prior, rework: true })).calls[0]?.body).toMatchObject({
+      thread: prior.thread, rework: true, temporary_tool_grant,
+    });
     for (const patch of [{ bot_ids: ["a", "b"] }, { consult: true }, { thread: "standing" }, { reply: "none" }, { answers: "question" }]) {
       expect((await coordinate({ ...grant, ...patch })).calls).toEqual([]);
     }

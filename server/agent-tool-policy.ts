@@ -1,3 +1,8 @@
+export const CHIEF_ONLY_TOOL_NAMES = new Set([
+  "set_bot_access",
+  "create_bot", "list_team_setup", "list_team_library", "propose_team_setup", "propose_bot_deletion", "manage_room", "retry_thread", "interrupt_bot",
+]);
+
 /** The reviewed local reads of the built-in agents MCP. Names, prefixes or third-party annotations alone must never grant
  * read access; session recall keeps its own-bot scope. */
 export const READ_ONLY_AGENT_TOOL_NAMES: ReadonlySet<string> = new Set([

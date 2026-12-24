@@ -1,7 +1,8 @@
-import { Bookmark, BookmarkCheck, Code, Copy, Download, Eye, Pencil, Pin, PinOff, RefreshCw, Reply, Square, Trash2, Volume2 } from "lucide-react";
+import { Activity, Bookmark, BookmarkCheck, Code, Copy, Download, Eye, Pencil, Pin, PinOff, RefreshCw, Reply, Square, Trash2, Volume2 } from "lucide-react";
 import { downloadReplyMarkdown } from "@/lib/export-transcript";
 import { copyText } from "@/lib/copy-text";
 import { stripStickerTags } from "../../shared/stickers";
+import { traceRootId } from "../../shared/usage-trace";
 import { t } from "@/lib/i18n";
 import type { ConfigStatus, Group, Message, useStore } from "@/state/store";
 import { ACTION_ICON, type MessageMenuItem } from "@/components/MessageActions";
@@ -9,6 +10,16 @@ import { useSpeakAction } from "@/components/SpeakButton";
 
 export type PinAction = { pinned: boolean; onToggle: () => void; hint?: string };
 export type BookmarkMenuAction = { bookmarked: boolean; onOpen: () => void };
+export type TurnTraceTarget = { id: string; at: number };
+
+export function turnTraceTarget(
+  threadId: string,
+  message: Pick<Message, "role" | "turnId" | "at">,
+  excluded = false,
+): TurnTraceTarget | null {
+  if (excluded || message.role !== "bot" || !message.turnId) return null;
+  return { id: traceRootId(threadId, message.turnId), at: message.at };
+}
 
 function bookmarkMenuItem(bookmark?: BookmarkMenuAction): MessageMenuItem[] {
   if (!bookmark) return [];
@@ -64,6 +75,7 @@ export function useBotMessageMenu({
   canDownload,
   viewRaw,
   onToggleRaw,
+  onViewTrace,
   onRegenerate,
   pin,
   bookmark,
@@ -80,6 +92,7 @@ export function useBotMessageMenu({
   canDownload: boolean;
   viewRaw: boolean;
   onToggleRaw: () => void;
+  onViewTrace?: () => void;
   onRegenerate?: () => void;
   pin?: PinAction;
   bookmark?: BookmarkMenuAction;
@@ -112,6 +125,14 @@ export function useBotMessageMenu({
       icon: <Download {...ACTION_ICON} />,
       label: t("chat.downloadMarkdown"),
       onSelect: () => downloadReplyMarkdown(messageId, text),
+    });
+  }
+  if (onViewTrace) {
+    items.push({
+      key: "view-trace",
+      icon: <Activity {...ACTION_ICON} />,
+      label: t("chat.viewTurnTrace"),
+      onSelect: onViewTrace,
     });
   }
   if (onEdit) items.push({ key: "edit", icon: <Pencil {...ACTION_ICON} />, label: t("chat.editMessage"), onSelect: onEdit, idleOnly: true });

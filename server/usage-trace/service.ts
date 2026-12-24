@@ -1,5 +1,5 @@
 // Answers the trace routes: the period's roots with totals, and one root's span tree, limited to the threads a viewer may see.
-import type { TraceDetail, TraceList, TraceRootSummary } from "../../shared/usage-trace.ts";
+import type { TraceDetail, TraceList, TraceRootSummary, TraceTiming } from "../../shared/usage-trace.ts";
 import type { WireMessage } from "../../shared/wire.ts";
 import { ledgerRows } from "./ledger.ts";
 import { addTotals, emptyTotals, linkTurns, summarizeRoot, subtree, traceTurn, type LiveBot, type TurnNode } from "./build.ts";
@@ -63,7 +63,8 @@ export function createTraceService(deps: TraceServiceDeps) {
   }
 
   /** The tree of the root holding `id`, which names a root or any turn under one; `around` is when it ran. */
-  async function detail(id: string, around: number | null, visible: (threadId: string) => boolean): Promise<TraceDetail | null> {
+  async function detail(id: string, around: number | null, visible: (threadId: string) => boolean,
+    byTurn?: (threadId: string, turnId: string) => TraceTiming | undefined): Promise<TraceDetail | null> {
     const at = now();
     const center = around ?? at;
     const found = await roots(center - LINK_SLACK_MS, Math.min(at, center + DAY_MS), visible);
@@ -74,7 +75,9 @@ export function createTraceService(deps: TraceServiceDeps) {
     const end = Math.max(...nodes.map((node) => node.running ? at : node.endedAt ?? node.startedAt));
     const spans = await readSpans(deps.dataDir, daysBetween(Math.min(...nodes.map((node) => node.startedAt)), end),
       new Set(nodes.filter((node) => node.turnId && !node.liveSpans).map((node) => node.key)));
-    return { root: summarizeRoot(root, titleOf(root), at), turns: [traceTurn(root, spans)] };
+    const requested = nodes.find((node) => node.key === key);
+    const timing = requested?.turnId ? byTurn?.(requested.threadId, requested.turnId) : undefined;
+    return { root: summarizeRoot(root, titleOf(root), at), turns: [traceTurn(root, spans)], ...(timing ? { timing } : {}) };
   }
 
   return { list, detail };

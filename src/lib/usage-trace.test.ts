@@ -1,8 +1,8 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { TraceDetail, TraceTurn } from "../../shared/usage-trace";
-import { setLocale } from "@/lib/i18n";
+import type { TraceDetail, TraceTiming, TraceTurn } from "../../shared/usage-trace";
+import { loadLocale, setLocale } from "@/lib/i18n";
 import { toolStepLabel } from "@/lib/tool-step-label";
 import { formatCost, formatDuration, formatTick, groupLabel, timeAxis, toolLabel, traceBadges, traceRows, usagePeriodRange } from "./usage-trace";
 
@@ -10,7 +10,7 @@ vi.mock("@/state/store", async (original) => {
   const actual = await original<typeof import("@/state/store")>();
   return { ...actual, useStore: () => ({ state: actual.initialState, dispatch: vi.fn() }), api: vi.fn(() => new Promise(() => {})) };
 });
-const { TraceWaterfall, modelName } = await import("../components/usage/TraceWaterfall");
+const { TraceWaterfall, TurnTimingStrip, modelName } = await import("../components/usage/TraceWaterfall");
 const { GroupBars, usageGroupLabel } = await import("../components/UsageSection");
 
 const T0 = Date.UTC(2026, 9, 22, 9, 0, 0);
@@ -129,6 +129,64 @@ describe("trace helpers", () => {
       "6.9s · $0.12", "23s · $0.09", "Slowest", "Most expensive", "0s", "20s", "40s", "1m"]) expect(html).toContain(text);
     expect(html).toMatch(/text-danger[^>]*>Search the web/);
     expect(html).toContain("trace-bar-error");
+    expect(html).not.toContain('data-testid="trace-timing"');
     expect(html.match(/role="treeitem"/g)).toHaveLength(7);
+  });
+
+  it("renders exclusive turn timing shares without mixing queue, handshake, or ttft into the stacked bar", () => {
+    const timing: TraceTiming = {
+      running: false,
+      ms: {
+        queue: 8_000,
+        handshake: 1_200,
+        ttft: 2_500,
+        model: 3_000,
+        tool: 1_000,
+        resource: 0,
+        person: 0,
+        retry: 0,
+        total: 4_000,
+      },
+    };
+    const html = renderToStaticMarkup(createElement(TraceWaterfall, { detail: { ...detail, timing }, now: T0 + 51_000 }));
+    expect(html).toContain('data-testid="trace-timing"');
+    expect(html).toContain('data-phase="model" class="h-full min-w-[2px] trace-timing-model" style="width:75%"');
+    expect(html).toContain('data-phase="tool" class="h-full min-w-[2px] trace-timing-tool" style="width:25%"');
+    expect(html).not.toContain('data-phase="resource"');
+    expect(html).not.toContain('data-phase="person"');
+    expect(html).not.toContain('data-phase="retry"');
+    expect(html).not.toContain('data-phase="queue"');
+    expect(html).not.toContain('data-phase="handshake"');
+    expect(html).not.toContain('data-phase="ttft"');
+    expect(html).toContain('data-metric="queue"');
+    expect(html).toContain('data-metric="handshake"');
+    expect(html).toContain('data-metric="ttft"');
+    expect(html).not.toContain('data-testid="trace-timing-running"');
+  });
+
+  it("marks in-progress timing snapshots and omits empty or all-zero timing blocks silently", async () => {
+    const runningHtml = renderToStaticMarkup(createElement(TurnTimingStrip, {
+      timing: { running: true, ms: { queue: 600, model: 1_500, retry: 500, total: 2_000 } },
+    }));
+    expect(runningHtml).toContain('data-testid="trace-timing-running"');
+    expect(runningHtml).toContain("In progress");
+    expect(runningHtml).toContain('data-phase="model"');
+    expect(runningHtml).toContain('data-phase="retry"');
+
+    await loadLocale("zh");
+    setLocale("zh");
+    const zhMetricsOnly = renderToStaticMarkup(createElement(TurnTimingStrip, {
+      timing: { running: true, ms: { queue: 900, model: 0, tool: 0, total: 0 } },
+    }));
+    expect(zhMetricsOnly).toContain("本轮耗时拆解");
+    expect(zhMetricsOnly).toContain("进行中");
+    expect(zhMetricsOnly).toContain("排队");
+    expect(zhMetricsOnly).not.toContain('data-testid="trace-timing-bar"');
+
+    expect(renderToStaticMarkup(createElement(TurnTimingStrip, { timing: undefined }))).toBe("");
+    expect(renderToStaticMarkup(createElement(TurnTimingStrip, { timing: { running: false, ms: {} } }))).toBe("");
+    expect(renderToStaticMarkup(createElement(TurnTimingStrip, {
+      timing: { running: false, ms: { queue: 0, handshake: 0, ttft: 0, model: 0, tool: 0, total: 0 } },
+    }))).toBe("");
   });
 });

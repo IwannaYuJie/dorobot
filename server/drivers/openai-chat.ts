@@ -634,7 +634,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         const parsed = parseToolScope(turn.toolScope);
         if (!parsed.ok) throw new Error(parsed.error);
         const scope = parsed.scope;
-        const toolsOff = options.tools === false || options.toolUse?.(model) === false;
+        const toolsOff = scope?.allow?.length === 0 || options.tools === false || options.toolUse?.(model) === false;
         if (toolsOff && turn.temporaryTools) throw new Error("This model does not support temporary tools.");
         tools = await mountChatTools(toolsOff ? undefined : turn.integrations, abort.signal, options.computerUse, scope, turn.mcpCallTimeoutMs,
           toolSchemaProfileFor({ url: options.apiUrl, model }), turn.cwd ?? turn.toolResultFolder, safeText, chatToolLimitFor(options.apiUrl, model));

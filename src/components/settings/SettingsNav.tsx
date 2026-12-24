@@ -65,7 +65,7 @@ export function usePlaceSubLine(place: SettingsPlace): string {
 
 export function useAppSubLine(desktop: boolean): string {
   if (!desktop) return t("settings.scope.browser");
-  return t("settings.app.upToDateLine", { version: desktopAppVersion() });
+  return desktopAppVersion();
 }
 
 export function ownerLabel(owner: SettingsOwner, place: SettingsPlace, desktop: boolean): string {

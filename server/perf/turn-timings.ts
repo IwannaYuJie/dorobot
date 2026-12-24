@@ -3,6 +3,7 @@
 // ones, the day ledger's fixed slots). Privacy invariant: only a TurnTiming's checked fields leave it.
 import { readFileSync } from "node:fs";
 
+import type { TraceTiming } from "../../shared/usage-trace.ts";
 import { writeFileAtomic } from "../atomic.ts";
 import type { RuntimeEvent } from "../contracts.ts";
 import type { Message } from "../store.ts";
@@ -176,14 +177,21 @@ export function createTurnTimings(options: TurnTimingsOptions = {}) {
     if (ms >= slowToolMs) options.slow?.({ kind: "tool", tool: call.kind, ms, ok: ok && !open, engine: turn.engine, botId: turn.botId, threadId: turn.threadId });
   };
 
-  function finish(turn: Live, ok: boolean, stopReason: unknown, at: number) {
-    shift(turn, at);
-    for (const call of turn.openTools.values()) toolEnded(turn, call, at, false, true);
+  function phaseMs(turn: Live, at: number): PhaseMs {
     const ms: PhaseMs = { total: Math.max(0, at - turn.startedAt) };
     if (turn.queueMs !== undefined) ms.queue = turn.queueMs;
     if (turn.sessionAt !== null) ms.handshake = Math.max(0, turn.sessionAt - turn.startedAt);
     if (turn.firstOutputAt !== null) ms.ttft = Math.max(0, turn.firstOutputAt - turn.startedAt);
-    for (const [state, spent] of Object.entries(turn.spent) as Array<[LiveState, number]>) if (spent > 0 || state === "model") ms[STATE_PHASE[state]] = spent;
+    for (const [state, spent] of Object.entries(turn.spent) as Array<[LiveState, number]>) {
+      const elapsed = spent + (state === turn.state ? Math.max(0, at - turn.stateSince) : 0);
+      if (elapsed > 0 || state === "model") ms[STATE_PHASE[state]] = elapsed;
+    }
+    return ms;
+  }
+
+  function finish(turn: Live, ok: boolean, stopReason: unknown, at: number) {
+    for (const call of turn.openTools.values()) toolEnded(turn, call, at, false, true);
+    const ms = phaseMs(turn, at);
     const record: TurnTiming = {
       turnId: turn.turnId, threadId: turn.threadId, botId: turn.botId, engine: turn.engine, startedAt: turn.startedAt, endedAt: at,
       ok, stop: stopCode(ok, stopReason), ms, ...(turn.queueWhy ? { queueWhy: turn.queueWhy } : {}),
@@ -281,6 +289,12 @@ export function createTurnTimings(options: TurnTimingsOptions = {}) {
     noteFailover(threadId: string, why: FailoverWhy) {
       const turn = live.get(threadId);
       if (turn) turn.failover = why; else remember(failovers, threadId, { why, at: now() }, PENDING_CAP);
+    },
+    byTurn(threadId: string, turnId: string): TraceTiming | undefined {
+      const current = live.get(threadId);
+      if (current?.turnId === turnId) return { running: true, ms: phaseMs(current, now()) };
+      const finished = ring.findLast((turn) => turn.threadId === threadId && turn.turnId === turnId);
+      return finished && { running: false, ms: { ...finished.ms } };
     },
     /** The latest finished turns, newest last, in these threads or of these bots when given. */
     recent(filter: { threadIds?: readonly string[]; botIds?: readonly string[]; limit?: number } = {}): TurnTiming[] {

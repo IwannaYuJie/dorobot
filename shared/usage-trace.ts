@@ -140,9 +140,16 @@ export interface TraceList {
   next?: number;
 }
 
+/** Milliseconds for the requested turn. Queue precedes total, and handshake and ttft overlap it. */
+export interface TraceTiming {
+  readonly running: boolean;
+  readonly ms: Readonly<Partial<Record<"queue" | "handshake" | "ttft" | "model" | "tool" | "resource" | "person" | "retry" | "total", number>>>;
+}
+
 export interface TraceDetail {
   root: TraceRootSummary;
   turns: TraceTurn[];
+  readonly timing?: TraceTiming;
 }
 
 export function traceRootId(threadId: string, turnId: string): string {

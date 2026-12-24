@@ -57,6 +57,25 @@ describe("a turn's time, split into phases", () => {
     expect(model + tool + person + resource + retry).toBe(total);
   });
 
+  it("reads the live phase without changing it and returns detached finished timings by thread and turn", () => {
+    const w = world();
+    w.emit({ type: "turn.started" });
+    w.advance(30);
+    w.emit({ type: "item.started", itemType: "tool", itemId: "a" });
+    w.advance(20);
+    const read = () => w.timings.byTurn("thread_1", "turn_1");
+    expect(read()).toEqual({ running: true, ms: { total: 50, model: 30, ttft: 30, tool: 20 } });
+    expect(w.timings.byTurn("thread_1", "other")).toBeUndefined();
+    expect(w.timings.byTurn("other", "turn_1")).toBeUndefined();
+    w.advance(10);
+    w.emit({ type: "turn.completed", ok: true });
+    w.emit({ type: "turn.started" }, "thread_1", "turn_2");
+    const finished = read();
+    expect(finished).toEqual({ running: false, ms: { total: 60, model: 30, ttft: 30, tool: 30 } });
+    expect(read()!.ms).not.toBe(finished!.ms);
+    expect(w.timings.byTurn("other", "turn_1")).toBeUndefined();
+  });
+
   it("names why the start waited: another turn, the plan's limit, memory", () => {
     const w = world();
     w.emit({ type: "turn.started" });

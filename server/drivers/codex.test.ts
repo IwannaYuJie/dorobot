@@ -213,9 +213,9 @@ describe("CodexDriver turns (fake app-server)", () => {
     const dump = join(scratch, "mcp-ready-resume.json"); process.env.FAKE_CODEX_DUMP = dump;
     await create({ mode: "resume", environment: { HOME: scratch, CODEX_HOME: join(scratch, ".codex"), FAKE_CODEX_MCP_READY_MS: "400" } });
     await instance.adapter.sendTurn({ threadId: "mcp-ready-resume", text: "Continue", resumeCursor: "codex-thread-1", integrations: startupMounts });
-    await recorder.until((event) => event.type === "turn.completed");
+    expect(await recorder.until((event) => event.type === "turn.completed")).toMatchObject({ ok: true });
     const seen = JSON.parse(readFileSync(dump, "utf8"));
-    expect(seen.calls.map((call: { method: string }) => call.method)).toContain("thread/resume");
+    expect(seen.calls.find((call: { method: string }) => call.method === "thread/resume").params.excludeTurns).toBe(true);
     expect(seen.mcpReadyAtTurnStart).toBe(true);
   });
 
@@ -704,6 +704,18 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
   it.each(["api-key", "none", "unsupported", "error"])("omits ChatGPT identity when Codex account/read reports %s", async (mode) => {
     await create({ environment: { HOME: scratch, CODEX_HOME: join(scratch, ".codex"), FAKE_CODEX_ACCOUNT_MODE: mode } });
     expect(await instance.snapshot()).not.toHaveProperty("account");
+  });
+
+  it("uses never approval on a read-only turn without guest confinement", async () => {
+    await create({ environment: { HOME: scratch, CODEX_HOME: join(scratch, ".codex"), FAKE_CODEX_MCP_OVERRIDES: "1" } });
+    const dump = join(scratch, "empty.json");
+    process.env.FAKE_CODEX_DUMP = dump;
+    await instance.adapter.sendTurn({ threadId: "empty", text: "Fixture", approvalMode: "full", nativeAccess: [], toolScope: { allow: [] } });
+    expect(await recorder.until(e => e.type === "turn.completed")).toMatchObject({ ok: true });
+    const seen = JSON.parse(readFileSync(dump, "utf8")) as { argv: string[]; calls: Array<{ method: string; params: unknown }> };
+    expect(seen.argv).toEqual(expect.arrayContaining(["features.shell_tool=false", "features.unified_exec=false", "features.view_image=false", 'web_search="disabled"']));
+    expect(seen.calls.find(c => c.method === "thread/start")?.params).toMatchObject({ approvalPolicy: "never", sandbox: "read-only", environments: [] });
+    expect(seen.calls.find(c => c.method === "turn/start")?.params).toMatchObject({ sandboxPolicy: { type: "readOnly" }, environments: [] });
   });
 
   it("runs a guest's turn with no environment and the shell off, proven before the turn starts", async () => {

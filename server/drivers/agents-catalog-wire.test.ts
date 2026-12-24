@@ -72,7 +72,7 @@ function profiles(): Record<string, Profile> {
 }
 
 const PROFILES = profiles();
-const CHIEF_ONLY_TOOLS = ["create_bot", "list_team_setup", "list_team_library", "propose_team_setup", "propose_bot_deletion", "manage_room", "retry_thread", "interrupt_bot"];
+const CHIEF_ONLY_TOOLS = ["set_bot_access", "create_bot", "list_team_setup", "list_team_library", "propose_team_setup", "propose_bot_deletion", "manage_room", "retry_thread", "interrupt_bot"];
 const CHIEF_TARGET_TOOLS = ["propose_profile", "propose_model", "select_computer", "start_thread"];
 const CHIEF_PROFILE_TARGET = " A Chief of Staff may pass for_bot_id (from list_bots) for a requested change to another bot in its section.";
 const TEAMWORK_TOOLS = ["list_room_targets", "coordinate_bots", "assignment_status", "list_bots", "list_rooms", "list_threads", "close_thread", "start_thread", "post_to_room"];
@@ -87,37 +87,37 @@ const FULL = "skills+shared+voice+x+team+images+hosting";
 
 /** Bytes when the budget was last set; a profile may move at most 2% either way (lower it to lock in a win). */
 const BUDGET_BASELINE: Record<string, number> = {
-  "default": 58706,
-  "voice": 59487,
-  "shared": 60971,
-  "shared+voice": 61752,
-  "skills": 60792,
-  "skills+voice": 61573,
-  "skills+shared": 63057,
-  "skills+shared+voice": 63838,
-  "non-chief": 48898,
-  "voice+non-chief": 49679,
-  "shared+non-chief": 51163,
-  "shared+voice+non-chief": 51944,
-  "skills+non-chief": 50984,
-  "skills+voice+non-chief": 51765,
-  "skills+shared+non-chief": 53249,
-  "skills+shared+voice+non-chief": 54030,
-  "skills+shared+voice+cloud-home": 63604,
-  "skills+shared+voice+non-chief+cloud-home": 53796,
-  "default+legacy-switches": 58706,
-  "default+mausbot": 59357,
-  "skills+shared+voice+mausbot": 64489,
-  "skills+shared+voice+x": 67677,
-  "skills+shared+voice+x+team": 67677,
-  "default+no-computer-pick": 57496,
-  "default+room": 54492,
-  "non-chief+room": 44684,
-  "skills+shared+voice+x+team+images": 68450,
-  "default+images": 59479,
-  "skills+shared+voice+x+team+images+hosting": 70313,
-  "default+hosting": 60569,
-  "default+tools-off": 55112,
+  "default": 59832,
+  "voice": 60613,
+  "shared": 62660,
+  "shared+voice": 63441,
+  "skills": 61918,
+  "skills+voice": 62699,
+  "skills+shared": 64746,
+  "skills+shared+voice": 65527,
+  "non-chief": 49254,
+  "voice+non-chief": 50035,
+  "shared+non-chief": 52082,
+  "shared+voice+non-chief": 52863,
+  "skills+non-chief": 51340,
+  "skills+voice+non-chief": 52121,
+  "skills+shared+non-chief": 54168,
+  "skills+shared+voice+non-chief": 54949,
+  "skills+shared+voice+cloud-home": 65293,
+  "skills+shared+voice+non-chief+cloud-home": 54715,
+  "default+legacy-switches": 59832,
+  "default+mausbot": 60483,
+  "skills+shared+voice+mausbot": 66178,
+  "skills+shared+voice+x": 69366,
+  "skills+shared+voice+x+team": 69366,
+  "default+no-computer-pick": 58404,
+  "default+room": 55394,
+  "non-chief+room": 45034,
+  "skills+shared+voice+x+team+images": 70139,
+  "default+images": 60605,
+  "skills+shared+voice+x+team+images+hosting": 72002,
+  "default+hosting": 61695,
+  "default+tools-off": 56238,
 };
 
 const RPC_PREFIX = '{"jsonrpc":"2.0","id":1,"result":';

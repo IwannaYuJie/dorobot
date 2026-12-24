@@ -3,12 +3,13 @@ import { SettingsLook } from "../SettingsPrimitives";
 import { ChevronDown, ChevronRight, Sparkles, X } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
+import type { LocaleKey } from "@/locales";
 import { formatTokens, hasFiniteCost } from "@/lib/usage";
 import {
   formatCost, formatDuration, formatTick, groupLabel, runTitle, timeAxis, toolLabel, traceBadges, traceRows, type TraceRow,
 } from "@/lib/usage-trace";
 import { useStore, type InstanceInfo } from "@/state/store";
-import type { TraceDetail, TraceNode, TraceRootSummary, TraceTotals } from "../../../shared/usage-trace";
+import type { TraceDetail, TraceNode, TraceRootSummary, TraceTiming, TraceTotals } from "../../../shared/usage-trace";
 import { appName, StepIcon, ToolIcon, TurnAvatar, useAppCards } from "./TraceIcon";
 
 export function modelName(model: string, instances: readonly InstanceInfo[], driverKind?: string): string {
@@ -55,6 +56,106 @@ export function StatStrip({ items }: { items: Array<{ label: string; value: stri
         </div>
       ))}
     </dl>
+  );
+}
+
+type TimingPhaseKey = "model" | "tool" | "resource" | "person" | "retry";
+type TimingMetricKey = "queue" | "handshake" | "ttft";
+
+const TIMING_PHASES: ReadonlyArray<{ key: TimingPhaseKey; labelKey: LocaleKey; barClass: string; dotClass: string }> = [
+  { key: "model", labelKey: "trace.timing.model", barClass: "trace-timing-model", dotClass: "trace-timing-dot-model" },
+  { key: "tool", labelKey: "trace.timing.tool", barClass: "trace-timing-tool", dotClass: "trace-timing-dot-tool" },
+  { key: "resource", labelKey: "trace.timing.resource", barClass: "trace-timing-resource", dotClass: "trace-timing-dot-resource" },
+  { key: "person", labelKey: "trace.timing.person", barClass: "trace-timing-person", dotClass: "trace-timing-dot-person" },
+  { key: "retry", labelKey: "trace.timing.retry", barClass: "trace-timing-retry", dotClass: "trace-timing-dot-retry" },
+];
+
+const TIMING_METRICS: ReadonlyArray<{ key: TimingMetricKey; labelKey: LocaleKey }> = [
+  { key: "queue", labelKey: "trace.timing.queue" },
+  { key: "handshake", labelKey: "trace.timing.handshake" },
+  { key: "ttft", labelKey: "trace.timing.ttft" },
+];
+
+const positiveMs = (value: number | undefined): number | null =>
+  typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+
+export function TurnTimingStrip({ timing }: { timing?: TraceTiming }) {
+  if (!timing) return null;
+  const rawSegments = TIMING_PHASES.flatMap((phase) => {
+    const ms = positiveMs(timing.ms[phase.key]);
+    return ms === null ? [] : [{ ...phase, ms }];
+  });
+  const phaseTotal = rawSegments.reduce((sum, seg) => sum + seg.ms, 0);
+  const segments = rawSegments.map((seg) => {
+    const pct = phaseTotal > 0 ? (seg.ms / phaseTotal) * 100 : 0;
+    const pctLabel = pct < 1 ? "<1%" : `${Math.round(pct)}%`;
+    return { ...seg, pct, pctLabel };
+  });
+  const metrics = TIMING_METRICS.flatMap((metric) => {
+    const ms = positiveMs(timing.ms[metric.key]);
+    return ms === null ? [] : [{ ...metric, ms }];
+  });
+  if (segments.length === 0 && metrics.length === 0) return null;
+
+  return (
+    <div className="trace-timing-strip px-4 py-3 sm:px-5" data-testid="trace-timing">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5">
+        <div className="flex items-center gap-2">
+          <span className="text-[11px] font-medium uppercase tracking-[0.08em] text-ink-secondary">
+            {t("trace.timing.title")}
+          </span>
+          {timing.running && (
+            <span
+              className="inline-flex items-center gap-1 rounded-md bg-accent/12 px-1.5 py-0.5 text-[11px] font-medium text-accent"
+              data-testid="trace-timing-running"
+            >
+              <span className="size-1.5 animate-pulse rounded-full bg-accent" aria-hidden />
+              {t("trace.timing.running")}
+            </span>
+          )}
+        </div>
+        {metrics.length > 0 && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-ink-secondary" data-testid="trace-timing-metrics">
+            {metrics.map((metric) => (
+              <span key={metric.key} data-metric={metric.key} className="inline-flex items-baseline gap-1">
+                <span>{t(metric.labelKey)}</span>
+                <span className="font-medium tabular-nums text-ink">{formatDuration(metric.ms)}</span>
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+      {segments.length > 0 && (
+        <>
+          <div
+            className="trace-timing-track mt-2 flex h-2 w-full overflow-hidden rounded-full"
+            role="img"
+            aria-label={segments.map((seg) => `${t(seg.labelKey)} ${formatDuration(seg.ms)} ${seg.pctLabel}`).join(", ")}
+            data-testid="trace-timing-bar"
+          >
+            {segments.map((seg) => (
+              <span
+                key={seg.key}
+                data-phase={seg.key}
+                className={cn("h-full min-w-[2px]", seg.barClass)}
+                style={{ width: `${seg.pct}%` }}
+                title={`${t(seg.labelKey)} · ${formatDuration(seg.ms)} (${seg.pctLabel})`}
+              />
+            ))}
+          </div>
+          <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-ink-secondary" data-testid="trace-timing-legend">
+            {segments.map((seg) => (
+              <span key={seg.key} data-legend-phase={seg.key} className="inline-flex items-center gap-1.5">
+                <span className={cn("size-2 shrink-0 rounded-full", seg.dotClass)} aria-hidden />
+                <span>{t(seg.labelKey)}</span>
+                <span className="font-medium tabular-nums text-ink">{formatDuration(seg.ms)}</span>
+                <span className="tabular-nums text-ink-tertiary">{seg.pctLabel}</span>
+              </span>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
   );
 }
 
@@ -235,6 +336,7 @@ export function TraceWaterfall({ detail, now, actions }: { detail: TraceDetail; 
         {actions}
       </header>
       <StatStrip items={totalsStats(root, t("trace.stat.duration"))} />
+      <TurnTimingStrip timing={detail.timing} />
       <div role="tree" aria-label={t("trace.spans")} className="border-t border-hairline/40">
         <div className="grid grid-cols-1 border-b border-hairline/40 sm:grid-cols-[minmax(220px,38%)_1fr]">
           <div className="hidden px-5 py-2.5 text-[11px] font-medium uppercase tracking-[0.08em] text-ink-secondary sm:block">{t("trace.span")}</div>

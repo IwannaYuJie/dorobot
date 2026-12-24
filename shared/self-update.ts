@@ -1,4 +1,4 @@
-export type SelfUpdateMode = "launcher" | "managed" | "electron" | "development" | "standalone";
+export type SelfUpdateMode = "disabled" | "launcher" | "managed" | "electron" | "development" | "standalone";
 
 export type SelfUpdatePhase =
   | "idle"
