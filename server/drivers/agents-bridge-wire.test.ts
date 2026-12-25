@@ -72,7 +72,7 @@ function profiles(): Record<string, Record<string, string>> {
   all["default+images"] = { ...all.default!, OMB_IMAGE_GENERATION: "1" };
   all["skills+shared+voice+x+team+images+hosting"] = { ...all["skills+shared+voice+x+team+images"]!, OMB_APP_HOSTING: "1" };
   all["default+hosting"] = { ...all.default!, OMB_APP_HOSTING: "1" };
-  all["default+tools-off"] = { ...all.default!, OMB_TOOLS_OFF: "pages,meetings" };
+  all["default+tools-off"] = { ...all.default!, OMB_TOOLS_OFF: "pages,images" };
   return all;
 }
 

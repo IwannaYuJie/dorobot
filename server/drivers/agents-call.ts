@@ -7,7 +7,6 @@ import { rankSkills } from "../../shared/skill-fit.ts";
 import { isSkillSwitchAction, skillSwitchVerb } from "../../shared/skill-request.ts";
 import { EMAIL_CREDENTIAL } from "../../shared/email.ts";
 import { redactAllSecretsInText } from "../../shared/redact.ts";
-import { noCloudComputerNote } from "../../shared/team-setup.ts";
 
 import { peerName } from "../peer-roster.ts";
 import { callCardTool, CARD_TOOL_NAMES } from "./agents-call-cards.ts";
@@ -28,7 +27,6 @@ import { callBurstTool } from "./agents-burst-tool.ts";
 import { callComputerAskTool, COMPUTER_ASK_TOOL_NAMES } from "./agents-computer-ask-tool.ts";
 import { callImageTool, IMAGE_TOOL_NAMES } from "./agents-image-tools.ts";
 import { callHostingTool, HOSTING_TOOL_NAMES } from "./agents-hosting-tools.ts";
-import { callMeetingTool, MEETING_TOOL_NAMES } from "./agents-meeting-tools.ts";
 import { callMausBotTool, MAUSBOT_TOOL_NAMES } from "./agents-mausbot-tools.ts";
 import { callPageTool, PAGE_TOOL_NAMES } from "./agents-pages-tools.ts";
 import { callPersonTool, PERSON_TOOL_NAMES } from "./agents-person-tools.ts";
@@ -65,7 +63,7 @@ const SIGN_IN_PLACES: Record<string, string> = {
   browser: "your built-in browser",
   local: "this computer",
   vm: "the Local VM",
-  cloud: "the cloud computer",
+  cloud: "the self-hosted VPS",
 };
 
 const STATUS_WORDS: Record<string, string> = {
@@ -340,7 +338,6 @@ export async function callTool(called: string, input: Json, context: ToolCallCon
   if (HELPER_TOOL_NAMES.has(name)) return callHelperTool(name, args, context);
   if (IMAGE_TOOL_NAMES.has(name)) return callImageTool(name, args, context);
   if (HOSTING_TOOL_NAMES.has(name)) return callHostingTool(name, args, context);
-  if (MEETING_TOOL_NAMES.has(name)) return callMeetingTool(name, args, context);
   if (MAUSBOT_TOOL_NAMES.has(name)) return callMausBotTool(name, args, context);
   if (PAGE_TOOL_NAMES.has(name)) return callPageTool(name, args, context);
   if (PERSON_TOOL_NAMES.has(name)) return callPersonTool(name, args, context);
@@ -550,14 +547,6 @@ export async function callTool(called: string, input: Json, context: ToolCallCon
       : await api(path, { method: "POST", body: JSON.stringify({ ...target, surface: args.surface }) });
     return { text: JSON.stringify(result), ...(targetBotId && result.error ? { isError: true } : {}) };
   }
-  if (name === "reset_cloud_computer") {
-    const forBotId = String(args.for_bot_id ?? "").trim();
-    const r = await apiResponse("/api/internal/cloud-computer/reset", {
-      method: "POST", body: JSON.stringify({ why: args.why, ...(forBotId ? { targetBotId: forBotId } : {}) }),
-    });
-    if (!r.ok) return { text: String(r.body.error ?? `reset_cloud_computer failed (HTTP ${r.status}).`), isError: true };
-    return { text: String(r.body.text ?? "") };
-  }
   if (name === "list_threads") {
     const query = new URLSearchParams({ fromBotId: BOT_ID, fromThreadId: THREAD_ID });
     const r = await api(`/api/internal/threads?${query.toString()}`);
@@ -697,9 +686,8 @@ export async function callTool(called: string, input: Json, context: ToolCallCon
     }
     if (!r.id) return completedProposalResult(r, `creating @${botName}`) ?? { text: `@${botName} was not created.`, isError: true };
     const created = r.name ?? botName;
-    const noComputer = r.noCloudComputerYet === true ? noCloudComputerNote(String(created)) : "";
     return {
-      text: `Created @${created} in ${r.section ?? "General"} [id: ${r.id}].${r.modelSelection ? ` Model: ${JSON.stringify(r.modelSelection)}.` : ""} Assign work with coordinate_bots.${noComputer}`,
+      text: `Created @${created} in ${r.section ?? "General"} [id: ${r.id}].${r.modelSelection ? ` Model: ${JSON.stringify(r.modelSelection)}.` : ""} Assign work with coordinate_bots.`,
     };
   }
   if (member === "create_room") {

@@ -7,9 +7,11 @@ import type { RequestAuth } from "./request-auth.ts";
 import { acceptedSendMatch, sendFingerprint, type SendSequencer } from "./send-idempotency.ts";
 import { cancelSteeredMessage, queuedSteeredMessage } from "./steer-queue.ts";
 import type { BotRecord, Message, Store } from "./store.ts";
+import { noteOwnerInput } from "./typed-sends.ts";
 import type { UsageTrigger } from "./usage-ledger.ts";
 
 export interface PersonReplyDeps {
+  desktopManaged: boolean;
   store: Pick<Store, "group" | "groupByThread" | "groupTaskByThread" | "messagesFor" | "patchMessage" | "taskByThread">;
   sendSequencer: Pick<SendSequencer, "run">;
   assertWithinBudget(): void;
@@ -97,6 +99,7 @@ export function createPersonReplies(deps: PersonReplyDeps) {
         deps.startGroupTurn(current.id, text, target, sendId, "chat", undefined, { threadId, sender, trigger, mentions: [owner.id] });
         return { queued: false };
       }
+      if (!via) noteOwnerInput(auth, deps.desktopManaged, trigger, owner.id, threadId, sendId, text);
       const direct = await deps.startOrQueueDirectMessage(owner.id, threadId, text, target, sendId, sender, trigger, via, callId);
       return { queued: Boolean(direct.queued) };
     });

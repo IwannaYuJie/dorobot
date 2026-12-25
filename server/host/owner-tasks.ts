@@ -1,3 +1,4 @@
+import { signInOutcome } from "../../shared/sign-in-request.ts";
 import { levelWithin } from "../../shared/approval-mode.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -57,9 +58,16 @@ export function resumeSource(node: HandoffView, composed: ComposedTurn, lines: r
         return node.parentId && node.answeredBy.kind === "bot" && node.answeredBy.lends === true ? "handoff" : "unknown";
       }
       const question = `needs-input-${node.id}-${node.executions - 1}`;
-      const answered = lines.some(({ id, card }) => card && (card.requestId === question || composed.answerCards?.includes(id)) &&
-        !card.expired && !card.dismissed && !card.autoApplied && answeredByPerson(card) &&
-        (!card.answeredBy || card.answeredBy.kind === "session") && owner(answerer(card)));
+      const answered = lines.some(({ id, card, secret, signIn, connector }) => {
+        const linked = composed.answerCards?.includes(id);
+        if (card) return (card.requestId === question || linked) &&
+          !card.expired && !card.dismissed && !card.autoApplied && answeredByPerson(card) &&
+          (!card.answeredBy || card.answeredBy.kind === "session") && owner(answerer(card));
+        if (!linked) return false;
+        if (secret) return !secret.stopped && !secret.superseded && (secret.provided || secret.dismissed);
+        if (signIn) return !signIn.stopped && !signIn.superseded && !signIn.answeredInChat && !!signInOutcome(signIn);
+        return connector && !connector.stopped && !connector.superseded && !connector.dismissed && connector.status === "connected";
+      });
       return answered ? "card" : "unknown";
     }
     default: return node.parentId && composed.turn === "first" ? "handoff" : "unknown";

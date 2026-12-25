@@ -103,7 +103,6 @@ import { dispatchSticker, finishStickerUpload } from "@/state/sticker-send";
 import { type StickerRecord } from "../../shared/stickers";
 import { StickerSuggestStrip } from "./StickerSuggestStrip";
 import { StickerToastHost } from "./StickerToastHost";
-import { QuickPhrasePopover, insertPhraseAtSelection } from "./QuickPhrasePopover";
 
 function readStickerFileAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -259,24 +258,6 @@ export function Composer({
   const { recording, ready: micReady, speechError, toggle: toggleMic, stop: stopDictation } = useComposerDictation({ draftId, text, onText: editText });
   const [caret, setCaret] = useState(0);
   const imeComposingRef = useRef(false);
-  const insertQuickPhrase = useCallback(
-    (content: string) => {
-      if (locked || imeComposingRef.current) return;
-      const input = inputRef.current;
-      const next = insertPhraseAtSelection(text, content, input?.selectionStart ?? caret, input?.selectionEnd ?? caret);
-      editText(next.text);
-      setCaret(next.caret);
-      setDismissedAt(null);
-      setDismissedSlashAt(null);
-      requestAnimationFrame(() => {
-        const el = inputRef.current;
-        if (!el) return;
-        el.focus();
-        el.setSelectionRange(next.caret, next.caret);
-      });
-    },
-    [locked, text, caret, editText],
-  );
   const { enabled: stickersStoreEnabled, packs: stickerPacks } = useStickers();
   const stickersEnabled = state.config?.stickersEnabled !== false && stickersStoreEnabled;
   const [pasteSticker, setPasteSticker] = useState<{ file: File; previewUrl: string } | null>(null);
@@ -385,7 +366,7 @@ export function Composer({
       id: "setup",
       label: "/setup",
       description: t("composer.command.setupDesc"),
-    }, { kind: "command", id: "burst", label: "/burst", description: t("composer.command.burstDesc") });
+    });
     if (builtIns && !group && bot) {
       available.push({
         kind: "command",
@@ -1027,7 +1008,6 @@ export function Composer({
             >
               <Paperclip size={18} strokeWidth={1.75} absoluteStrokeWidth />
             </button>
-            <QuickPhrasePopover singleRow disabled={blocking || locked} isComposing={() => imeComposingRef.current} onInsert={insertQuickPhrase} />
           </div>
         )}
         <div className={singleRow ? cn("min-w-0 flex-1 rounded-[26px] px-3 py-1.5", ELEVATED_FLOAT) : "contents"}>
@@ -1060,7 +1040,6 @@ export function Composer({
               >
                 <Paperclip size={simpleDock ? 15 : 16} strokeWidth={1.75} absoluteStrokeWidth />
               </button>
-              <QuickPhrasePopover simpleDock={simpleDock} disabled={blocking || locked} isComposing={() => imeComposingRef.current} onInsert={insertQuickPhrase} />
             </div>
           )}
           <MentionTextarea

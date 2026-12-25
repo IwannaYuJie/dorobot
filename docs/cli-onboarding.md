@@ -4,7 +4,7 @@ Install [Node.js](https://nodejs.org/) 24 or newer, then choose either way to ru
 
 ```sh
 # Install once, then use the short command:
-npm install -g ./dorobot-0.1.161-doro.111.tgz
+npm install -g ./dorobot-0.1.161-doro.112.tgz
 dorobot
 ```
 

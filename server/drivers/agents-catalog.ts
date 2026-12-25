@@ -16,7 +16,6 @@ import { WAIT_TOOL_DEFINITIONS, WAIT_TOOL_NAMES } from "./agents-wait-tools.ts";
 import { COMPUTER_ASK_TOOL_DEFINITIONS, COMPUTER_ASK_TOOL_NAMES } from "./agents-computer-ask-tool.ts";
 import { IMAGE_TOOL_DEFINITIONS, IMAGE_TOOL_NAMES } from "./agents-image-tools.ts";
 import { HOSTING_TOOL_DEFINITIONS, HOSTING_TOOL_NAMES } from "./agents-hosting-tools.ts";
-import { MEETING_TOOL_DEFINITIONS, MEETING_TOOL_NAMES } from "./agents-meeting-tools.ts";
 import { MAUSBOT_TOOL_DEFINITIONS } from "./agents-mausbot-tools.ts";
 import { PERSON_TOOL_DEFINITIONS } from "./agents-person-tools.ts";
 import { RESEARCH_TOOL_DEFINITIONS, RESEARCH_TOOL_NAMES, X_TOOL_NAMES } from "./agents-research-tools.ts";
@@ -95,10 +94,8 @@ const TRIGGER_FIELDS_SCHEMA = {
   event_config: { type: "object", description: "app_event: config_fields from trigger_info action=events." },
   run_on: {
     type: "string",
-    // "box" is Boat's historical run_on destination id (agents wire contract). doro: the legacy host-named value is
-    // still accepted by routineFields (agents-call-triggers.ts) but is no longer offered to models.
-    enum: ["local", "box"],
-    description: "Omit normally: local (default) = the bot's configured computer, INCLUDING a self-hosted VPS; box = its cloud computer.",
+    enum: ["local"],
+    description: "Omit normally: local (default) = the bot's configured computer, INCLUDING a self-hosted VPS.",
   },
   timeout_minutes: { type: "integer", minimum: 5, maximum: 240, description: "Schedules: optional limit on a run, 5 to 240." },
   clear_timeout: { type: "boolean", description: "Update: true removes the limit." },
@@ -109,7 +106,7 @@ const TRIGGER_FIELDS_SCHEMA = {
 } as const;
 
 const SELF_SURFACE = { type: "string", enum: ["auto", "cloud", "vm", "local", "browser"],
-  description: "auto = suitable configured computer, cloud = the bot's cloud computer or self-hosted VPS, vm = isolated Local VM, local = user's own desktop, browser = built-in browser. Omit to list." };
+  description: "auto = suitable configured computer, cloud = self-hosted VPS, vm = isolated Local VM, local = user's own desktop, browser = built-in browser. Omit to list." };
 const SELF_COMPUTER_LIMIT = "This cannot change permissions, override Off, or switch a teammate/routine/channel.";
 const SELF_THREAD_LIMIT = 'This is not a teammate handoff: use coordinate_bots for teammates (thread "new" opens a fresh thread on them) and their automatic replies.';
 const CHIEF_PROFILE_TARGET = " A Chief of Staff may pass for_bot_id (from list_bots) for a requested change to another bot in its section.";
@@ -242,20 +239,6 @@ description: "The one way to hand work on: ask existing teammates a question or 
       for_bot_id: { type: "string", description: "Managed teammate id from list_bots." },
       thread_id: { type: "string", description: "With for_bot_id. Omit for its default." },
     } },
-  },
-  {
-    name: "reset_cloud_computer",
-    description:
-      "Reset your cloud computer when it is stuck: it is deleted with everything on it once your turn ends, and your next turn makes a fresh one. Only for a stuck computer. End your turn after calling it." + CHIEF_PROFILE_TARGET,
-    inputSchema: {
-      type: "object",
-      additionalProperties: false,
-      properties: {
-        why: { type: "string", description: "One sentence shown in the chat: what is wrong with the computer." },
-        for_bot_id: { type: "string", description: "Chief of Staff only: the bot whose cloud computer to reset, from list_bots." },
-      },
-      required: ["why"],
-    },
   },
   {
     name: "list_threads",
@@ -543,7 +526,7 @@ description: "The one way to hand work on: ask existing teammates a question or 
       required: ["text"],
     },
   },
-  ...RESEARCH_TOOL_DEFINITIONS, ...HELPER_TOOL_DEFINITIONS, ...IMAGE_TOOL_DEFINITIONS, ...MEETING_TOOL_DEFINITIONS, ...PERSON_TOOL_DEFINITIONS, ...DEVS_TOOL_DEFINITIONS, ...HOSTING_TOOL_DEFINITIONS,
+  ...RESEARCH_TOOL_DEFINITIONS, ...HELPER_TOOL_DEFINITIONS, ...IMAGE_TOOL_DEFINITIONS, ...PERSON_TOOL_DEFINITIONS, ...DEVS_TOOL_DEFINITIONS, ...HOSTING_TOOL_DEFINITIONS,
   {
     name: "memory_update",
     description:
@@ -834,7 +817,7 @@ const SKILL_TOOL_NAMES = new Set(["skills_list", "skill_manage"]);
 // Never advertised when sharing is off: a model shown a tool it cannot use spends turns finding out.
 export const SHARED_COMPUTER_TOOL_NAMES = new Set(["list_shared_computers", "shared_computer"]);
 const VOICE_TOOL_NAMES = new Set(["send_voice_note"]);
-const CHIEF_TARGET_TOOL_NAMES = new Set(["propose_profile", "propose_model", "reset_cloud_computer", "select_computer", "start_thread"]);
+const CHIEF_TARGET_TOOL_NAMES = new Set(["propose_profile", "propose_model", "select_computer", "start_thread"]);
 const CHIEF_TARGET_FIELDS = new Set(["for_bot_id", "thread_id", "bot_id", "browserProfile", "browser"]);
 const WATCHER_TOOL_NAMES = new Set(["create_options_card"]);
 
@@ -843,7 +826,7 @@ const LOCAL_VM_TOOL_NAMES = new Set(["vm_exec"]);
 const ROOM_REFUSED_TOOL_NAMES = new Set([...WAIT_TOOL_NAMES, "burst", "rename_thread"]);
 const CLOUD_HOME_SURFACE = {
   type: "string", enum: ["auto", "cloud", "browser"],
-  description: "auto = suitable configured computer, cloud = the bot's cloud computer, browser = built-in browser. Omit to list. This server runs in the cloud: the user's own computer and a Local VM are not places here.",
+  description: "auto = suitable configured computer, cloud = self-hosted VPS, browser = built-in browser. Omit to list. This server runs in the cloud: the user's own computer and a Local VM are not places here.",
 };
 
 export function availableTools(profile: CatalogProfile) {
@@ -878,8 +861,7 @@ function catalogTools(profile: CatalogProfile) {
     (profile.memoryEnabled !== false || (tool.name !== "memory_update" && tool.name !== "memory_log")) &&
     (profile.computerSelection === true || tool.name !== "select_computer") &&
     (profile.room !== true || !ROOM_REFUSED_TOOL_NAMES.has(tool.name)) &&
-    (profile.imageGeneration === true || !IMAGE_TOOL_NAMES.has(tool.name)) && (profile.appHosting === true || !HOSTING_TOOL_NAMES.has(tool.name)) &&
-    (profile.meetings === true || (!MEETING_TOOL_NAMES.has(tool.name) && tool.name !== "reset_cloud_computer")));
+    (profile.imageGeneration === true || !IMAGE_TOOL_NAMES.has(tool.name)) && (profile.appHosting === true || !HOSTING_TOOL_NAMES.has(tool.name)));
   const AUTHORING_TOOLS = profile.skillAuthoring
     ? BOT_SCOPED_TOOLS
     : BOT_SCOPED_TOOLS.filter((tool) => !SKILL_TOOL_NAMES.has(tool.name));

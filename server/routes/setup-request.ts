@@ -4,10 +4,13 @@
 import { ownerOrAdmin, type RequestAuth } from "../request-auth.ts";
 import { askForSetup, cancelSetupRequest, type SetupRequestStore } from "../setup-request.ts";
 import type { Message } from "../store.ts";
+import { noteOwnerInput } from "../typed-sends.ts";
+import { usageTriggerFor, type UsageTrigger } from "../usage-ledger.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 import { refusalBody, userError } from "../user-errors.ts";
 
 export interface SetupRequestRouteDeps {
+  desktopManaged: boolean;
   store: SetupRequestStore;
   /** The language the server writes the bot's lines in. */
   language(): string | undefined;
@@ -19,7 +22,7 @@ export interface SetupRequestRouteDeps {
   canSetUp(botId: string, threadId: string): boolean;
   /** Sends the caller's words in this conversation exactly as a typed message, starting (or queueing) its turn. A
    * refusal throws an error with its HTTP status. */
-  send(auth: RequestAuth, botId: string, threadId: string, text: string): Promise<{ ok: true; message?: Message }>;
+  send(auth: RequestAuth, botId: string, threadId: string, text: string, trigger: UsageTrigger): Promise<{ ok: true; message?: Message }>;
 }
 
 const PATH = /^\/api\/bots\/([\w-]+)\/setup-request$/;
@@ -58,7 +61,9 @@ export function createSetupRequestRoutes(deps: SetupRequestRouteDeps): RouteHand
     if (picked === undefined) return json(res, 200, asked);
     picking.add(key);
     try {
-      const sent = await deps.send(auth, botId, threadId, picked);
+      const trigger = usageTriggerFor(auth);
+      noteOwnerInput(auth, deps.desktopManaged, trigger, botId, threadId, undefined, picked);
+      const sent = await deps.send(auth, botId, threadId, picked, trigger);
       return json(res, 200, { ok: true, ...(sent.message ? { message: sent.message } : {}) });
     } catch (error) {
       const status = (error as { status?: unknown } | null)?.status;

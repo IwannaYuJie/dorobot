@@ -155,7 +155,7 @@ describe("preloadScreens", () => {
   it("a page on this machine fetches nothing ahead: each screen loads when it opens", () => {
     vi.useFakeTimers();
     const preloads = stubPreloads();
-    expect(preloads.length).toBe(35);
+    expect(preloads.length).toBe(33);
     for (const host of ["127.0.0.1", "localhost", "[::1]"]) preloadScreens(host);
     vi.runAllTimers();
     for (const preload of preloads) expect(preload).not.toHaveBeenCalled();
@@ -193,7 +193,7 @@ describe("preloadScreens", () => {
     expect(idle.length, "nothing after cancel").toBe(0);
   });
 
-  it("reaches exactly the 18 preloaded screens on a Cloud page, by timer where requestIdleCallback is missing", async () => {
+  it("reaches exactly the 17 preloaded screens on a Cloud page, by timer where requestIdleCallback is missing", async () => {
     vi.useFakeTimers();
     vi.stubGlobal("requestIdleCallback", undefined);
     const preloads = stubPreloads();
@@ -203,7 +203,7 @@ describe("preloadScreens", () => {
     const preloaded = new Set([
       "SettingsModal", "BookmarkHubView", "BotSettingsDialog", "PluginsPanel", "ComputerPanel", "TriggersPage",
       "ActivityPanel", "FilesView", "InspectorPanel", "KeyboardShortcutsModal", "LocalVmWorkspace", "NewBotDialog",
-      "RemoteAgentSettingsPanel", "RemoteDesktopPanel", "RoomPanel", "TaskBoardView", "TeamMapPage", "PublishedAppsPage",
+      "RemoteAgentSettingsPanel", "RemoteDesktopPanel", "RoomPanel", "TaskBoardView", "TeamMapPage",
     ]);
     const stubbed = Object.entries(screens).filter(([, value]) => typeof value === "function" && "preload" in value);
     for (const [name, screen] of stubbed) {
@@ -269,8 +269,8 @@ describe("launch bundle", () => {
     expect(reached.has("components/Sidebar.tsx")).toBe(true);
     const deferred = [
       "ActivityPanel", "BotSettingsDialog", "ComputerPanel", "InspectorPanel", "KeyboardShortcutsModal",
-      "LocalVmWorkspace", "NewBotDialog", "PhoneAppDialog", "PhoneSetupFlow", "PluginsPanel", "published-apps/PublishedAppsPage", "RemoteAgentSettingsPanel", "remote-desktop-panel", "RoutineCalendarPage",
-      "RoutinesPage", "SettingsModal", "ShareTeamDialog", "TeamLibraryPanel", "TeamMapPage", "TriggersPage", "WebhookTrigger", "room-panel/RoomPanel",
+      "LocalVmWorkspace", "NewBotDialog", "PhoneAppDialog", "PhoneSetupFlow", "PluginsPanel", "RemoteAgentSettingsPanel", "remote-desktop-panel", "RoutineCalendarPage",
+      "RoutinesPage", "SettingsModal", "ShareTeamDialog", "TeamMapPage", "TriggersPage", "WebhookTrigger", "room-panel/RoomPanel",
     ].map((name) => `components/${name}.tsx`);
     expect(deferred.filter((file) => reached.has(file))).toEqual([]);
     expect(reached.has("lib/team-import.ts"), "the team library brings the YAML parser in").toBe(false);

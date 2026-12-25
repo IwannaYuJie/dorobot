@@ -9,7 +9,6 @@ const fixture = vi.hoisted(() => ({
   effects: [] as EffectCallback[],
   dispatch: vi.fn(),
   selectedId: "pepper" as string | null,
-  showThreads: true,
   config: { tts: { configured: false, provider: "elevenlabs" } } as Record<string, unknown> | null,
   voiceSettings: [] as Array<{ bot: { id: string }; onPatch: (patch: Record<string, unknown>) => void }>,
 }));
@@ -18,7 +17,6 @@ vi.mock("react", async (original) => ({
   useEffect: (effect: EffectCallback) => { fixture.effects.push(effect); },
 }));
 vi.mock("react-dom", () => ({ createPortal: (children: ReactNode) => children }));
-vi.mock("@/lib/thread-preferences", () => ({ useShowThreads: () => fixture.showThreads }));
 vi.mock("@/state/store", async (importOriginal) => {
   const store = await importOriginal<typeof import("@/state/store")>();
   return {
@@ -40,8 +38,6 @@ vi.mock("./Avatar", () => ({
 }));
 
 const { VoiceSetupDialog } = await import("./VoiceSetupDialog");
-const { VoiceSection } = await import("./bot-settings/VoiceSection");
-const { useBotSettingsDerived } = await import("./bot-settings/useBotSettingsDerived");
 
 const pepper: Bot = {
   id: "pepper", threadId: "t", name: "Pepper", title: "", description: "", color: "green",
@@ -93,7 +89,6 @@ beforeEach(() => {
   fixture.effects = [];
   fixture.voiceSettings = [];
   fixture.selectedId = "pepper";
-  fixture.showThreads = true;
   fixture.config = { tts: { configured: false, provider: "elevenlabs" } };
   fixture.dispatch.mockClear();
   vi.stubGlobal("window", {});
@@ -112,50 +107,16 @@ describe("voice set-up pop-up", () => {
     expect(html).toContain("Choose a voice provider, add its key if it needs one, then pick a voice.");
     expect(html).toContain('data-voice-settings="pepper"');
     expect(html).toContain('aria-label="Close voice set-up"');
-    expect(html).toContain("All voice settings");
+    expect(html).not.toContain("All voice settings");
     expect(html).not.toContain("Voice is ready");
     expect(fixture.voiceSettings.at(-1)!.bot).toBe(pepper);
   });
 
-  it("saves through the same patch the bot settings' Voice section uses", () => {
+  it("saves the voice used for live calls", () => {
     render();
     fixture.voiceSettings.at(-1)!.onPatch({ voice: "voice-2" });
     const fromPopUp = fixture.dispatch.mock.calls.at(-1)![0];
     expect(fromPopUp).toEqual({ type: "updateBot", botId: "pepper", patch: { voice: "voice-2" } });
-
-    function Section() {
-      return VoiceSection({ bot: pepper, derived: useBotSettingsDerived(pepper) });
-    }
-    renderToStaticMarkup(createElement(Section));
-    fixture.voiceSettings.at(-1)!.onPatch({ voice: "voice-2" });
-    expect(fixture.dispatch.mock.calls.at(-1)![0]).toEqual(fromPopUp);
-  });
-
-  it("opens the bot's full settings at Voice from All voice settings, closing itself", () => {
-    const view = render();
-    click(byAttribute(view, "data-voice-setup-all-settings"));
-    expect(view.props.onClose).toHaveBeenCalledOnce();
-    expect(fixture.dispatch.mock.calls).toEqual([[{ type: "toggleSettings", open: true, section: "voice" }]]);
-  });
-
-  it("opens a room member's chat first, as the call help always did", () => {
-    fixture.selectedId = "room-1";
-    click(byAttribute(render(), "data-voice-setup-all-settings"));
-    expect(fixture.dispatch.mock.calls).toEqual([
-      [{ type: "select", id: "pepper" }],
-      [{ type: "toggleSettings", open: true, section: "voice" }],
-    ]);
-  });
-
-  it("opens a room member's chat as its row does with threads hidden: at its main thread", () => {
-    fixture.selectedId = "room-1";
-    fixture.showThreads = false;
-    const left = { ...pepper, mainThreadId: "main", tasks: [{ threadId: "t", title: "Report", createdAt: 1 }, { threadId: "main", title: "Chat", createdAt: 2 }] };
-    click(byAttribute(render({ bot: left }), "data-voice-setup-all-settings"));
-    expect(fixture.dispatch.mock.calls).toEqual([
-      [{ type: "switchTask", botId: "pepper", threadId: "main" }],
-      [{ type: "toggleSettings", open: true, section: "voice" }],
-    ]);
   });
 
   it("closes from the close button and from a click on the scrim, not from inside", () => {

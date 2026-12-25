@@ -20,7 +20,6 @@ export const AGENTS_CONTEXT_KEYS = {
   OMB_COMPUTER_SELECTION: "computerSelection",
   OMB_ROOM: "room",
   OMB_IMAGE_GENERATION: "imageGeneration",
-  OMB_MEETINGS: "meetings",
   OMB_APP_HOSTING: "appHosting",
   OMB_TOOLS_OFF: "toolsOff",
   OMB_AGENTS_TOOL_BRIDGE: "toolBridge",

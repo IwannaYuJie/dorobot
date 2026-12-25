@@ -248,13 +248,13 @@ describe("PATCH /api/bots/:id vpsAlias relocation guard", () => {
 describe("PATCH /api/bots/:id toolsOff", () => {
   it("stores known groups once each in one order, clears them with null or an empty list, and refuses anything else", async () => {
     const { store, bot, patch } = fixture();
-    expect((await patch(bot.id, { toolsOff: ["pages", "meetings", "pages"] })).status).toBe(200);
-    expect(store.bot(bot.id)?.toolsOff).toEqual(["meetings", "pages"]);
+    expect((await patch(bot.id, { toolsOff: ["pages", "data", "pages"] })).status).toBe(200);
+    expect(store.bot(bot.id)?.toolsOff).toEqual(["data", "pages"]);
     const refused = await patch(bot.id, { toolsOff: ["browser"] });
     expect(refused.status).toBe(400);
-    expect(refused.body.error).toBe("toolsOff must be a list of meetings, data, pages, images, email");
-    expect((await patch(bot.id, { toolsOff: "meetings" })).status).toBe(400);
-    expect(store.bot(bot.id)?.toolsOff).toEqual(["meetings", "pages"]);
+    expect(refused.body.error).toBe("toolsOff must be a list of data, pages, images, email");
+    expect((await patch(bot.id, { toolsOff: "data" })).status).toBe(400);
+    expect(store.bot(bot.id)?.toolsOff).toEqual(["data", "pages"]);
     expect((await patch(bot.id, { toolsOff: [] })).status).toBe(200);
     expect(store.bot(bot.id)?.toolsOff).toBeUndefined();
     await patch(bot.id, { toolsOff: ["data"] });

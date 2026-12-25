@@ -40,12 +40,6 @@ const EXACT: ReadonlySet<string> = new Set([
   "POST /api/internal/retry-thread",
   "POST /api/internal/trigger-requests",
   "POST /api/internal/manage-room",
-  // A meeting's questions and notes come from outside by nature; a chat post still waits on the sending rule.
-  "POST /api/internal/meetings/join",
-  "POST /api/internal/meetings/status",
-  "POST /api/internal/meetings/chat",
-  "POST /api/internal/meetings/leave",
-  "POST /api/internal/meetings/notes",
   "POST /api/internal/memory",
   "POST /api/internal/memory/log",
   "POST /api/internal/profile-requests",
@@ -60,7 +54,6 @@ const EXACT: ReadonlySet<string> = new Set([
   "POST /api/internal/shared-computers",
   // A tool on one of these reaches here only after the engine asked a person: none is pre-allowed in a confined turn.
   "POST /api/internal/browser/mcp",
-  "POST /api/internal/computer/mcp",
   "GET /api/internal/computer-control",
   "POST /api/internal/computer-control",
   "POST /api/internal/computer/journal",

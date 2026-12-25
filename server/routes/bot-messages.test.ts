@@ -19,7 +19,7 @@ import type { RequestAuth } from "../request-auth.ts";
 import { acceptedSendMatch, sendFingerprint, SendSequencer } from "../send-idempotency.ts";
 import { _queuedCount, drainSteeredMessages, queuedSteeredMessage, queueSteeredMessage } from "../steer-queue.ts";
 import { Store, type Message } from "../store.ts";
-import { typedWords } from "../typed-sends.ts";
+import { takeGrantInput, typedWords } from "../typed-sends.ts";
 import { createBotMessageRoutes, type BotMessageRouteDeps } from "./bot-messages.ts";
 import { dispatchRoutes } from "./table.ts";
 
@@ -271,14 +271,16 @@ describe("POST /api/bots/:id/messages and who typed it", () => {
   });
 
   it("takes neither a press, whose words the widget wrote, nor a relay as a person's", async () => {
-    const { store, bot, threadId, post, show } = await fixture();
+    const { store, bot, threadId, post, show, state } = await fixture();
     const pressed = await post({ threadId, sendId: SEND, text: words, widgetAction: { messageId: show("routineForm"), ref: "confirm", values: { days: "mon,tue,wed,thu,fri,sat,sun", report: "discord:releases" } } });
     expect(pressed.status, JSON.stringify(pressed.body)).toBe(202);
     expect(typedWords(threadId, [pressed.body.message])).toBe("");
+    expect(takeGrantInput(state.accepted[0]!.trigger, bot.id, threadId, pressed.body.message)).toBe(true);
     store.patchBot(bot.id, { approvalMode: "ask", autoApprove: false });
     const relayed = await post({ threadId, sendId: OTHER_SEND, text: words, expectedActiveLeafId: store.activeLeaf(threadId), expectedApprovalMode: "ask" }, "/guarded");
     expect(relayed.status, JSON.stringify(relayed.body)).toBe(202);
     expect(typedWords(threadId, [relayed.body.message])).toBe("");
+    expect(takeGrantInput(state.accepted.at(-1)!.trigger, bot.id, threadId, relayed.body.message)).toBe(false);
   });
 
   it("does not take a bare loopback send as a person's on a headless server, where it may be a bot's shell", async () => {

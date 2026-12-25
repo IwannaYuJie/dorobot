@@ -38,7 +38,7 @@ type Section = typeof SECTIONS[number];
 const SECTION_KEYS: Record<Section, LocaleKey> = {
   Identity: "botSettings.sections.identity", Soul: "botSettings.sections.soul", Skills: "botSettings.sections.skills",
   Memory: "botSettings.sections.memory", Routines: "botSettings.sections.routines", Access: "botSettings.sections.access",
-  Model: "botSettings.sections.model", Permissions: "botSettings.sections.permissions", "Voice & alerts": "botSettings.sections.voice",
+  Model: "botSettings.sections.model", Permissions: "botSettings.sections.permissions", "Voice & alerts": "notifications.title",
 };
 
 /** The bot editor over the New bot defaults: saving them (`defaultsMode`), or a ready-made bot from Templates to review

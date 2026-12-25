@@ -5,6 +5,8 @@
 // falls back to the start-of-message rule.
 import { createHash } from "node:crypto";
 
+import { personKey } from "./person-key.ts";
+import { trustedGrantOwner, type RequestAuth } from "./request-auth.ts";
 import { createPhoneSends } from "./phones/sends.ts";
 
 const sends = createPhoneSends();
@@ -31,6 +33,14 @@ export function inputDevice(trigger?: object) { return trigger && devices.get(tr
 export function noteGrantInput(trigger: object, botId: string, threadId: string, sendId: string | undefined, text: string, device?: string) {
   if (device) devices.set(trigger, device);
   grantInputs.set(trigger, proof(threadId, JSON.stringify([botId, sendId]), text));
+}
+
+export function noteOwnerInput(auth: RequestAuth, desktopManaged: boolean, trigger: object,
+  botId: string, threadId: string, sendId: string | undefined, text: string) {
+  if (!trustedGrantOwner(auth, desktopManaged)) return;
+  noteGrantInput(trigger, botId, threadId, sendId, text,
+    auth.kind === "session" && !auth.session.token && !auth.session.teamRole && !auth.session.owner
+      ? personKey({ id: auth.session.id }) : undefined);
 }
 
 export function takeGrantInput(trigger: object | undefined, botId: string, threadId: string, line: { sendId?: string; text?: string }): boolean {

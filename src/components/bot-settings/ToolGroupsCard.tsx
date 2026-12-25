@@ -5,7 +5,6 @@ import { TOOL_GROUP_TOKENS, TOOL_GROUPS, type ToolGroup } from "../../../shared/
 import { Switch } from "../SettingsPrimitives";
 
 const GROUP_WORDS: Record<ToolGroup, [LocaleKey, LocaleKey]> = {
-  meetings: ["botAccess.toolGroups.meetings", "botAccess.toolGroups.meetingsHint"],
   data: ["botAccess.toolGroups.data", "botAccess.toolGroups.dataHint"],
   pages: ["botAccess.toolGroups.pages", "botAccess.toolGroups.pagesHint"],
   images: ["botAccess.toolGroups.images", "botAccess.toolGroups.imagesHint"],
@@ -13,14 +12,14 @@ const GROUP_WORDS: Record<ToolGroup, [LocaleKey, LocaleKey]> = {
 };
 
 /** The groups this workspace has, in TOOL_GROUPS order, with the ones this bot has off still listed so they can come back. */
-export function shownToolGroups(available: readonly ToolGroup[] | undefined, off: readonly ToolGroup[] | undefined): ToolGroup[] {
-  return TOOL_GROUPS.filter((group) => available?.includes(group) || off?.includes(group));
+export function shownToolGroups(available: readonly ToolGroup[] | undefined, off: readonly ToolGroup[] | undefined, chief = false): ToolGroup[] {
+  return TOOL_GROUPS.filter((group) => !(chief && group === "data") && (available?.includes(group) || off?.includes(group)));
 }
 
 export function ToolGroupsCard({ bot, patch }: { bot: Bot; patch: (patch: { toolsOff: ToolGroup[] }) => void }) {
   const { state } = useStore();
   const off = bot.toolsOff ?? [];
-  const groups = shownToolGroups(state.config?.toolGroups, off);
+  const groups = shownToolGroups(state.config?.toolGroups, off, bot.chiefOfStaff);
   if (groups.length === 0) return null;
   const toggle = (group: ToolGroup) => patch({ toolsOff: off.includes(group) ? off.filter((one) => one !== group) : [...off, group] });
   return (

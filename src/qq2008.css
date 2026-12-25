@@ -103,7 +103,6 @@ html[data-layout="qq2008"] {
   .qq-rail [data-sidebar-nav="team-map"]::after { content: "地图" !important; }
   .qq-rail [data-sidebar-nav="automations"]::after { content: "定时" !important; }
   .qq-rail [data-sidebar-nav="task-board"]::after { content: "看板" !important; }
-  .qq-rail [data-sidebar-nav="published-apps"]::after { content: "发布" !important; }
   .qq-rail svg, .qq-tools > button svg, .qq-footer .lucide, [data-qq-composer="desktop"] [data-composer-row] button > svg {
     width: 21px; height: 21px; stroke-width: 1.65;
     stroke: #23578d; fill: #d3efff;
@@ -118,21 +117,45 @@ html[data-layout="qq2008"] {
   .qq-fold svg { position: absolute; left: 7px; fill: currentColor; }
   .qq-fold[aria-expanded="true"] { justify-content: start; padding-left: 26px; font-weight: bold; background: white; border-radius: 0; border-block-width: 0; }
   .qq-fold[aria-expanded="true"] svg { transform: rotate(90deg); }
+  .qq-chief {
+    display: flex; flex-direction: column; flex-shrink: 0;
+    padding: 3px 3px 4px;
+    background: linear-gradient(#fffef6, #fff6d4 58%, #ffefc0);
+    border-inline: 1px solid var(--qq-edge);
+    border-bottom: 1px solid #d5b258;
+    box-shadow: inset 0 1px 0 #ffffffdd, inset 0 -1px 0 #fff9df;
+  }
+  .qq-chief > .group { flex-shrink: 0; }
+  .qq-chief > [role="group"] {
+    max-height: clamp(88px, 24vh, 180px);
+    overflow-y: auto; overscroll-behavior: contain;
+    margin-bottom: 0; padding-top: 2px;
+    border-top: 1px solid #e6d18f;
+    scrollbar-color: #9fcbea #fffbe6; scrollbar-width: thin;
+  }
+  .qq-chief > [data-sidebar-bot-activity] {
+    max-height: clamp(56px, 14vh, 108px);
+    overflow-y: auto; overscroll-behavior: contain;
+    margin-bottom: 0; padding-top: 2px;
+    scrollbar-color: #9fcbea #fffbe6; scrollbar-width: thin;
+  }
+  .qq-chief [data-sidebar-bot-row]:not([aria-current]):hover { background: #ffffff99 !important; }
+  .qq-chief [data-sidebar-bot-row][aria-current] { box-shadow: inset 0 0 0 1px #5da0cf; }
   .qq-list { flex: 1; min-height: 0; padding: 0 3px 4px; overflow: auto; background: #fff; border-inline: 1px solid var(--qq-edge); scrollbar-color: #9fcbea #e7f6ff; scrollbar-width: thin; }
   .qq-list > p { text-align: center; padding: 12px 0; color: var(--color-ink-secondary); }
-  .qq-list .group > [data-sidebar-bot-row] { padding-right: 28px; }
-  .qq-list .group:not(:has(> button[aria-expanded])) > [data-sidebar-bot-row] { padding-left: 5px; }
-  .qq-list .group:not(:hover, :focus-within) > [data-sidebar-bot-row] ~ button:not([aria-haspopup], [aria-expanded]) {
+  :is(.qq-list, .qq-chief) .group > [data-sidebar-bot-row] { padding-right: 28px; }
+  :is(.qq-list, .qq-chief) .group:not(:has(> button[aria-expanded])) > [data-sidebar-bot-row] { padding-left: 5px; }
+  :is(.qq-list, .qq-chief) .group:not(:hover, :focus-within) > [data-sidebar-bot-row] ~ button:not([aria-haspopup], [aria-expanded]) {
     opacity: 0; pointer-events: none;
   }
-  .qq-list .group:is(:hover, :focus-within):has(> button:not([aria-haspopup], [aria-expanded])) > [data-sidebar-bot-row] { padding-right: 92px; }
-  .qq-list [data-sidebar-bot-row] { min-height: 35px; height: auto; padding-block: 4px; gap: 7px; }
-  .qq-list [data-sidebar-bot-row] > span { margin: 0; }
-  .qq-list [data-sidebar-bot-row] [data-testid="bot-role"] { flex: 1 1 0; }
-  .qq-list [data-sidebar-bot-row] [data-testid="chief-crown"] { fill: #ffdf57; stroke: #b97200; }
-  .qq-list [data-sidebar-bot-row][aria-current] { background: linear-gradient(#d8f4ff,#bce3f9) !important; }
-  .qq-list [data-sidebar-bot-row][aria-current] .text-ink { color: #9d2925; font-weight: bold; }
-  .qq-list [data-avatar] { border-width: 1px !important; border-radius: 3px !important; }
+  :is(.qq-list, .qq-chief) .group:is(:hover, :focus-within):has(> button:not([aria-haspopup], [aria-expanded])) > [data-sidebar-bot-row] { padding-right: 92px; }
+  :is(.qq-list, .qq-chief) [data-sidebar-bot-row] { min-height: 35px; height: auto; padding-block: 4px; gap: 7px; }
+  :is(.qq-list, .qq-chief) [data-sidebar-bot-row] > span { margin: 0; }
+  :is(.qq-list, .qq-chief) [data-sidebar-bot-row] [data-testid="bot-role"] { flex: 1 1 0; }
+  :is(.qq-list, .qq-chief) [data-sidebar-bot-row] [data-testid="chief-crown"] { fill: #ffdf57; stroke: #b97200; }
+  :is(.qq-list, .qq-chief) [data-sidebar-bot-row][aria-current] { background: linear-gradient(#d8f4ff,#bce3f9) !important; }
+  :is(.qq-list, .qq-chief) [data-sidebar-bot-row][aria-current] .text-ink { color: #9d2925; font-weight: bold; }
+  :is(.qq-list, .qq-chief) [data-avatar] { border-width: 1px !important; border-radius: 3px !important; }
   .qq-footer {
     container-type: inline-size;
     flex: none; flex-wrap: nowrap; gap: 3px;
@@ -300,15 +323,15 @@ html[data-layout="qq2008"] {
     color: #09375e !important; border: 1px solid #377fba; box-shadow: var(--qq-glint), inset 0 0 0 2px #ffdf57;
   }
   [data-qq-composer="desktop"] [data-qq-send]:disabled { opacity: .7; }
-  .qq-list [data-sidebar-bot-row] .cursor-text { flex-shrink: 0; max-width: 100%; }
+  :is(.qq-list, .qq-chief) [data-sidebar-bot-row] .cursor-text { flex-shrink: 0; max-width: 100%; }
   .qq-tools > div [data-tour="model"]::before { content: "模型设置"; white-space: nowrap; }
   .qq-tools > div [data-tour="model"] > span { display: none; }
   .qq-tools > div [data-tour="model"] { width: auto; padding: 4px 9px; font-size: 13px; }
   @media (max-width: 1120px) {
-    .qq-list .group > [data-sidebar-bot-row] ~ button:not([aria-haspopup], [aria-expanded]) { display: none; }
-    .qq-list .group:is(:hover, :focus-within):has(> button:not([aria-haspopup], [aria-expanded])) > [data-sidebar-bot-row] { padding-right: 28px; }
-    .qq-list [data-sidebar-bot-row] .text-ink { font-size: 13px; gap: 3px; flex-wrap: wrap; white-space: normal; }
-    .qq-list [data-sidebar-bot-row] .cursor-text { white-space: normal; overflow-wrap: anywhere; text-wrap: balance; }
+    :is(.qq-list, .qq-chief) .group > [data-sidebar-bot-row] ~ button:not([aria-haspopup], [aria-expanded]) { display: none; }
+    :is(.qq-list, .qq-chief) .group:is(:hover, :focus-within):has(> button:not([aria-haspopup], [aria-expanded])) > [data-sidebar-bot-row] { padding-right: 28px; }
+    :is(.qq-list, .qq-chief) [data-sidebar-bot-row] .text-ink { font-size: 13px; gap: 3px; flex-wrap: wrap; white-space: normal; }
+    :is(.qq-list, .qq-chief) [data-sidebar-bot-row] .cursor-text { white-space: normal; overflow-wrap: anywhere; text-wrap: balance; }
     .qq-list [data-testid="chief-crown"] { display: none; }
     .qq-list [data-testid="bot-role"] { display: none; }
     .qq-list [data-sidebar-bot-row] .lucide-pin { display: none; }

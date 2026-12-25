@@ -373,7 +373,7 @@
               "browser",
               "off"
             ],
-            "description": "auto = suitable configured computer, cloud = the bot's cloud computer or self-hosted VPS, vm = isolated Local VM, local = user's own desktop, browser = built-in browser. Omit to list."
+            "description": "auto = suitable configured computer, cloud = self-hosted VPS, vm = isolated Local VM, local = user's own desktop, browser = built-in browser. Omit to list."
           },
           "for_bot_id": {
             "type": "string",
@@ -1898,10 +1898,9 @@
           "run_on": {
             "type": "string",
             "enum": [
-              "local",
-              "box"
+              "local"
             ],
-            "description": "Omit normally: local (default) = the bot's configured computer, INCLUDING a self-hosted VPS; box = its cloud computer."
+            "description": "Omit normally: local (default) = the bot's configured computer, INCLUDING a self-hosted VPS."
           },
           "timeout_minutes": {
             "type": "integer",

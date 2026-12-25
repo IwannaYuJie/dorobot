@@ -3,7 +3,7 @@ import { QQFriends } from "./qq2008/Friends";
 import { OrganizationIdentity } from "./OrganizationIdentity";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch } from "react";
 import { createPortal } from "react-dom";
-import { Archive, Bot as BotIcon, Check, ChevronRight, ClipboardCopy, Crown, FolderPlus, LayoutTemplate, Loader2, MessageSquarePlus, MoreHorizontal, Pencil, Phone, Pin, Plus, Search, SquarePen, TextQuote, Trash2, Users, X } from "lucide-react";
+import { Archive, Bot as BotIcon, Check, ChevronRight, ClipboardCopy, Crown, FolderPlus, Loader2, MessageSquarePlus, MoreHorizontal, Pencil, Phone, Pin, Plus, Search, SquarePen, TextQuote, Trash2, Users, X } from "lucide-react";
 import { sidebarState } from "./sidebar-state"; import { sameFields, useStoreDispatch, useStoreSelector } from "@/state/store-select"; import { useStoreRef } from "@/state/store-ref"; import { sameDrawnBots } from "@/lib/drawn-bots";
 import { api, formatTime, visibleMessages, currentTaskBot, botOpensTo, openBot, openThread, type Action, type AppState, type Bot, type BotProject, type Group, type InstanceInfo, type Message } from "@/state/store";
 import { approvalModeFor } from "../../shared/approval-mode";
@@ -31,7 +31,7 @@ import { LocalComputerAutoWarning } from "./LocalComputerAutoWarning";
 import { nextRename } from "@/lib/rename";
 import { useDesktopCapabilities, windowFramed } from "./DesktopCapabilities";
 import { MIN_QUERY, SearchResults } from "./SearchResults";
-import { ShareTeamDialog, TeamLibraryPanel } from "./lazy-screens";
+import { ShareTeamDialog } from "./lazy-screens";
 import { SidebarNewChatPanel } from "./SidebarNewChatPanel";
 import { openCommandPalette } from "./CommandPalette";
 import { TeamSettingsDialog } from "./TeamSettingsDialog";
@@ -945,7 +945,6 @@ export const Sidebar = memo(function Sidebar({ open, onClose, collapseToIcons = 
   const remoteClient = window.ogb?.remoteClient?.active === true;
   const { capabilities } = useDesktopCapabilities();
   const phone = useMediaQuery(PHONE_LAYOUT, false);
-  const importReturnRef = useRef<HTMLButtonElement>(null);
   const sidebarRef = useRef<HTMLElement>(null);
   const [confirm, setConfirm] = useState<{ kind: BotConfirmKind; bot: Bot } | null>(null);
   const cancelConfirm = useCallback(() => setConfirm(null), []);
@@ -986,8 +985,6 @@ export const Sidebar = memo(function Sidebar({ open, onClose, collapseToIcons = 
   const [newFolderBotId, setNewFolderBotId] = useState<string | null>(null);
   const [newTaskFolderBotId, setNewTaskFolderBotId] = useState<string | null>(null);
   const newTaskFolderBot = state.bots.find((bot) => bot.id === newTaskFolderBotId);
-  const [teamLibraryOpen, setTeamLibraryOpen] = useState(false);
-  const [teamInstallUrl, setTeamInstallUrl] = useState<string | null>(null);
   const [archivedBotsOpen, setArchivedBotsOpen] = useState(false);
   const [teamFeedback, setTeamFeedback] = useState<{
     error: boolean;
@@ -1036,14 +1033,6 @@ export const Sidebar = memo(function Sidebar({ open, onClose, collapseToIcons = 
 
   const plusMenuRef = useRef<HTMLDivElement>(null);
   usePopoverDismiss(plusOpen, plusMenuRef, () => setPlusOpen(false));
-
-  useEffect(() => {
-    if (remoteClient) return;
-    return window.ogb?.onPackageInstall?.((url) => {
-      setTeamInstallUrl(url);
-      setTeamLibraryOpen(true);
-    });
-  }, [remoteClient]);
 
   useEffect(() => {
     if (!teamFeedback) return;
@@ -1160,7 +1149,6 @@ export const Sidebar = memo(function Sidebar({ open, onClose, collapseToIcons = 
   const plusControl = (
     <div ref={plusMenuRef} className="contents">
     <button
-      ref={importReturnRef}
       onClick={() => setPlusOpen((o) => !o)}
       aria-label={remoteClient ? t("sidebar.new") : t("sidebar.newOrShare")}
       className={phone ? PHONE_TOP_BUTTON : corner ? SIMPLE_CORNER_BUTTON : rail || simple ? SIMPLE_TOP_BUTTON : cn(
@@ -1178,68 +1166,12 @@ export const Sidebar = memo(function Sidebar({ open, onClose, collapseToIcons = 
           rail ? "left-full top-0 ml-4" : cn("top-full", advanced ? "mt-1" : "mt-1.5", density === "icons" ? "left-0" : "right-0 max-w-[calc(100vw_-_48px)] md:max-w-[calc(min(var(--sidebar-width),var(--sidebar-max))_-_48px)]"),
           plusMotion.className,
         )} {...plusMotion.exitProps}>
-          {advanced && <button
-            onClick={() => {
-              setPlusOpen(false);
-              setNewChatOpen(true);
-            }}
-            role="menuitem"
-            className={plusItem}
-          >
-            <MessageSquarePlus size={16} className="text-ink-secondary" />
-            {t("sidebar.newChat.title")}
-          </button>}
+          {advanced && <button role="menuitem" className={plusItem} onClick={() => { setPlusOpen(false); setNewChatOpen(true); }}><MessageSquarePlus size={16} className="text-ink-secondary" />{t("sidebar.newChat.title")}</button>}
           {!advanced && plusBot && plusBot.singleWindowMode !== true && <><button role="menuitem" className={plusItem} onClick={() => { setPlusOpen(false); dispatch({ type: "newTask", botId: plusBot.id }); }}><SquarePen size={16} className="shrink-0 text-ink-secondary" /><span className="min-w-0 truncate" title={plusBot.name}>{t("sidebar.newConversationWith", { name: plusBot.name })}</span></button><div role="separator" className={MENU_ITEM_SEPARATOR} /></>}
-          {(teamSettingsAllowed !== false || state.config?.team) && <button
-            onClick={() => { setPlusOpen(false); dispatch({ type: "newBot" }); }}
-            role="menuitem"
-            className={plusItem}
-          >
-            <BotIcon size={16} className="text-ink-secondary" />
-            <span className="flex-1">{advanced ? t("sidebar.newBot") : t("sidebar.newBotSimple")}</span>
-            {advanced && <ShortcutHint id="new-bot" />}
-          </button>}
-          <button
-            onClick={() => {
-              setPlusOpen(false);
-              setNewRoom(true);
-            }}
-            role="menuitem"
-            className={plusItem}
-          >
-            <Users size={16} className="text-ink-secondary" />{t("sidebar.newChannel.title")}
-          </button>
-          {advanced && !remoteClient && teamSettingsAllowed !== false && <button
-            onClick={() => { setPlusOpen(false); setNewTeam(true); }}
-            role="menuitem"
-            className={plusItem}
-          >
-            <FolderPlus size={16} className="text-ink-secondary" /> {t("team.create")}
-          </button>}
-          {!remoteClient && <>
-          {teamSettingsAllowed !== false && <button
-            onClick={() => { setPlusOpen(false); setTeamLibraryOpen(true); }}
-            role="menuitem"
-            className={plusItem}
-          >
-            <LayoutTemplate size={16} className="text-ink-secondary" />
-            {t("sidebar.teamLibrary")}
-          </button>}
-          {advanced && archivedBots.length > 0 && (
-            <button
-              onClick={() => {
-                setPlusOpen(false);
-                setArchivedBotsOpen(true);
-              }}
-              role="menuitem"
-              className={plusItem}
-            >
-              <Archive size={16} className="text-ink-secondary" />
-              <span className="flex-1">{t("sidebar.archived.title")}</span>
-              <span className="text-[12px] text-ink-secondary">{archivedBots.length}</span>
-            </button>
-          )}
-          </>}
+          {(teamSettingsAllowed !== false || state.config?.team) && <button role="menuitem" className={plusItem} onClick={() => { setPlusOpen(false); dispatch({ type: "newBot" }); }}><BotIcon size={16} className="text-ink-secondary" /><span className="flex-1">{advanced ? t("sidebar.newBot") : t("sidebar.newBotSimple")}</span>{advanced && <ShortcutHint id="new-bot" />}</button>}
+          <button role="menuitem" className={plusItem} onClick={() => { setPlusOpen(false); setNewRoom(true); }}><Users size={16} className="text-ink-secondary" />{t("sidebar.newChannel.title")}</button>
+          {advanced && !remoteClient && teamSettingsAllowed !== false && <button role="menuitem" className={plusItem} onClick={() => { setPlusOpen(false); setNewTeam(true); }}><FolderPlus size={16} className="text-ink-secondary" /> {t("team.create")}</button>}
+          {!remoteClient && advanced && archivedBots.length > 0 && <button role="menuitem" className={plusItem} onClick={() => { setPlusOpen(false); setArchivedBotsOpen(true); }}><Archive size={16} className="text-ink-secondary" /><span className="flex-1">{t("sidebar.archived.title")}</span><span className="text-[12px] text-ink-secondary">{archivedBots.length}</span></button>}
         </div>
       </>
     )}
@@ -1654,30 +1586,6 @@ export const Sidebar = memo(function Sidebar({ open, onClose, collapseToIcons = 
           bots={archivedBots}
           onClose={() => setArchivedBotsOpen(false)}
           onRestored={(message) => setTeamFeedback({ error: false, text: message })}
-        />
-      )}
-      {!remoteClient && teamLibraryOpen && (
-        <TeamLibraryPanel
-          returnFocusRef={importReturnRef}
-          initialUrl={teamInstallUrl ?? undefined}
-          onClose={() => {
-            setTeamLibraryOpen(false);
-            setTeamInstallUrl(null);
-          }}
-          onImported={(result) => {
-            setTeamLibraryOpen(false);
-            setTeamInstallUrl(null);
-            setTeamFeedback({
-              error: false,
-              text:
-                (result.members === 0 && result.presets
-                  ? t("sidebar.presetsImported", { count: result.presets })
-                  : result.members === 1
-                  ? t("sidebar.teamImportedOne")
-                  : t("sidebar.teamImportedMany", { count: result.members })) +
-                (result.connections ? ` · ${t("sidebar.connectionsToFinish", { count: result.connections })}` : ""),
-            });
-          }}
         />
       )}
       {teamFeedback &&

@@ -11,22 +11,16 @@ vi.mock("@/state/store", async (importOriginal) => {
 });
 
 import {
-  CloudComputersCard,
   LocalComputerSection,
   LocalVmIdleTimeoutSetting,
   LocalVmInventoryCard,
-  cloudComputerActionPlan,
-  cloudComputerInventoryState,
   confirmComputerAction,
   localVmInventoryState,
   parseLocalVmIdleTimeoutMinutes,
-  reconcileCloudInventoryPayload,
   perBotLocalVmDeletePlan,
-  reconcileCloudInventorySnapshot,
   vpsComputerRemovePlan,
   vpsComputerInventoryState,
   vpsComputerShortId,
-  type CloudComputerInventoryInstance,
   type LocalVmInventoryInstance,
   type VpsComputerInventoryInstance,
 } from "./LocalComputerSection";
@@ -44,16 +38,6 @@ const cloudVm: LocalVmInventoryInstance = {
   inUse: false,
 };
 
-const ownedCloudComputer: CloudComputerInventoryInstance = {
-  boxId: "provider-id-must-not-render",
-  name: "ogb-current0-a1b2c3",
-  state: "ready",
-  ownerBotId: "current-owner",
-  ownerName: "Research",
-  orphaned: false,
-  inUse: false,
-};
-
 afterEach(() => setLocale("en"));
 
 describe("computer inventory request wiring", () => {
@@ -62,7 +46,6 @@ describe("computer inventory request wiring", () => {
     const requests = ([
       ["status", "/api/local-computer"],
       ["local-vms", "/api/local-computer/instances"],
-      ["cloud", "/api/computers/boxes"],
       ["vps", "/api/computers/vps"],
     ] as const).map(([kind, expectedUrl]) => ({
       expectedUrl,
@@ -88,11 +71,9 @@ describe("computer inventory request wiring", () => {
     );
   });
 
-  it("builds the exact confirmed Local VM, Boat, and VPS lifecycle requests", () => {
+  it("builds the exact confirmed Local VM and VPS lifecycle requests", () => {
     const confirm = vi.fn(() => true);
     const local = confirmComputerAction(perBotLocalVmDeletePlan(cloudVm), confirm);
-    const cloudDelete = confirmComputerAction(cloudComputerActionPlan("delete", ownedCloudComputer), confirm);
-    const cloudSleep = confirmComputerAction(cloudComputerActionPlan("sleep", ownedCloudComputer), confirm);
     const vpsName = "openmausbot-vps-current-123456abcdef";
     const vps = confirmComputerAction(vpsComputerRemovePlan({
       name: vpsName,
@@ -112,22 +93,6 @@ describe("computer inventory request wiring", () => {
         body: "{}",
       },
     ]);
-    expect(cloudDelete).toEqual([
-      "/api/computers/boxes/provider-id-must-not-render/delete",
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ confirmName: ownedCloudComputer.name }),
-      },
-    ]);
-    expect(cloudSleep).toEqual([
-      "/api/computers/boxes/provider-id-must-not-render/sleep",
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: "{}",
-      },
-    ]);
     expect(vps).toEqual([
       `/api/computers/vps/${vpsName}/remove`,
       {
@@ -136,7 +101,7 @@ describe("computer inventory request wiring", () => {
         body: JSON.stringify({ confirmName: vpsName, alias: "alpha-vps" }),
       },
     ]);
-    expect(confirm).toHaveBeenCalledTimes(3);
+    expect(confirm).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -235,207 +200,6 @@ describe("Local VM inventory UI", () => {
     expect(markup).toContain("remove it directly in Docker or Podman");
     expect(markup).not.toContain(">Delete</button>");
     expect(markup).not.toContain("Container labels do not match");
-  });
-});
-
-describe("cloud computer inventory UI", () => {
-  const renderCard = (overrides: Partial<Parameters<typeof CloudComputersCard>[0]> = {}) =>
-    renderToStaticMarkup(createElement(CloudComputersCard, {
-      instances: [],
-      configured: true,
-      loading: false,
-      pending: null,
-      error: null,
-      unavailableReason: null,
-      onRefresh: vi.fn(),
-      onSleep: vi.fn(),
-      onDelete: vi.fn(),
-      ...overrides,
-    }));
-
-  it("shows owners, orphans, lifecycle state and only the sanitized machine name", () => {
-    const markup = renderCard({
-      instances: [
-        ownedCloudComputer,
-        {
-          boxId: "another-provider-id",
-          name: "ogb-orphaned-abcdef",
-          state: "archived",
-          ownerBotId: null,
-          ownerName: null,
-          orphaned: true,
-          inUse: false,
-        },
-      ],
-    });
-
-    expect(markup).toContain("Research");
-    expect(markup).toContain("Owned by this bot");
-    expect(markup).toContain("Left-behind desktop");
-    expect(markup).toContain("Its bot no longer exists");
-    expect(markup).toContain("Running");
-    expect(markup).toContain("Sleeping");
-    expect(markup).toContain("ogb-current0-a1b2c3");
-    expect(markup).not.toMatch(/provider-id-must-not-render|another-provider-id|desktopUrl|password|token=/);
-  });
-
-  it("disables destructive actions while the owner is working", () => {
-    const markup = renderCard({ instances: [{ ...ownedCloudComputer, inUse: true }] });
-
-    expect(markup).toContain("In use");
-    expect(markup).toContain("Stop this bot&#x27;s work before changing its desktop.");
-    expect(markup.match(/disabled=""/g)).toHaveLength(2);
-  });
-
-  it("disables lifecycle actions while refreshing an existing inventory", () => {
-    const markup = renderCard({ instances: [ownedCloudComputer], loading: true });
-
-    expect(markup.match(/disabled=""/g)).toHaveLength(3);
-  });
-
-  it("keeps disconnected, unavailable, and empty states distinct", () => {
-    const disconnected = renderCard({ configured: false });
-    expect(disconnected).toContain("Boat is not connected");
-    expect(disconnected).not.toContain("No cloud desktops found");
-    expect(disconnected.match(/Boat is not connected/g)).toHaveLength(1);
-    expect(disconnected).toContain("Connect your Boat account");
-    expect(disconnected).not.toContain("aria-busy");
-
-    const unavailable = renderCard({ unavailableReason: "boat.dev is unavailable" });
-    expect(unavailable).toContain("boat.dev is unavailable");
-    expect(unavailable).not.toContain("No cloud desktops found");
-
-    const endpointFailure = renderCard({ configured: null, unavailableReason: "Computer inventory could not load" });
-    expect(endpointFailure).toContain("Computer inventory could not load");
-    expect(endpointFailure).not.toContain("Boat is not connected");
-
-    const empty = renderCard();
-    expect(empty).toContain("No cloud desktops found");
-  });
-
-  it("uses honest state labels", () => {
-    expect(cloudComputerInventoryState(ownedCloudComputer)).toBe("Running");
-    expect(cloudComputerInventoryState({ ...ownedCloudComputer, state: "archived" })).toBe("Sleeping");
-    expect(cloudComputerInventoryState({ ...ownedCloudComputer, state: "archiving" })).toBe("Going to sleep");
-    expect(cloudComputerInventoryState({ ...ownedCloudComputer, state: "removing" })).toBe("Removing");
-    expect(cloudComputerInventoryState({ ...ownedCloudComputer, state: "provisioning" })).toBe("Starting");
-    expect(cloudComputerInventoryState({ ...ownedCloudComputer, state: "unknown" })).toBe("Needs attention");
-    expect(cloudComputerInventoryState({ ...ownedCloudComputer, inUse: true })).toBe("In use");
-  });
-
-  it("keeps a provider-accepted deletion visible while it is still pending", () => {
-    const pending = reconcileCloudInventorySnapshot(
-      [ownedCloudComputer],
-      [ownedCloudComputer],
-      { [ownedCloudComputer.boxId]: "deleting" },
-    );
-
-    expect(pending.instances).toEqual([{ ...ownedCloudComputer, state: "removing" }]);
-    expect(pending.overrides).toEqual({ [ownedCloudComputer.boxId]: "deleting" });
-    const markup = renderCard({ instances: pending.instances });
-    expect(markup).toContain("Removing");
-    expect(markup.match(/disabled=""/g)).toHaveLength(2);
-  });
-
-  it("clears a pending deletion only after inventory confirms absence", () => {
-    const settled = reconcileCloudInventorySnapshot(
-      [],
-      [{ ...ownedCloudComputer, state: "removing" }],
-      { [ownedCloudComputer.boxId]: "deleting" },
-    );
-
-    expect(settled.instances).toEqual([]);
-    expect(settled.overrides).toEqual({});
-  });
-
-  it("does not treat an unavailable or unconfigured empty inventory as proof of deletion", () => {
-    for (const payload of [
-      { configured: true, available: false, problem: "Boat is unavailable", instances: [] },
-      { configured: false, available: false, problem: null, instances: [] },
-    ]) {
-      const result = reconcileCloudInventoryPayload(
-        payload,
-        [{ ...ownedCloudComputer, state: "removing" }],
-        { [ownedCloudComputer.boxId]: "deleting" },
-      );
-
-      expect(result.instances).toEqual([{ ...ownedCloudComputer, state: "removing" }]);
-      expect(result.overrides).toEqual({ [ownedCloudComputer.boxId]: "deleting" });
-    }
-  });
-
-  it("keeps cloud badge meaning and delete requests stable when the language changes", () => {
-    const englishPlan = cloudComputerActionPlan("delete", ownedCloudComputer);
-    for (const [locale, running, sleeping] of [
-      ["pt-br", "Em execução", "Dormindo"],
-      ["ja", "実行中", "スリープ中"],
-    ]) {
-      setLocale(locale);
-      expect(renderCard({ instances: [ownedCloudComputer] }))
-        .toContain(`bg-success/15 text-success">${running}</span>`);
-      expect(renderCard({ instances: [{ ...ownedCloudComputer, state: "archived" }] }))
-        .toContain(`bg-control text-ink-secondary">${sleeping}</span>`);
-      const translatedPlan = cloudComputerActionPlan("delete", ownedCloudComputer);
-      expect(translatedPlan.confirmation).not.toBe(englishPlan.confirmation);
-      expect(translatedPlan.confirmation).toContain(ownedCloudComputer.ownerName);
-      expect(translatedPlan.request).toEqual(englishPlan.request);
-    }
-  });
-
-  it("does not let an eventually-consistent list resurrect a deleted computer", () => {
-    const first = reconcileCloudInventorySnapshot(
-      [ownedCloudComputer],
-      [ownedCloudComputer],
-      { [ownedCloudComputer.boxId]: "deleted" },
-    );
-    expect(first.instances).toEqual([]);
-    expect(first.overrides).toEqual({ [ownedCloudComputer.boxId]: "deleted" });
-
-    const later = reconcileCloudInventorySnapshot(
-      [ownedCloudComputer],
-      first.instances,
-      first.overrides,
-    );
-    expect(later.instances).toEqual([]);
-
-    const confirmedAbsent = reconcileCloudInventorySnapshot(
-      [],
-      later.instances,
-      later.overrides,
-    );
-    expect(confirmedAbsent.instances).toEqual([]);
-    expect(confirmedAbsent.overrides).toEqual({});
-  });
-
-  it("keeps a successful sleep visible until LIST reaches a sleeping state", () => {
-    const stale = reconcileCloudInventorySnapshot(
-      [{ ...ownedCloudComputer, state: "running" }],
-      [ownedCloudComputer],
-      { [ownedCloudComputer.boxId]: "sleeping" },
-    );
-    expect(stale.instances[0]?.state).toBe("archived");
-    expect(stale.overrides).toEqual({ [ownedCloudComputer.boxId]: "sleeping" });
-
-    const missing = reconcileCloudInventorySnapshot([], stale.instances, stale.overrides);
-    expect(missing.instances[0]?.state).toBe("archived");
-    expect(missing.overrides).toEqual(stale.overrides);
-
-    const settled = reconcileCloudInventorySnapshot(
-      [{ ...ownedCloudComputer, state: "archived" }],
-      missing.instances,
-      missing.overrides,
-    );
-    expect(settled.instances[0]?.state).toBe("archived");
-    expect(settled.overrides).toEqual({});
-  });
-
-  it("announces cloud loading and action errors", () => {
-    const loading = renderCard({ loading: true });
-    expect(loading).toContain('role="status"');
-    expect(loading).toContain('aria-busy="true"');
-
-    const failed = renderCard({ error: "Could not delete this computer" });
-    expect(failed).toContain('role="alert"');
   });
 });
 
@@ -566,13 +330,13 @@ describe("Settings → Computers on an OMB Cloud home", () => {
   const cards = () => [...renderToStaticMarkup(createElement(LocalComputerSection)).matchAll(/<div class="text-\[16px\] font-semibold text-ink[^"]*">([^<]+)<\/div>/g)].map((match) => match[1]);
 
   it("sets up a Local VM on a desktop or self-hosted server", () => {
-    expect(cards()).toEqual(expect.arrayContaining(["Cloud desktops", "Private desktops", "Setup"]));
+    expect(cards()).toEqual(expect.arrayContaining(["Private desktops", "Setup"]));
   });
 
   it("shows no Local VM, and no steps to install one, where it cannot exist", () => {
     storeFixture.config = { cloudHome: true };
     const titles = cards();
-    expect(titles).toContain("Cloud desktops");
+    expect(titles).not.toContain("Cloud desktops");
     expect(titles).not.toContain("Private desktops");
     expect(titles).not.toContain("Setup");
   });

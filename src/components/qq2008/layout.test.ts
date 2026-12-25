@@ -5,20 +5,22 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { closeAppPreview, openAppPreview } from "@/lib/app-preview";
 import { BOT_STATUS_AVATAR_KEYS, STATUS_AVATAR_BORED_AFTER_MS } from "@/lib/bot-status-avatar";
 import { setLayoutPreference, startLayoutMode } from "@/lib/layout-mode";
+import { setAdvancedMode } from "@/lib/interface-mode";
+import { setShowThreads } from "@/lib/thread-preferences";
 import { CustomThemesSettings } from "../CustomThemesSettings";
 import { themeCssProblem, themeFileSchema } from "../../../shared/theme";
 import { wearTheme, wornTheme } from "@/lib/theme/runtime";
 import * as media from "@/lib/live-call-media";
 import { closeInbox, setInboxView } from "@/state/inbox";
-import { initialState, type Bot } from "@/state/store";
+import { initialState, type Bot, type Group } from "@/state/store";
 import { StoreContext, type StoreValue } from "@/state/store-context";
 import { requestFilesAndLinks } from "@/lib/files-and-links";
 import { requestThreadBookmarks } from "@/lib/bookmark-drawer";
 import { requestTaskBoardDrawer } from "@/lib/task-board-drawer";
 import { Sidebar } from "../Sidebar";
 import { ChatView } from "../ChatView";
-import { friendList } from "./Friends";
-import { partitionSidebarBots } from "@/lib/sidebar-layout";
+import { friendList, qqChief } from "./Friends";
+import { CHANNELS_SECTION_ID, partitionSidebarBots } from "@/lib/sidebar-layout";
 import { QQProfileProvider } from "./Profile";
 import { QQTools } from "./Chat";
 import { QQShow } from "./Show";
@@ -65,6 +67,8 @@ afterEach(() => {
   closeAppPreview();
   wearTheme(null);
   stop();
+  setAdvancedMode(false);
+  setShowThreads(false);
   sessionStorage.clear();
   localStorage.clear();
   history.replaceState(null, "", "/");
@@ -106,11 +110,18 @@ it("orders each contact once and ignores locked history in recents", () => {
   expect(friendList(parts, true)).toEqual([other, bot]);
 });
 
-async function drawFriends(others: Bot[] = [], connected = false) {
-  const dispatch = vi.fn();
+async function drawFriends(
+  others: Bot[] = [],
+  connected = false,
+  groups: Group[] = [],
+  dispatch = vi.fn(),
+  options: { bots?: Bot[]; selectedId?: string } = {},
+) {
   const running = { ...bot, tasks: [{ threadId: "main", title: "Main", createdAt: 10, busy: true }] };
+  const allBots = options.bots ?? [running, ...others];
+  const selectedId = options.selectedId !== undefined ? options.selectedId : initialState.selectedId;
   await act(async () => root.render(h(StoreContext, {
-    value: { state: { ...initialState, connected, bots: [running, ...others] }, dispatch, refreshInstances: vi.fn(), refreshModels: vi.fn(), flushBotPatches: vi.fn() },
+    value: { state: { ...initialState, connected, bots: allBots, groups, selectedId }, dispatch, refreshInstances: vi.fn(), refreshModels: vi.fn(), flushBotPatches: vi.fn() },
     children: h(QQProfileProvider, { children: h(Sidebar, { open: true, onClose: vi.fn() }) }),
   })));
   return { dispatch, footer: host.querySelector<HTMLElement>(".qq-footer")! };
@@ -149,18 +160,22 @@ it("shows connecting at two seconds on a fresh interruption and recovers immedia
   expectLamp(true);
 });
 
-it("keeps all three visible specialists in the heading when switching to recent contacts", async () => {
+it("keeps only non-chief specialists in the heading when switching to recent contacts while pinning chief above", async () => {
   const other = { ...bot, id: "second", name: "Recent peer", chiefOfStaff: false, singleWindowMode: false };
   await drawFriends([other, { ...other, id: "third", name: "Inactive peer", tasks: [] }]);
   const heading = () => host.querySelector(".qq-fold")!.textContent;
-  expect(heading()).toBe("我的专员 (3)");
+  expect(host.querySelector(".qq-chief")?.textContent).toContain("Doro");
+  expect(heading()).toBe("我的专员 (2)");
   expect(host.querySelector(".qq-list")!.textContent).toContain("Inactive peer");
+  expect(host.querySelector(".qq-list")!.textContent).not.toContain("Doro");
   const recent = [...host.querySelectorAll<HTMLButtonElement>(".qq-fold")].find(b => b.textContent === "最近联系人")!;
   await act(async () => recent.click());
   expect(recent.getAttribute("aria-expanded")).toBe("true");
+  expect(host.querySelector(".qq-chief")?.textContent).toContain("Doro");
   expect(host.querySelector(".qq-list")!.textContent).toContain("Recent peer");
   expect(host.querySelector(".qq-list")!.textContent).not.toContain("Inactive peer");
-  expect(heading()).toBe("我的专员 (3)");
+  expect(host.querySelector(".qq-list")!.textContent).not.toContain("Doro");
+  expect(heading()).toBe("我的专员 (2)");
 });
 
 it("opens the account menu, settings and search from the four classic buttons", async () => {
@@ -346,4 +361,328 @@ it("creates the validated blue theme once and activates the existing edited copy
   await choose();
   expect(wornTheme()?.theme).toEqual(file);
   expect(writes).toEqual(["/api/themes/qq-2008-classic", "/api/themes/active", "/api/themes/active"]);
+});
+
+const makeGroup = (id: string, name: string, memberIds: string[], extra: Partial<Group> = {}): Group => ({
+  id,
+  threadId: `${id}-thread`,
+  name,
+  memberIds,
+  defaultResponder: { kind: "mentions" },
+  bulletin: "",
+  unread: false,
+  createdAt: 100,
+  messages: [],
+  ...extra,
+});
+
+it("在 Doro 2008 团队群聊折叠栏中展示已有非 DM 普通群聊并支持点击进入", async () => {
+  const kimi: Bot = { ...bot, id: "kimi", name: "Kimi K3.2 Flash", chiefOfStaff: false, singleWindowMode: false, tasks: [] };
+  const helium: Bot = { ...bot, id: "helium", name: "Gemini Helium", chiefOfStaff: false, singleWindowMode: false, tasks: [] };
+  const existingGroup = makeGroup("grp-kimi-helium", "Kimi × Gemini Helium 群聊", [kimi.id, helium.id]);
+  const { dispatch } = await drawFriends([kimi, helium], true, [existingGroup]);
+
+  const roomsToggle = [...host.querySelectorAll<HTMLButtonElement>(".qq-fold")].find((btn) => btn.textContent?.includes("团队群聊 / 房间"))!;
+  expect(roomsToggle).toBeTruthy();
+  await act(async () => { roomsToggle.click(); });
+
+  const roomList = host.querySelector(".qq-list")!;
+  expect(roomList.textContent).not.toContain("暂无房间");
+  expect(roomList.textContent).toContain("Kimi × Gemini Helium 群聊");
+
+  const roomRow = [...roomList.querySelectorAll<HTMLButtonElement>("button")].find((btn) => btn.textContent?.includes("Kimi × Gemini Helium 群聊"))!;
+  expect(roomRow).toBeTruthy();
+  await act(async () => { roomRow.click(); });
+  expect(dispatch).toHaveBeenCalledWith({ type: "select", id: existingGroup.id });
+});
+
+it("在 Doro 2008 中可通过加号菜单新建群聊并在群组更新后立即展示", async () => {
+  const kimi: Bot = { ...bot, id: "kimi", name: "Kimi K3.2 Flash", chiefOfStaff: false, singleWindowMode: false, tasks: [] };
+  const existingGroup = makeGroup("grp-existing", "Kimi × Gemini Helium 群聊", [bot.id, kimi.id]);
+  const dispatch = vi.fn();
+  await drawFriends([kimi], true, [existingGroup], dispatch);
+
+  const plusBtn = host.querySelector<HTMLButtonElement>('button[aria-label="New or share"]')!;
+  expect(plusBtn).toBeTruthy();
+  await act(async () => { plusBtn.click(); });
+
+  const newGroupItem = [...host.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((btn) => btn.textContent?.includes("New group chat"))!;
+  expect(newGroupItem).toBeTruthy();
+  await act(async () => { newGroupItem.click(); });
+
+  const nameInput = host.querySelector<HTMLInputElement>('input[aria-label="Group chat name"]')!;
+  expect(nameInput).toBeTruthy();
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(nameInput, "后端联调群");
+    nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const kimiPick = [...host.querySelectorAll<HTMLButtonElement>("button")].find((btn) => btn.textContent?.includes("Kimi K3.2 Flash") && !btn.closest(".qq-roster"))!;
+  expect(kimiPick).toBeTruthy();
+  await act(async () => { kimiPick.click(); });
+
+  const submitBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((btn) => btn.textContent?.includes("Create group chat · 1 bot"))!;
+  expect(submitBtn).toBeTruthy();
+  await act(async () => { submitBtn.click(); });
+
+  expect(dispatch).toHaveBeenCalledWith({
+    type: "createGroup",
+    memberIds: [kimi.id],
+    name: "后端联调群",
+    section: undefined,
+  });
+
+  const createdGroup = makeGroup("grp-created", "后端联调群", [kimi.id]);
+  await drawFriends([kimi], true, [existingGroup, createdGroup], dispatch);
+
+  const roomsToggle = [...host.querySelectorAll<HTMLButtonElement>(".qq-fold")].find((btn) => btn.textContent?.includes("团队群聊 / 房间"))!;
+  await act(async () => { roomsToggle.click(); });
+  const roomList = host.querySelector(".qq-list")!;
+  expect(roomList.textContent).toContain("Kimi × Gemini Helium 群聊");
+  expect(roomList.textContent).toContain("后端联调群");
+});
+
+it("在默认（现代）主题下展示非 DM 普通群聊并支持新增群聊更新与加号菜单新建入口", async () => {
+  wearTheme(null);
+  expect(layout()).toBeUndefined();
+
+  const kimi: Bot = { ...bot, id: "kimi", name: "Kimi K3.2 Flash", chiefOfStaff: false, singleWindowMode: false, tasks: [] };
+  const existingGroup = makeGroup("grp-kimi-helium", "Kimi × Gemini Helium 群聊", [bot.id, kimi.id]);
+  const dispatch = vi.fn();
+  await drawFriends([kimi], true, [existingGroup], dispatch);
+
+  expect(host.querySelector(".qq-roster")).toBeNull();
+  expect(host.querySelector(".qq-chief")).toBeNull();
+  expect(host.textContent).toContain("Doro");
+  const groupSection = host.querySelector(`[data-sidebar-section-id="${CHANNELS_SECTION_ID}"]`);
+  expect(groupSection).toBeTruthy();
+  expect(groupSection!.textContent).toContain("Kimi × Gemini Helium 群聊");
+
+  const addedGroup = makeGroup("grp-new-modern", "模型对比群", [kimi.id]);
+  await drawFriends([kimi], true, [existingGroup, addedGroup], dispatch);
+  const updatedSection = host.querySelector(`[data-sidebar-section-id="${CHANNELS_SECTION_ID}"]`);
+  expect(updatedSection!.textContent).toContain("Kimi × Gemini Helium 群聊");
+  expect(updatedSection!.textContent).toContain("模型对比群");
+
+  const plusBtn = host.querySelector<HTMLButtonElement>('button[aria-label="New or share"]')!;
+  expect(plusBtn).toBeTruthy();
+  await act(async () => { plusBtn.click(); });
+  const menuItems = [...host.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].map((btn) => btn.textContent?.trim() ?? "");
+  expect(menuItems.some((text) => text.includes("New group chat"))).toBe(true);
+});
+
+function setSearchInput(value: string) {
+  const input = host.querySelector<HTMLInputElement>(".qq-search input")!;
+  expect(input).toBeTruthy();
+  return act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+it("在 Doro 2008 中主控常驻 AI 好友下方且独立于手风琴，打开群聊/最近联系人/收起专员后均可见并可一击返回", async () => {
+  const chief: Bot = {
+    ...bot,
+    id: "chief-main",
+    name: "首席主控",
+    title: "团队总管",
+    chiefOfStaff: true,
+    unread: true,
+    activity: "working",
+    singleWindowMode: true,
+    tasks: [{ threadId: "main", title: "Main", createdAt: 10, busy: true }],
+  };
+  const kimi: Bot = { ...bot, id: "kimi", name: "Kimi K3.2 Flash", title: "高速助手", chiefOfStaff: false, singleWindowMode: false, tasks: [] };
+  const helium: Bot = { ...bot, id: "helium", name: "Gemini Helium", title: "群聊助手", chiefOfStaff: false, singleWindowMode: false, tasks: [{ threadId: "h1", title: "Recent", createdAt: 20 }] };
+  const group = makeGroup("grp-kimi-helium", "Kimi × Gemini Helium 群聊", [kimi.id, helium.id]);
+  const dispatch = vi.fn();
+
+  await drawFriends([], true, [group], dispatch, { bots: [chief, kimi, helium], selectedId: chief.id });
+
+  const roster = host.querySelector(".qq-roster")!;
+  const children = [...roster.children];
+  const titleIdx = children.findIndex((el) => el.classList.contains("qq-strip") && el.textContent === "AI 好友");
+  const chiefIdx = children.findIndex((el) => el.classList.contains("qq-chief"));
+  const friendsFoldIdx = children.findIndex((el) => el.classList.contains("qq-fold") && el.textContent?.startsWith("我的专员"));
+  expect(titleIdx).toBe(0);
+  expect(chiefIdx).toBe(1);
+  expect(friendsFoldIdx).toBe(2);
+
+  const chiefBox = host.querySelector<HTMLElement>(".qq-chief")!;
+  expect(chiefBox.closest(".qq-list")).toBeNull();
+  const chiefRow = chiefBox.querySelector<HTMLElement>(`[data-sidebar-bot-row="${chief.id}"]`)!;
+  expect(chiefRow).toBeTruthy();
+  expect(chiefRow.getAttribute("aria-current")).toBe("page");
+  expect(chiefRow.querySelector('[data-testid="chief-crown"]')).toBeTruthy();
+  expect(chiefRow.querySelector("[data-avatar]")).toBeTruthy();
+  expect(chiefRow.querySelector('[data-testid="bot-role"]')?.textContent).toContain("团队总管");
+  expect(host.querySelectorAll(`[data-sidebar-bot-row="${chief.id}"]`)).toHaveLength(1);
+  expect(host.querySelector(".qq-fold")!.textContent).toBe("我的专员 (2)");
+  expect(host.querySelector(".qq-list")!.textContent).not.toContain(chief.name);
+
+  // 切换到群聊并进入群聊会话后，主控仍常驻且单击主行一击返回主控对话
+  const roomsFold = [...host.querySelectorAll<HTMLButtonElement>(".qq-fold")].find((btn) => btn.textContent?.includes("团队群聊 / 房间"))!;
+  await act(async () => { roomsFold.click(); });
+  expect(roomsFold.getAttribute("aria-expanded")).toBe("true");
+  expect(host.querySelector(".qq-chief")).toBeTruthy();
+  const roomBtn = [...host.querySelectorAll<HTMLButtonElement>(".qq-list button")].find((btn) => btn.textContent?.includes(group.name))!;
+  await act(async () => { roomBtn.click(); });
+  expect(dispatch).toHaveBeenCalledWith({ type: "select", id: group.id });
+
+  dispatch.mockClear();
+  await drawFriends([], true, [group], dispatch, { bots: [chief, kimi, helium], selectedId: group.id });
+  const chiefRowInRoom = host.querySelector<HTMLElement>(`.qq-chief [data-sidebar-bot-row="${chief.id}"]`)!;
+  expect(chiefRowInRoom).toBeTruthy();
+  expect(chiefRowInRoom.getAttribute("aria-current")).toBeNull();
+  await act(async () => { chiefRowInRoom.click(); });
+  expect(dispatch).toHaveBeenCalledWith({ type: "select", id: chief.id });
+
+  // 切换到最近联系人后主控仍常驻且不重复
+  const recentFold = [...host.querySelectorAll<HTMLButtonElement>(".qq-fold")].find((btn) => btn.textContent?.includes("最近联系人"))!;
+  await act(async () => { recentFold.click(); });
+  expect(recentFold.getAttribute("aria-expanded")).toBe("true");
+  expect(host.querySelector(`.qq-chief [data-sidebar-bot-row="${chief.id}"]`)).toBeTruthy();
+  expect(host.querySelectorAll(`[data-sidebar-bot-row="${chief.id}"]`)).toHaveLength(1);
+
+  // 收起当前展开的手风琴（所有分组均折叠）后主控依然常驻可见
+  await act(async () => { recentFold.click(); });
+  expect([...host.querySelectorAll<HTMLButtonElement>(".qq-fold")].every((btn) => btn.getAttribute("aria-expanded") === "false")).toBe(true);
+  expect(host.querySelector(".qq-list")).toBeNull();
+  expect(host.querySelector(`.qq-chief [data-sidebar-bot-row="${chief.id}"]`)).toBeTruthy();
+});
+
+it("在 Doro 2008 中主控保留右键/操作菜单与子线程展开收起，且主行与子线程区同级分离", async () => {
+  setAdvancedMode(true);
+  setShowThreads(true);
+  const chief: Bot = {
+    ...bot,
+    id: "chief-threads",
+    name: "总管主控",
+    title: "统筹调度",
+    chiefOfStaff: true,
+    singleWindowMode: false,
+    threadId: "t-main",
+    tasks: [
+      { threadId: "t-main", title: "主控主线", createdAt: 10 },
+      { threadId: "t-ops", title: "排查线上日志", createdAt: 20, unread: true },
+      { threadId: "t-rel", title: "发版预检队列", createdAt: 30 },
+    ],
+  };
+  const worker: Bot = { ...bot, id: "worker-1", name: "运维专员", chiefOfStaff: false, singleWindowMode: false, tasks: [] };
+  const dispatch = vi.fn();
+
+  await drawFriends([], true, [], dispatch, { bots: [chief, worker], selectedId: chief.id });
+
+  const chiefBox = host.querySelector<HTMLElement>(".qq-chief")!;
+  expect(chiefBox).toBeTruthy();
+
+  // 打开操作菜单（更多按钮），验证菜单弹出并可按 Escape 关闭
+  vi.useFakeTimers();
+  const actionsBtn = chiefBox.querySelector<HTMLButtonElement>(`[data-bot-actions="${chief.id}"]`)!;
+  expect(actionsBtn).toBeTruthy();
+  await act(async () => { actionsBtn.click(); });
+  const btnMenu = document.querySelector<HTMLElement>('[role="menu"][data-bot-menu]');
+  expect(btnMenu).toBeTruthy();
+  expect(btnMenu!.textContent).toContain("Edit Profile");
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  await act(async () => {
+    vi.advanceTimersByTime(500);
+  });
+  expect(document.querySelector('[role="menu"][data-bot-menu]')).toBeNull();
+
+  // 右键触发同样独立弹出菜单
+  const chiefRow = chiefBox.querySelector<HTMLElement>(`[data-sidebar-bot-row="${chief.id}"]`)!;
+  await act(async () => {
+    chiefRow.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 80, clientY: 90 }));
+  });
+  const ctxMenu = document.querySelector<HTMLElement>('[role="menu"][data-bot-menu]');
+  expect(ctxMenu).toBeTruthy();
+  expect(ctxMenu!.textContent).toContain("Edit Profile");
+  vi.useRealTimers();
+
+  // 展开与收起子线程，验证主行 .group 与子线程 [role="group"] 为 .qq-chief 直接子节点（主行不随子线程滚出）
+  const toggleBtn = chiefBox.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
+  expect(toggleBtn).toBeTruthy();
+  expect(toggleBtn.getAttribute("aria-expanded")).toBe("false");
+  await act(async () => { toggleBtn.click(); });
+  expect(toggleBtn.getAttribute("aria-expanded")).toBe("true");
+
+  const threadGroup = chiefBox.querySelector<HTMLElement>(':scope > [role="group"]')!;
+  const mainGroup = chiefBox.querySelector<HTMLElement>(":scope > .group")!;
+  expect(mainGroup).toBeTruthy();
+  expect(threadGroup).toBeTruthy();
+  expect(threadGroup.contains(mainGroup)).toBe(false);
+  expect(threadGroup.textContent).toContain("排查线上日志");
+  expect(threadGroup.textContent).toContain("发版预检队列");
+  const opsThreadBtn = [...threadGroup.querySelectorAll<HTMLElement>('[role="button"], button')].find((el) => el.textContent?.includes("排查线上日志"))!;
+  expect(opsThreadBtn).toBeTruthy();
+  await act(async () => { opsThreadBtn.click(); });
+  expect(dispatch).toHaveBeenCalledWith({ type: "switchTask", botId: chief.id, threadId: "t-ops" });
+
+  // 收起子线程
+  await act(async () => { toggleBtn.click(); });
+  expect(toggleBtn.getAttribute("aria-expanded")).toBe("false");
+  expect(chiefBox.querySelector(':scope > [role="group"]')).toBeNull();
+});
+
+it("在 Doro 2008 中搜索命中主控或其子线程时显示主控栏，不命中隐藏，清空立即恢复", async () => {
+  setAdvancedMode(true);
+  setShowThreads(true);
+  const chief: Bot = {
+    ...bot,
+    id: "chief-search",
+    name: "星芒总管",
+    title: "全局主控",
+    chiefOfStaff: true,
+    singleWindowMode: false,
+    threadId: "t-main",
+    tasks: [
+      { threadId: "t-main", title: "日常调度", createdAt: 10 },
+      { threadId: "t-sub", title: "双隧道提速专项", createdAt: 20 },
+    ],
+  };
+  const kimi: Bot = { ...bot, id: "kimi", name: "Kimi K3.2 Flash", title: "高速模型", chiefOfStaff: false, singleWindowMode: false, tasks: [] };
+  await drawFriends([], true, [], vi.fn(), { bots: [chief, kimi], selectedId: chief.id });
+
+  // 1) 命中主控名称 -> 主控栏显示且不在 .qq-list 重复
+  await setSearchInput("星芒");
+  expect(host.querySelector(`.qq-chief [data-sidebar-bot-row="${chief.id}"]`)).toBeTruthy();
+  expect(host.querySelectorAll(`[data-sidebar-bot-row="${chief.id}"]`)).toHaveLength(1);
+  expect(host.querySelector(".qq-list")!.textContent).not.toContain("星芒总管");
+
+  // 2) 命中主控子线程标题 -> 主控栏显示并展开命中子线程
+  await setSearchInput("双隧道提速");
+  expect(host.querySelector(`.qq-chief [data-sidebar-bot-row="${chief.id}"]`)).toBeTruthy();
+  expect(host.querySelector('.qq-chief > [role="group"]')?.textContent).toContain("双隧道提速专项");
+
+  // 3) 仅命中其他专员，不命中主控 -> 主控栏隐藏，其他专员在列表显示
+  await setSearchInput("Kimi");
+  expect(host.querySelector(".qq-chief")).toBeNull();
+  expect(host.querySelector(".qq-list")!.textContent).toContain("Kimi K3.2 Flash");
+
+  // 4) 完全不命中 -> 主控栏隐藏
+  await setSearchInput("不存在的关键词xyz");
+  expect(host.querySelector(".qq-chief")).toBeNull();
+
+  // 5) 清空搜索 -> 主控栏立即恢复常驻，手风琴恢复
+  await setSearchInput("");
+  expect(host.querySelector(`.qq-chief [data-sidebar-bot-row="${chief.id}"]`)).toBeTruthy();
+  expect(host.querySelector(".qq-fold")!.textContent).toBe("我的专员 (1)");
+});
+
+it("无主控时不渲染空框，且 qqChief 支持置顶主控去重识别", async () => {
+  const kimi: Bot = { ...bot, id: "kimi", name: "Kimi K3.2 Flash", chiefOfStaff: false, singleWindowMode: false, tasks: [] };
+  const helium: Bot = { ...bot, id: "helium", name: "Gemini Helium", chiefOfStaff: false, singleWindowMode: false, tasks: [] };
+  await drawFriends([], true, [], vi.fn(), { bots: [kimi, helium], selectedId: kimi.id });
+
+  expect(host.querySelector(".qq-chief")).toBeNull();
+  expect(host.querySelector(".qq-fold")!.textContent).toBe("我的专员 (2)");
+  expect(host.querySelector(".qq-list")!.textContent).toContain("Kimi K3.2 Flash");
+  expect(host.querySelector(".qq-list")!.textContent).toContain("Gemini Helium");
+
+  // universalPins 下置顶的主控也能被 qqChief 识别且不重复
+  const pinnedChief: Bot = { ...bot, id: "pinned-chief", name: "置顶主控", chiefOfStaff: true, pinned: true, singleWindowMode: true, tasks: [] };
+  const parts = partitionSidebarBots([pinnedChief, kimi], { universalPins: true });
+  expect(qqChief(parts)?.id).toBe("pinned-chief");
 });

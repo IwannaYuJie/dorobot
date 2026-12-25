@@ -12,6 +12,9 @@ it("shows coordinate_bots work on the team map while it runs, with ids only", as
   try {
     const sender = (await control(["new-bot", "--name", "Map sender"])).bot;
     const teammate = (await control(["new-bot", "--name", "Map teammate"])).bot;
+    writeFileSync(join(fixture.info.dataDir, "turn-access.json"), JSON.stringify({
+      bot_id: { [sender.id]: { allow: ["agents:coordinate_bots"] } },
+    }));
     const gate = join(fixture.info.dataDir, "map-teammate.gate");
     writeFileSync(join(fixture.info.dataDir, "room-plan.json"), JSON.stringify({
       [sender.id]: {

@@ -1,4 +1,4 @@
-// OpenMausBot's own MCP servers (agents, browser, computer, data, Email, phone) over MCP's Streamable HTTP transport,
+// OpenMausBot's own MCP servers (agents, browser, data, Email, phone) over MCP's Streamable HTTP transport,
 // supporting JSON responses and SSE keepalive upgrade for long-running tool calls. The turn's capability rides the
 // Authorization header, and the endpoints behind these answers check it, as they check the stdio proxies'.
 import type { IncomingHttpHeaders } from "node:http";

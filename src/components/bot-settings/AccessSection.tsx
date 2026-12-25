@@ -21,8 +21,6 @@ import { ToolGroupsCard } from "./ToolGroupsCard";
 import { ToolSelectionCard } from "./ToolSelectionCard";
 import { BotApiCard } from "./BotApiCard";
 import { ToolBudgetLine } from "./ToolBudgetLine";
-import { useCloudPlan } from "../ProIntroduction";
-import { xResearchAction } from "@/lib/cloud-plan";
 import { useBotApps } from "./useBotApps";
 import {
   classifyConnectorTool,
@@ -31,7 +29,6 @@ import {
   type ConnectorVerb,
 } from "@/lib/connector-grants";
 import { inputCls } from "./field";
-import { openKeySettings } from "../keys/key-focus";
 import { KeysLink } from "../keys/KeysLink";
 import type { ConnectorScope, ConnectorScopes } from "../../../shared/connector-scopes";
 import type { useBotSettingsDerived } from "./useBotSettingsDerived";
@@ -474,59 +471,6 @@ function ConnectorToolsGrants({
   );
 }
 
-/** Research through treg (the X tools and the general research tools): on for every bot whenever this server holds a
- * treg key or a Cloud plan's research credential, and switchable off per bot. */
-function ResearchCard({ bot, patch }: { bot: Bot; patch: (patch: { xResearch: boolean }) => void }) {
-  const { state, dispatch } = useStore();
-  const connecting = xResearchAction(useCloudPlan()?.view ?? null) === "connecting" && state.config?.xResearch?.unavailable !== true;
-  const ownKey = state.config?.treg?.configured === true, included = state.config?.xResearch?.included === true;
-  const available = ownKey || included;
-  const on = bot.xResearch !== false;
-  const line = !available ? t(connecting ? "research.connecting" : "research.addKey")
-    : !on ? t("research.off") : t(ownKey ? "research.ownOn" : "research.planOn");
-  return (
-    <div className="flex items-center justify-between gap-4 rounded-xl bg-card p-4" data-testid="access-x-research">
-      <div>
-        <div className="text-[15px] font-medium text-ink">{t("research.title")}</div>
-        <div className="mt-0.5 text-[13px] text-ink-secondary">{line}</div>
-        {!available && !connecting && (
-          <button type="button" className="ui-button mt-2" onClick={() => dispatch(openKeySettings("treg"))}>
-            {t("research.openKeys")}
-          </button>
-        )}
-      </div>
-      <Switch
-        checked={available && on}
-        aria-label={t("research.switch")}
-        disabled={!available}
-        onClick={() => patch({ xResearch: !on })}
-        className="disabled:cursor-not-allowed"
-      />
-    </div>
-  );
-}
-
-function RecordStepsRow({ on, browserOn, myChrome, onChange }: { on: boolean; browserOn: boolean; myChrome: boolean; onChange: (on: boolean) => void }) {
-  return (
-    <div className="mt-3 flex items-center justify-between gap-4 border-t border-hairline/40 pt-3">
-      <div>
-        <div className="text-[14px] font-medium text-ink">{t("botAccess.recordSteps.title")}</div>
-        <div className="mt-0.5 text-[13px] text-ink-secondary">
-          {!browserOn ? t("botAccess.recordSteps.needsBrowser") : on ? t("botAccess.recordSteps.on") : t("botAccess.recordSteps.off")}
-          {browserOn && on && myChrome ? ` ${t("botAccess.recordSteps.myChrome")}` : ""}
-        </div>
-      </div>
-      <Switch
-        checked={on && browserOn}
-        aria-label={t("botAccess.recordSteps.title")}
-        disabled={!browserOn}
-        onClick={() => onChange(!on)}
-        className="disabled:cursor-not-allowed"
-      />
-    </div>
-  );
-}
-
 export function cloudPreferenceShown(bot: Pick<Bot, "computer">, config: { cloudHome?: boolean } | null | undefined): boolean {
   return (!bot.computer || bot.computer === "cloud") && !config?.cloudHome;
 }
@@ -659,7 +603,7 @@ function DraftWorksOn({ bot, patch, seat }: { bot: Bot; patch: ReturnType<typeof
   </>;
 }
 
-export type AccessPart = "worksOn" | "folder" | "apps" | "phone" | "xResearch" | "mcp" | "tools" | "browser" | "webhooks" | "always";
+export type AccessPart = "worksOn" | "folder" | "apps" | "phone" | "mcp" | "tools" | "browser" | "webhooks" | "always";
 
 export function AccessSection({
   bot,
@@ -817,17 +761,8 @@ export function AccessSection({
             className="disabled:cursor-not-allowed"
           />
         </div>
-        {!draft && (
-          <RecordStepsRow
-            on={bot.recordBrowserSteps === true}
-            browserOn={browserEnabled && bot.computer !== "off"}
-            myChrome={state.config?.browserEngine?.myChrome === true && (state.config?.browserProfiles ?? []).some((profile) => profile.id === bot.browserProfile && profile.browser === "chrome")}
-            onChange={(recordBrowserSteps) => patch({ recordBrowserSteps })}
-          />
-        )}
       </div>}
 
-      {!draft && shows("xResearch") && <ResearchCard bot={bot} patch={patch} />}
 
       {!draft && shows("webhooks") && <BotApiCard bot={bot} />}
 

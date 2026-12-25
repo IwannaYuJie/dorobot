@@ -117,7 +117,7 @@ export function createSecretCardRoutes(deps: SecretCardRouteDeps): RouteHandler 
     if (m && method === "POST") {
       const body = await readBody(req);
       const threadId = String(body.threadId ?? "");
-      const message = secretMessage(m[1], threadId, m[2]);
+      const message = deps.threadVisible(auth, threadId) ? secretMessage(m[1], threadId, m[2]) : null;
       if (!message?.secret) return json(res, 404, { ...userError("serverError.secret.missing") });
       if (phoneSecretSubmissions.has(
         phoneSecretSubmissionKey(threadId, message.id, message.secret.requestKey),

@@ -109,7 +109,7 @@ function stdioBearer(env: Record<string, unknown>, depth: number): string | null
   return null;
 }
 
-const HARNESS_KINDS = ["browser", "computer", "data", "email", "device"] as const;
+const HARNESS_KINDS = ["browser", "data", "email", "device"] as const;
 
 /** OpenMausBot's own server behind a stdio proxy, as its HTTP endpoint on this server; null for any other server (the
  * person's, or one wrapped in a tool-selection gate). */

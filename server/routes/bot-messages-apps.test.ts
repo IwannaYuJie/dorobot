@@ -19,7 +19,7 @@ import type { RequestAuth } from "../request-auth.ts";
 import { acceptedSendMatch, sendFingerprint, SendSequencer } from "../send-idempotency.ts";
 import { _queuedCount, drainSteeredMessages, queuedSteeredMessage, queueSteeredMessage } from "../steer-queue.ts";
 import { Store, type Message } from "../store.ts";
-import { typedWords } from "../typed-sends.ts";
+import { takeGrantInput, typedWords } from "../typed-sends.ts";
 import { createBotMessageRoutes, type BotMessageRouteDeps } from "./bot-messages.ts";
 import { dispatchRoutes } from "./table.ts";
 
@@ -145,6 +145,8 @@ describe("POST /api/bots/:id/messages with appMessage", () => {
     expect(answer.body.message).toMatchObject({ role: "user", text: "Book the 3pm slot", replyToId: appId, sendId: id, fromApp: { messageId: appId, title: "Booking" } });
     expect(sent()).toHaveLength(1);
     expect(typedWords(threadId, [answer.body.message])).toBe("");
+    const accepted = state.accepted[0]!;
+    expect(takeGrantInput(accepted.trigger, accepted.botId, threadId, answer.body.message)).toBe(false);
     expect(state.accepted[0]).toMatchObject({ text: "Book the 3pm slot", replyTo: { id: appId, appMessage: { title: "Booking", origin: "a page you made with show_html" } }, app: { fromApp: { messageId: appId, title: "Booking" } } });
     expect(state.accepted[0]!.dataContext).toBeUndefined();
     // The stored row is not marked; only the copy the prompt is composed from is.
@@ -368,6 +370,8 @@ describe("POST /api/bots/:id/messages with openPage", () => {
     const { threadId, state, post, page } = await fixture();
     const appId = page("Pricing");
     const answer = await post({ threadId, sendId: sendId(), text: "Make the header blue", openPage: { appId, rev: 0 } });
+    const accepted = state.accepted[0]!;
+    expect(takeGrantInput(accepted.trigger, accepted.botId, threadId, accepted)).toBe(false);
     expect(answer.status, JSON.stringify(answer.body)).toBe(202);
     expect(state.prompts[0]).toBe([
       `The person had your page open in a large view beside the chat while writing this message, so "this" or "the page" most likely means it. Page app_id "${appId}" (now version 1); the person was looking at version 1. To change it, call show_html with that app_id.`,

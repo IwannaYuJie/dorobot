@@ -84,27 +84,6 @@ function placeOf(input: { destination: Destination; pinnedSurface?: Surface | nu
   return { computer: undefined, browser: browserOn, pinned: null, note: "" };
 }
 
-/** On Auto, work handed over by another bot runs on the receiving bot's own cloud computer when it has one (asleep or awake): the handoff cannot pick a place itself. Auto still never creates one; Works on, a pin, a person's turn and a consult keep their usual place. */
-/** Work another bot handed over: a child node (a person's own root also runs as "work" when it resumes), never a consult. */
-export function isHandedWork(node: { parentId?: string; mode: string } | undefined): boolean {
-  return Boolean(node?.parentId && node.mode !== "consult");
-}
-
-export function handoffUsesOwnCloud(input: { plan: Pick<SurfacePlan, "computer">; handoffWork: boolean; ownCloudState: string | null | undefined }): boolean {
-  return input.handoffWork && input.plan.computer === undefined && Boolean(input.ownCloudState);
-}
-
-/** Best effort: an unreachable Boat service counts as no cloud computer after `ms`, so a handoff still starts promptly.
- * `unavailable` marks a failed or slow lookup, which is not a confirmed "no cloud computer". */
-export function ownCloudStateWithin(status: Promise<{ box?: { state?: string | null } | null }>, ms = 3_000): Promise<{ state: string | null | undefined; unavailable: boolean }> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const unavailable = { state: undefined, unavailable: true };
-  return Promise.race([
-    status.then((result) => ({ state: result.box?.state, unavailable: false }), () => unavailable),
-    new Promise<typeof unavailable>((resolve) => { timer = setTimeout(() => resolve(unavailable), ms); }),
-  ]).finally(() => clearTimeout(timer));
-}
-
 /** Opens the built-in browser for a turn. Beside a computer it is extra: a browser that fails to open is left out and
  * the turn goes on with the computer alone, never failed. Where the browser is the only place, its failure stands. */
 export async function openBrowserBeside<T>(open: () => Promise<T | null>, computer: Surface | null, skipped: (error: unknown) => void): Promise<T | null> {
@@ -161,7 +140,7 @@ export function placeUnavailable(place: Surface, row: PlaceRow, cloudHome = fals
 export function surfaceLabel(surface: Surface): string {
   switch (surface) {
     case "cloud":
-      return "the cloud computer";
+      return "the self-hosted VPS";
     case "vm":
       return "the Local VM";
     case "local":
@@ -176,9 +155,9 @@ const WEB_WORK_ORDER = "For web work such as finding, booking or looking somethi
 const YOUR_COMPUTER_LAST =
   " Use their own browser or screen only when the task needs their own signed-in session and nothing else works. Before your first action on it in a request, DoroBot asks them once whether you may, at every approval level except Full access: do not ask in chat yourself, and if they say no, finish another way. " + PLAIN_WORDS;
 const YOUR_COMPUTER_BESIDE_BROWSER =
-  ` This computer is the person's own: their screen, their apps and the browsers they are signed in to. ${WEB_WORK_ORDER} a connected app that does it, your built-in browser, a cloud computer if select_computer offers one.${YOUR_COMPUTER_LAST}`;
+  ` This computer is the person's own: their screen, their apps and the browsers they are signed in to. ${WEB_WORK_ORDER} a connected app that does it, your built-in browser, a self-hosted VPS if select_computer offers one.${YOUR_COMPUTER_LAST}`;
 const YOUR_COMPUTER_ALONE =
-  ` Everything you do on screen happens on this computer, which is the person's own: their screen, their apps and the browsers they are signed in to; there is no built-in browser of yours this turn. ${WEB_WORK_ORDER} a connected app that does it, web search and fetching pages, a cloud computer if select_computer offers one.${YOUR_COMPUTER_LAST} If you need the user to sign in, tell them it is on this computer.`;
+  ` Everything you do on screen happens on this computer, which is the person's own: their screen, their apps and the browsers they are signed in to; there is no built-in browser of yours this turn. ${WEB_WORK_ORDER} a connected app that does it, web search and fetching pages, a self-hosted VPS if select_computer offers one.${YOUR_COMPUTER_LAST} If you need the user to sign in, tell them it is on this computer.`;
 
 /** A connected app does a task more cheaply and surely than any screen, and one that is refused or broken is the person's
  * to fix: worked around on a screen, it stays broken and they never hear why. */
@@ -198,7 +177,7 @@ const ASK_TO_SWITCH = `explain the mismatch and ask the user to change where thi
 const REPORT_BACK = "tell the bot that gave you this job which place you need and end your turn, because no person watches this conversation";
 
 const SURFACE_AUTHORITY =
-  ` For browser and computer tasks, use DoroBot's mounted browser/computer tools first: inspect the target, perform the action, and verify its result before claiming success. Discover deferred tools by their server/name when needed. Do not substitute the provider's own desktop, a shell-launched browser, or another automation path for the selected DoroBot surface. Ordinary code and file tasks may still use their normal tools. Announcing an action is not performing it. A request naming another place does not move these tools: this computer is the user's host, Local VM is an isolated desktop, the cloud computer is remote, and the built-in browser is a separate browser. If the requested place differs from the mounted one, ${ASK_TO_SWITCH}; never act on a different computer or describe a host window as a VM.`;
+  ` For browser and computer tasks, use DoroBot's mounted browser/computer tools first: inspect the target, perform the action, and verify its result before claiming success. Discover deferred tools by their server/name when needed. Do not substitute the provider's own desktop, a shell-launched browser, or another automation path for the selected DoroBot surface. Ordinary code and file tasks may still use their normal tools. Announcing an action is not performing it. A request naming another place does not move these tools: this computer is the user's host, Local VM is an isolated desktop, the self-hosted VPS is remote, and the built-in browser is a separate browser. If the requested place differs from the mounted one, ${ASK_TO_SWITCH}; never act on a different computer or describe a host window as a VM.`;
 
 /** A Cloud home without the shared-computer tools cannot reach the person's own computer at all. */
 const UNREACHABLE_OWN = "the user's own computer cannot be reached from here";
@@ -212,10 +191,10 @@ const OWN_COMPUTER_WORDING: ReadonlyArray<readonly [RegExp | string, string]> = 
 
 /** A Cloud home has neither this computer nor a Local VM; each pair rewrites one phrase of the wording above. */
 const CLOUD_HOME_WORDING: ReadonlyArray<readonly [string, string]> = [
-  ["this computer is the user's host, Local VM is an isolated desktop, the cloud computer is remote, and the built-in browser is a separate browser",
-    `the cloud computer is remote, the built-in browser is a separate browser, and ${UNREACHABLE_OWN}`],
+  ["this computer is the user's host, Local VM is an isolated desktop, the self-hosted VPS is remote, and the built-in browser is a separate browser",
+    `the self-hosted VPS is remote, the built-in browser is a separate browser, and ${UNREACHABLE_OWN}`],
   [" or describe a host window as a VM", ""],
-  ["select an available Local VM without asking", "select an available cloud computer without asking"],
+  ["select an available Local VM without asking", "select an available self-hosted VPS without asking"],
   [" Never silently replace an explicitly requested VM with the host desktop.", ""],
 ];
 

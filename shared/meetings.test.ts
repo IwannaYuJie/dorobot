@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { consentLine, findMeetingLink, parseMeetingLink, ZOOM_NOT_SUPPORTED } from "./meetings.ts";
+import { findMeetingLink, parseMeetingLink, ZOOM_NOT_SUPPORTED } from "./meetings.ts";
 
 describe("meeting links", () => {
   it("knows Google Meet, Microsoft Teams and Jitsi links", () => {
@@ -22,10 +22,5 @@ describe("meeting links", () => {
     const description = "Join the meeting now <https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc%40thread.v2/0?context=x>. Meeting ID: 1";
     expect(findMeetingLink(description)).toBe("https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc%40thread.v2/0?context=x");
     expect(findMeetingLink("lunch at noon")).toBeNull();
-  });
-
-  it("names the bot and the person it takes notes for", () => {
-    expect(consentLine("Ada", "Milind")).toBe("Hi, I'm Ada (notes) from MausBot, taking notes for Milind. Ask me with @notes. Type \"@notes stop\" and I'll leave.");
-    expect(consentLine("Ada", undefined)).toContain("taking notes for the person who invited me");
   });
 });

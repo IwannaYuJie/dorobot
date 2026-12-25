@@ -187,7 +187,9 @@ describe("the keys page", () => {
     type(search, "Computers and browser");
     expect(rowsShown()).toEqual(["vps", "onePassword"]);
     type(search, "research");
-    expect(rowsShown()).toEqual(["treg"]);
+    expect(rowsShown()).toEqual([]);
+    type(search, "website logins");
+    expect(rowsShown()).toEqual(["onePassword"]);
     type(search, "zzz");
     expect(rowsShown()).toEqual([]);
     expect(host.querySelector("[data-keys-empty]")!.textContent).toBe("No keys match “zzz”.");

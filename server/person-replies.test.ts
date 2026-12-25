@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { queuedChannelMessage, queueChannelMessage } from "./channel-queue.ts";
 import { DATA_DIR } from "./config.ts";
 import type { ModelSelection } from "./contracts.ts";
+import { inputDevice, takeGrantInput } from "./typed-sends.ts";
 import { createPersonReplies, type PersonReplyDeps } from "./person-replies.ts";
 import type { RequestAuth } from "./request-auth.ts";
 import { SendSequencer } from "./send-idempotency.ts";
@@ -22,6 +23,7 @@ function fixture(options: { busy?: boolean; roomWorking?: boolean } = {}) {
   const room = store.createGroup("Launch", [scout.id, otter.id]);
   const calls = { direct: [] as unknown[][], room: [] as unknown[][] };
   const deps: PersonReplyDeps = {
+    desktopManaged: true,
     store,
     sendSequencer: new SendSequencer(),
     assertWithinBudget: () => {},
@@ -57,6 +59,7 @@ describe("a person's one-tap reply", () => {
     expect(await replies.deliver(reply)).toEqual({ queued: false });
     expect(await replies.deliver(reply)).toEqual({ queued: false, repeated: true });
     expect(calls.direct).toHaveLength(1);
+    expect(takeGrantInput(calls.direct[0]![6] as object, scout.id, scout.threadId, store.messagesFor(scout.threadId).at(-1)!)).toBe(true);
     expect(calls.direct[0]!.slice(0, 5)).toEqual([scout.id, scout.threadId, "👍", target, "reaction-0123456789abcdef"]);
     expect(store.messagesFor(scout.threadId).at(-1)).toMatchObject({ role: "user", text: "👍", replyToId: target.id, reaction: "👍" });
   });
@@ -95,6 +98,18 @@ describe("a person's one-tap reply", () => {
     expect(queuedSteeredMessage(scout.id, scout.threadId, "reaction-direct-0123456789")).toBeNull();
     expect(queuedChannelMessage(room.id, room.threadId, "reaction-room-0123456789")).toBeNull();
     replies.withdraw(scout.threadId, scout, "reaction-never-queued-01");
+  });
+
+  it.each([true, false])("binds a late answer to its paired owner only (admin=%s)", async admin => {
+    const { store, scout, replies, calls } = fixture();
+    const auth = { kind: "session", scopes: [admin ? "admin" : "client"], via: "bearer", session: { id: "phone" } } as unknown as RequestAuth;
+    const card = store.appendMessage(scout.threadId, { role: "bot", kind: "options", card: {
+      title: "Q", subtitle: "Send it?", options: ["Yes", "No"], requestId: "q1", requestType: "question", expired: true,
+    } });
+    await replies.deliverLateQuestionAnswer(auth, scout.threadId, "q1", "Yes", card, scout);
+    const trigger = calls.direct[0]![6] as object;
+    expect(!!inputDevice(trigger)).toBe(admin);
+    expect(takeGrantInput(trigger, scout.id, scout.threadId, store.messagesFor(scout.threadId).at(-1)!)).toBe(admin);
   });
 
   it("keeps a late question answer's own refusal when the card was answered meanwhile", async () => {

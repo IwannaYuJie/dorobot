@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { DATA_DIR } from "../config.ts";
 import type { RequestAuth } from "../request-auth.ts";
+import { takeGrantInput } from "../typed-sends.ts";
 import { requiredScope } from "../request-auth.ts";
 import { openSetupOffer, setupTurnText, takeSetupRequest } from "../setup-request.ts";
 import { Store } from "../store.ts";
@@ -20,15 +21,17 @@ function setup(refusal: string | null = null, options: { canSetUp?: boolean; sen
   let presser: string | undefined;
   let auth = person;
   const sent: string[] = [];
+  const proofs: boolean[] = [];
   // As the messages route does: the person's line is stored, then its turn reads it as setup or as typed.
-  const send = async (_auth: RequestAuth, botId: string, threadId: string, text: string) => {
+  const send = async (_auth: RequestAuth, botId: string, threadId: string, text: string, trigger: object) => {
     if (options.sendFails) throw Object.assign(new Error("Ava is busy."), { status: 409 });
     sent.push(text);
+    proofs.push(takeGrantInput(trigger, botId, threadId, { text }));
     await options.hold;
     const line = store.appendMessage(threadId, { role: "user", kind: "text", text });
     return { ok: true as const, message: takeSetupRequest(store, { botId, threadId, line, person: true, mounted: true }) ?? line };
   };
-  const route = createSetupRequestRoutes({ store, language: () => "es", sendRefusal: () => refusal, presser: () => presser,
+  const route = createSetupRequestRoutes({ desktopManaged: true, store, language: () => "es", sendRefusal: () => refusal, presser: () => presser,
     canSetUp: () => options.canSetUp ?? true, send });
   const as = (who: string | undefined, caller: RequestAuth = member) => { presser = who; auth = caller; };
   const call = async (method: string, body: unknown, botId = bot.id, path = `/api/bots/${botId}/setup-request`) => {
@@ -37,7 +40,7 @@ function setup(refusal: string | null = null, options: { canSetUp?: boolean; sen
       json: (_res: unknown, status: number, value: unknown) => { answer = { status, body: value }; }, readBody: async () => body } as never);
     return handled === PASS ? "pass" : answer!;
   };
-  return { store, bot, call, as, sent, waiting: () => store.taskByThread(bot.id, bot.threadId)?.setupRequest };
+  return { store, bot, call, as, sent, proofs, waiting: () => store.taskByThread(bot.id, bot.threadId)?.setupRequest };
 }
 
 beforeEach(() => {
@@ -68,6 +71,7 @@ describe("the Set me up route", () => {
     const picked = await s.call("POST", { threadId: s.bot.threadId, text: "  Research and digging into topics " });
     expect(picked).toMatchObject({ status: 200, body: { ok: true, message: { role: "user", text: "Research and digging into topics", setupRequest: true } } });
     expect(s.sent).toEqual(["Research and digging into topics"]);
+    expect(s.proofs).toEqual([true]);
     expect(setupTurnText(picked === "pass" ? ({} as never) : picked.body.message, false)).toBe("/setup Research and digging into topics");
     expect(s.store.messagesFor(s.bot.threadId).map((message) => message.role)).toEqual(["bot", "user"]);
     expect(s.waiting()).toBeUndefined();

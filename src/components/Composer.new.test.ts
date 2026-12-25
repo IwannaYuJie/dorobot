@@ -99,7 +99,7 @@ describe("Composer single-window /new and /reset commands", () => {
     const labels = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].map(
       (opt) => opt.querySelector(".truncate")?.textContent,
     );
-    expect(labels).toEqual(["/goal", "/learn", "/setup", "/burst", "/compact", "/new", "/standup"]);
+    expect(labels).toEqual(["/goal", "/learn", "/setup", "/compact", "/new", "/standup"]);
   });
 
   it("submitting /new or /reset calls start-fresh, clears composer, dispatches message, and resets stats", async () => {

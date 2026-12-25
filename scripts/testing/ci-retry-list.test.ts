@@ -40,16 +40,16 @@ describe("the known-flaky list", () => {
   });
 
   it("matches a test by its file and its full name, nothing looser", () => {
-    const file = { filepath: join(ROOT, "server", "boat-included.test.ts") };
-    const suite = { name: "waking a sleeping computer", suite: file, filepath: undefined as unknown as string };
+    const file = { filepath: join(ROOT, "server", "lending-memory.test.ts") };
+    const suite = { name: "a bot's memory and a lent Mac (server/lending-memory.ts)", suite: file, filepath: undefined as unknown as string };
     delete (suite as { filepath?: string }).filepath;
     const task = (name: string, parent: object = suite) => ({ name, file, suite: parent as never });
-    const listed = testIdentity(ROOT, task("forgets a server error once a later resume is accepted"));
-    expect(listed).toEqual({ file: "server/boat-included.test.ts", test: "waking a sleeping computer > forgets a server error once a later resume is accepted" });
+    const listed = testIdentity(ROOT, task("fingerprints the instruction files an engine reads in each working folder and the folders above it"));
+    expect(listed).toEqual({ file: "server/lending-memory.test.ts", test: "a bot's memory and a lent Mac (server/lending-memory.ts) > fingerprints the instruction files an engine reads in each working folder and the folders above it" });
     expect(findRetryEntry(list, listed)?.owner).toBeTruthy();
-    expect(findRetryEntry(list, testIdentity(ROOT, task("reports the last server error, not a bare timeout, when the wait runs out on it")))).toBeUndefined();
+    expect(findRetryEntry(list, testIdentity(ROOT, task("fingerprints MEMORY.md, topic files and daily logs by content")))).toBeUndefined();
     // the same title outside its describe block is another test
-    expect(findRetryEntry(list, testIdentity(ROOT, task("forgets a server error once a later resume is accepted", file)))).toBeUndefined();
+    expect(findRetryEntry(list, testIdentity(ROOT, task("fingerprints the instruction files an engine reads in each working folder and the folders above it", file)))).toBeUndefined();
   });
 });
 

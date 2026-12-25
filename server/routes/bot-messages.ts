@@ -38,8 +38,7 @@ import { cancelSteeredMessage, holdSteeredQueue, queuedSteerSender, queuedSteere
 import { routeRunOwners, type Actor, type RouteRunOwners } from "../host/run-owner.ts";
 import type { BotRecord, GroupRecord, Message, Store } from "../store.ts";
 import type { UsageTrigger } from "../usage-ledger.ts";
-import { personKey as devicePerson } from "../person-key.ts";
-import { noteGrantInput, noteTypedSend } from "../typed-sends.ts";
+import { noteOwnerInput, noteTypedSend } from "../typed-sends.ts";
 import { startFresh } from "../fresh-start.ts";
 import { parseMentionPicks } from "../../shared/room-mentions.ts";
 import { pinnedClientThreadGuard } from "./pinned-client-thread.ts";
@@ -404,10 +403,8 @@ export function createBotMessageRoutes(deps: BotMessageRouteDeps): RouteHandler 
       // paired session or the desktop capability proves a person and lifts the webhook block.
       const personPresent = auth.kind === "session" || DESKTOP_MANAGED;
       if (personPresent && sendId && !guarded && !press && !appSent) noteTypedSend(threadId, sendId, text);
-      if (!retried && !guarded && !relayed && !press && !appSent && !app && (!threadScope || threadScope.trustAsOwner) && trustedGrantOwner(auth, DESKTOP_MANAGED)) {
-        noteGrantInput(trigger, bot.id, threadId, sendId, text,
-          auth.kind === "session" && !auth.session.token && !auth.session.teamRole && !auth.session.owner
-            ? devicePerson({ id: auth.session.id }) : undefined);
+      if (!retried && !guarded && !relayed && !appSent && !app) {
+        noteOwnerInput(auth, DESKTOP_MANAGED, trigger, bot.id, threadId, sendId, text);
       }
       if (pressKey) pressesInFlight.set(pressKey, sendId);
       try {

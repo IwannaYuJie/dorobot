@@ -73,16 +73,16 @@ function plusMenu(admin: boolean | null, team = false) {
 }
 
 describe("the sidebar's + menu", () => {
-  it("offers a new bot and templates to someone who can make one, and while that isn't known yet", () => {
-    for (const admin of [true, null]) expect(plusMenu(admin)).toEqual(["New bot", "New group chat", "Templates"]);
+  it("offers a new bot and group chat to someone who can make one, and while that isn't known yet", () => {
+    for (const admin of [true, null]) expect(plusMenu(admin)).toEqual(["New bot", "New group chat"]);
   });
 
-  it("offers a team's User a new bot of their own, and templates only to its admins", () => {
+  it("offers a team's User a new bot and group chat without templates", () => {
     expect(plusMenu(false, true)).toEqual(["New bot", "New group chat"]);
-    expect(plusMenu(true, true)).toEqual(["New bot", "New group chat", "Templates"]);
+    expect(plusMenu(true, true)).toEqual(["New bot", "New group chat"]);
   });
 
-  it("offers neither to someone without the admin scope anywhere else, who keeps New group chat", () => {
+  it("offers only New group chat without admin scope elsewhere", () => {
     expect(plusMenu(false)).toEqual(["New group chat"]);
   });
 });

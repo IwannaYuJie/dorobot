@@ -70,10 +70,8 @@ const CARDS = 0;
 const CONFIGURED = 3;
 const STATUS = 6;
 const PHASE = 13;
-const X_CONNECTED = 21;
 const CATEGORY = 20;
-const POSTIZ_CONNECTED = 22;
-const EMAIL_CONNECTED = 23;
+const EMAIL_CONNECTED = 21;
 const MODE = 4;
 const SEARCH = 15;
 const HOSTED_CONNECTED = 18;
@@ -173,43 +171,10 @@ describe("Apps pop-up", () => {
     const html = render().html;
     expect(html).toContain(`Connected: ${new Intl.ListFormat("en", { style: "long", type: "conjunction" }).format(HOSTED_MCP_APPS.map((app) => app.label))}.`);
   });
-  it("shows the Postiz card in the grid and under Social, with a Social pill, and counts it once connected", () => {
-    const wrapper = (tree: Node[]) => tree.find((node) => node.props["data-native-card"] === "postiz")!;
-    const { html, nodes: tree } = render();
-    expect(wrapper(tree).props.className).toBe("contents");
-    expect(tree.filter((node) => node.props["data-apps-category"]).map((node) => node.props["data-apps-category"])).toContain("Social");
-    expect(html).toContain("1 connected");
-    fixture.overrides.set(POSTIZ_CONNECTED, true);
-    expect(render().html).toContain("2 connected");
-    fixture.overrides.set(CATEGORY, "Social");
-    const social = render();
-    expect(wrapper(social.nodes).props.className).toBe("contents");
-    expect([...social.html.matchAll(/<h3 id="[^"]*"[^>]*>([^<]*)/g)].map((match) => match[1])).toEqual(["Social"]);
-    fixture.overrides.set(CATEGORY, "Productivity");
-    expect(wrapper(render().nodes).props.className).toBe("hidden");
-    fixture.overrides.set(CATEGORY, null);
-    fixture.overrides.set(SEARCH, "instagram");
-    expect(wrapper(render().nodes).props.className).toBe("contents");
-    fixture.overrides.set(SEARCH, "gmail");
-    expect(wrapper(render().nodes).props.className).toBe("hidden");
-  });
-  it("shows the X card in the grid for every install and counts it once bots have X", () => {
-    const wrapper = (tree: Node[]) => tree.find((node) => node.props["data-native-card"] === "x")!;
-    const { html, nodes: tree } = render();
-    expect(nodes(wrapper(tree)).some((node) => node.props.onConnection !== undefined && node.props.refreshKey !== undefined)).toBe(true);
-    expect(wrapper(tree).props.className).toBe("contents");
-    expect(html).toContain("1 connected");
-    fixture.overrides.set(X_CONNECTED, true);
-    expect(render().html).toContain("2 connected");
-    fixture.overrides.set(TAB, "connected");
-    expect(wrapper(render().nodes).props.className).toBe("contents");
-    fixture.overrides.set(X_CONNECTED, false);
-    expect(wrapper(render().nodes).props.className).toBe("hidden");
-    fixture.overrides.set(TAB, "marketplace");
-    fixture.overrides.set(SEARCH, "twitter");
-    expect(wrapper(render().nodes).props.className).toBe("contents");
-    fixture.overrides.set(SEARCH, "gmail");
-    expect(wrapper(render().nodes).props.className).toBe("hidden");
+  it("omits built-in research and Postiz from the app grid", () => {
+    const { nodes: tree } = render();
+    expect(tree.map(node => node.props["data-native-card"])).not.toContain("postiz");
+    expect(tree.map(node => node.props["data-native-card"])).not.toContain("x");
   });
   it("shows the email card in the grid for every install and counts it once a mailbox is connected", () => {
     const wrapper = (tree: Node[]) => tree.find((node) => node.props["data-native-card"] === "email")!;
@@ -551,9 +516,8 @@ describe("Apps pop-up", () => {
     ]);
     const { html, nodes: tree } = render();
     const headings = [...html.matchAll(/<h3 id="[^"]*"[^>]*>([^<]*)/g)].map((match) => match[1]);
-    // Postiz's own card lives in Social, so Social counts it beside the catalog's one social app.
-    expect(headings).toEqual(["Connected", "Productivity", "Communication", "Social", "All apps"]);
-    expect(tree.filter((node) => node.props["data-apps-category"]).map((node) => node.props["data-apps-category"])).toEqual(["Productivity", "Communication", "Social", "Analytics", "Design"]);
+    expect(headings).toEqual(["Connected", "Productivity", "Communication", "Analytics", "All apps"]);
+    expect(tree.filter((node) => node.props["data-apps-category"]).map((node) => node.props["data-apps-category"])).toEqual(["Productivity", "Communication", "Analytics", "Design", "Files"]);
     expect(html).toContain('aria-label="More categories"');
     // The dialog clips overflow, so the menu must portal out of it rather than open in place.
     expect(tree.find((node) => node.props.ariaLabel === "More categories")!.props.placement).toBeUndefined();
@@ -572,7 +536,7 @@ describe("Apps pop-up", () => {
     expect(fixture.overrides.get(20)).toBe("Productivity");
   });
 
-  const MCP_SERVERS = 24, SUGGESTIONS = 28;
+  const MCP_SERVERS = 22, SUGGESTIONS = 26;
   const headings = (html: string) => [...html.matchAll(/<h3 id="[^"]*"[^>]*>([^<]*)/g)].map((match) => match[1]);
   const tiles = (html: string) => [...html.matchAll(/data-app-tile="([^"]*)"/g)].map((match) => match[1]).filter((slug) => !HOSTED_MCP_APPS.some((app) => app.id === slug));
   const server = (name: string, extra: Record<string, unknown> = {}) => ({ name, type: "http", url: `https://${name}.example/mcp`, headerKeys: [], enabled: true, ...extra });
@@ -660,7 +624,7 @@ describe("Apps pop-up", () => {
   it("doesn't call the Connected view empty while an MCP server is listed there", () => {
     fixture.overrides.set(STATUS, {});
     fixture.overrides.set(TAB, "connected");
-    fixture.overrides.set(21, false); fixture.overrides.set(22, false); fixture.overrides.set(23, false);
+    fixture.overrides.set(EMAIL_CONNECTED, false);
     fixture.overrides.set(18, Object.fromEntries(HOSTED_MCP_APPS.map((app) => [app.id, false])));
     const emptyTitle = connectedInventoryCopy("ready").title;
     expect(render().html).toContain(emptyTitle);

@@ -5,7 +5,7 @@ import { request as httpsRequest } from "node:https";
 import { isIP, type LookupFunction } from "node:net";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { Agent, EnvHttpProxyAgent, request } from "undici";
+import type { Agent, EnvHttpProxyAgent } from "undici";
 
 import { resolveTarget } from "./browser/egress/gate.ts";
 import { addressClass, ownAddresses } from "./browser/egress/policy.ts";
@@ -246,7 +246,7 @@ function withinSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
-function pageDispatcher() {
+function pageDispatcher({ Agent, EnvHttpProxyAgent }: typeof import("undici")) {
   const env = process.env;
   const all = env.all_proxy || env.ALL_PROXY;
   const httpProxy = env.http_proxy || env.HTTP_PROXY || all;
@@ -265,17 +265,18 @@ export async function fetchPageText(rawUrl: string, options: Pick<PageFetchOptio
   let url = URL.parse(rawUrl);
   let dispatcher: Agent | EnvHttpProxyAgent | undefined;
   try {
+    const undici = await import("undici");
     for (let hop = 0; ; hop++) {
       if (!url) return fail("That is not a web address.", true);
       if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password) {
         return fail("Only an http or https address with no sign-in details can be checked.", true);
       }
-      dispatcher ??= pageDispatcher();
+      dispatcher ??= pageDispatcher(undici);
       const opts = {
         dispatcher, signal, maxRedirections: 0,
         headers: { "user-agent": "Wait-Probe/1.0", accept: "text/html,text/plain;q=0.9,*/*;q=0.1" },
       };
-      const { statusCode, headers, body } = await request(url, opts);
+      const { statusCode, headers, body } = await undici.request(url, opts);
       if (statusCode < 200 || statusCode >= 300) {
         await body.dump({ signal, limit: 1 });
         const location = Array.isArray(headers.location) ? headers.location[0] : headers.location;

@@ -21,7 +21,6 @@ import { cn } from "@/lib/cn";
 import { voiceKeyDraftValue, type VoiceKeyDraft } from "@/lib/voice-key-draft";
 import { VoicePicker, type PickerVoice } from "./VoicePicker";
 import { Select } from "./Select";
-import { Switch } from "./SettingsPrimitives";
 import { KeysLink } from "./keys/KeysLink";
 
 const FISH_MODELS = [
@@ -36,7 +35,7 @@ export function VoiceSettings({
   workspaceConfigurationLocked = false,
 }: {
   bot: Bot;
-  onPatch: (patch: Partial<Pick<Bot, "voice" | "speakReplies" | "voiceNotes" | "voiceNoteEveryReply">>) => void;
+  onPatch: (patch: Partial<Pick<Bot, "voice">>) => void;
   workspaceConfigurationLocked?: boolean;
 }) {
   const { state, dispatch } = useStore();
@@ -273,7 +272,6 @@ export function VoiceSettings({
   const ready = usesLocalSystem || (hostConfigured && Boolean(selectedVoice || tts.voice));
   const selectedDescription = voices.find((voice) => voice.id === selectedVoice)?.description;
   const providerName = cloudProvider?.name ?? (provider === "xai" ? "Grok" : provider === "chatterbox" ? "Chatterbox" : t("voice.macBuiltIn"));
-  const everyReply = bot.voiceNoteEveryReply ?? tts?.everyReply === true;
 
   return (
     <div className="rounded-xl bg-card p-4">
@@ -561,49 +559,6 @@ export function VoiceSettings({
           )}
         </div>
       )}
-
-      <div className="mt-4 flex items-center justify-between gap-4 border-t border-hairline/40 pt-4">
-        <div>
-          <div className="text-[13px] font-medium text-ink">{t("voice.readReplies")}</div>
-          <div className="mt-0.5 text-[12px] leading-relaxed text-ink-secondary">
-            {t("voice.readRepliesHelp")}
-          </div>
-        </div>
-        <Switch
-          checked={Boolean(bot.speakReplies)}
-          aria-label={t("voice.readReplies")}
-          onClick={() => onPatch({ speakReplies: !bot.speakReplies })}
-        />
-      </div>
-
-      <div className="mt-4 flex items-center justify-between gap-4">
-        <div>
-          <div className="text-[13px] font-medium text-ink">{t("voice.notes")}</div>
-          <div className="mt-0.5 text-[12px] leading-relaxed text-ink-secondary">
-            {t("voice.notesHelp")}
-          </div>
-        </div>
-        <Switch
-          checked={bot.voiceNotes !== false}
-          aria-label={t("voice.notes")}
-          onClick={() => onPatch({ voiceNotes: bot.voiceNotes === false })}
-        />
-      </div>
-
-      <div data-voice-every-reply className="mt-4 flex items-center justify-between gap-4">
-        <div>
-          <div className="text-[13px] font-medium text-ink">{t("voice.everyReply")}</div>
-          <div className="mt-0.5 text-[12px] leading-relaxed text-ink-secondary">
-            {bot.voiceNoteEveryReply == null
-              ? t(tts?.everyReply ? "voice.everyReply.followsOn" : "voice.everyReply.followsOff")
-              : <>{t("voice.everyReply.own")}{" "}
-                  <button type="button" className="font-medium text-accent hover:underline" onClick={() => onPatch({ voiceNoteEveryReply: null })}>
-                    {t("voice.everyReply.follow")}
-                  </button></>}
-          </div>
-        </div>
-        <Switch checked={everyReply} aria-label={t("voice.everyReply")} onClick={() => onPatch({ voiceNoteEveryReply: !everyReply })} />
-      </div>
 
       {error && <div role="alert" className="mt-2 text-[12px] text-danger">{error}</div>}
     </div>

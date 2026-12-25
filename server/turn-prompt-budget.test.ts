@@ -5,7 +5,6 @@ import { describe, expect, it } from "vitest";
 import { chiefOfStaffSystemPrompt } from "./chief-of-staff.ts";
 import { codexDeveloperInstructions, syncCodexInstructions } from "./drivers/codex-instructions.ts";
 import { volatileContextNote, withVolatileNote } from "./drivers/prompt-split.ts";
-import { meetingsUnavailablePrompt } from "./meetings/prompt.ts";
 import { REPLY_HABITS_PROMPT } from "./reply-habits.ts";
 import { setupSystemPrompt } from "./setup-mode.ts";
 import {
@@ -19,14 +18,13 @@ const BOT = { id: "bot-budget", name: "Kiwi" };
 function directChatParts(setup: boolean): PromptPart[] {
   return [
     { id: "setup", label: "Setup", text: setupSystemPrompt(setup, { skills: true, connectedApps: { state: "available" } }) },
-    { id: "meetings", label: "Meetings", text: meetingsUnavailablePrompt({ agentsTools: true, cloudComputer: false }) },
     { id: "credential", label: "Credentials", text: CREDENTIAL_PROMPT },
     { id: "routine", label: "Triggers", text: TRIGGER_PROMPT },
     { id: "profile", label: "Profile changes", text: PROFILE_PROMPT },
   ];
 }
 
-const KINDS: ComputerPromptKind[] = ["vm-private", "vm-shared", "box", "vps", "local"];
+const KINDS: ComputerPromptKind[] = ["vm-private", "vm-shared", "vps", "local"];
 
 async function measured(): Promise<Record<string, number>> {
   const bytes = (text: string) => Buffer.byteLength(text, "utf8");
@@ -60,22 +58,20 @@ const PROMPT_BUDGET_BASELINE: Record<string, number> = {
   "reply-habits": 2855,
   "tool-bridge": 581,
   "sign-in": 2552,
-  "chief-of-staff": 5289,
+  "chief-of-staff": 5221,
   "setup": 2396,
-  "meetings": 274,
   "credential": 1027,
-  "routine": 3297,
+  "routine": 2858,
   "profile": 1016,
   "computer:vm-private": 5783,
   "computer:vm-shared": 5778,
-  "computer:box": 4382,
   "computer:vps": 5026,
   "computer:local": 5335,
-  "claude:direct-chat": 8518,
-  "claude:setup-chat": 10914,
+  "claude:direct-chat": 7805,
+  "claude:setup-chat": 10201,
   "claude:volatile-note": 178,
-  "codex:direct-chat": 8518,
-  "codex:setup-chat": 10914,
+  "codex:direct-chat": 7805,
+  "codex:setup-chat": 10201,
   "codex:resumed-instructions": 213,
   "codex:volatile-note": 95,
 };

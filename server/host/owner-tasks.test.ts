@@ -206,3 +206,43 @@ it("N11 device continuations do not carry management authority", () => {
   for (const source of ["wait", "card", "resume", "restart", "handoff", "unknown"] as const)
     expect(managementSource({ ...device, source })).toBe(false);
 });
+
+it.each([
+  { secret: { provided: true } }, { secret: { dismissed: true } },
+  { signIn: { done: true } }, { signIn: { cancelled: true } },
+  { connector: { status: "connected" } }, { connector: { source: "mcp", status: "connected" } },
+])("only restores a settled card linked to the original work %j", fields => {
+  const { ledger } = setup();
+  const n = { ...root, status: "running", answer: "settled", executions: 2 } as HandoffView;
+  const composed = { turn: "answered", answerCards: ["linked"] } as ComposedTurn;
+  const check = (id: string, extra = {}) => resumeSource(n, composed, [
+    { id, ...fields, ...extra } as Message,
+  ], p => p === person);
+  expect(check("linked")).toBe("card");
+  expect(ledger.restore(n, own, admins, [line])?.messageId).toBe(line.id);
+  expect(check("other")).toBe("unknown");
+  const [key, data] = Object.entries(fields)[0]!;
+  for (const flag of ["stopped", "superseded"]) {
+    expect(check("linked", { [key]: { ...data, [flag]: true } })).toBe("unknown");
+  }
+});
+
+it("does not resume pending, expired, automated, dismissed, foreign or stopped answers", () => {
+  const n = { ...root, status: "running", answer: "settled", executions: 2 } as HandoffView;
+  const composed = { turn: "answered", answerCards: ["linked"] } as ComposedTurn;
+  const check = (fields: object, node = n) => resumeSource(node, composed, [
+    { id: "linked", ...fields } as Message,
+  ], p => p === person);
+  const answered = { answered: "answer", answeredBy: { kind: "session", person } };
+  for (const extra of [{ expired: true }, { autoApplied: true }, { dismissed: true },
+    { answeredBy: { kind: "bot" } }, { answeredBy: { kind: "session", person: "visitor" } }]) {
+    expect(check({ card: { ...answered, ...extra } })).toBe("unknown");
+  }
+  for (const fields of [{ secret: {} }, { signIn: { answeredInChat: true } }, { connector: { status: "authorizing" } },
+    { connector: { status: "connected", dismissed: true } }, { connector: { source: "mcp", status: "failed" } }]) {
+    expect(check(fields)).toBe("unknown");
+  }
+  for (const extra of [{ proactiveExecutor: true }, { status: "cancelled" }, { groupId: "room" }, { answeredBy: { kind: "bot" } }]) {
+    expect(check({ secret: { provided: true } }, { ...n, ...extra } as HandoffView)).toBe("unknown");
+  }
+});

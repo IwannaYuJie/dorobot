@@ -13,6 +13,16 @@ import { SidebarUpdateButton } from "../SidebarUpdateButton";
 import { threadRecency } from "../SidebarThreadRow";
 import { QQAvatar, useQQName } from "./Profile";
 
+export function qqChief(parts: ReturnType<typeof partitionSidebarBots<Bot>>): Bot | null {
+  return (
+    parts.unsectionedChief ??
+    parts.pinnedBots.find((bot) => bot.chiefOfStaff && !bot.section) ??
+    parts.sectionChiefs[0] ??
+    parts.pinnedBots.find((bot) => bot.chiefOfStaff) ??
+    null
+  );
+}
+
 export function friendList(parts: ReturnType<typeof partitionSidebarBots<Bot>>, recent: boolean) {
   const bots = [...(parts.unsectionedChief ? [parts.unsectionedChief] : []), ...parts.pinnedBots,
     ...parts.sectionChiefs, ...parts.unsectionedBots, ...parts.sectionedBots];
@@ -46,7 +56,9 @@ export function QQFriends({ bots, row, query, onQuery, rooms, plus, liveCall, ch
   const input = useRef<HTMLInputElement>(null);
   const [section, setSection] = useState<Section | null>("friends");
   const searching = Boolean(query.trim());
+  const chief = qqChief(bots);
   const list = friendList(bots, false);
+  const specialists = chief ? list.filter((bot) => bot.id !== chief.id) : list;
   const settings = () => dispatch({ type: "toggleAppSettings", open: true, section: "appearance" });
   const fold = (id: Section, label: string, content: () => ReactNode) => {
     const open = section === id;
@@ -85,15 +97,16 @@ export function QQFriends({ bots, row, query, onQuery, rooms, plus, liveCall, ch
       </div>
       <div className="qq-roster">
         <strong className="qq-strip">AI 好友</strong>
+        {chief && <div className="qq-chief" data-qq-chief="">{row(chief)}</div>}
         {searching ? <div className="qq-list">
-          {list.map(row)}{rooms}
+          {specialists.map(row)}{rooms}
           <SearchResults query={query} onLanded={() => { onQuery(""); onLanded(); }} />
         </div> : <>
-          {fold("friends", "我的专员 (" + list.length + ")", () => list.map(row))}
+          {fold("friends", "我的专员 (" + specialists.length + ")", () => specialists.map(row))}
           <button type="button" className="qq-strip" onClick={() => dispatch({ type: "showTaskBoard" })}>项目任务看板</button>
           {fold("rooms", "团队群聊 / 房间", () => rooms.length ? rooms : <p>暂无房间</p>)}
           {fold("recent", "最近联系人", () => {
-            const recent = friendList(bots, true);
+            const recent = friendList(bots, true).filter((bot) => bot.id !== chief?.id);
             return recent.length ? recent.map(row) : <p>暂无最近联系人</p>;
           })}
         </>}
