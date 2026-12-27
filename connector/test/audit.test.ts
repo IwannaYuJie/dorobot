@@ -113,7 +113,7 @@ describe("the server owner's policy", () => {
     ran.splice(0);
     writeFileSync(join(dir, "policy.json"), JSON.stringify({ jobs: ["status", "backup"], updates: "hold" }));
     const refused = await desk(dir).submit(UPDATE, "admin");
-    expect(refused).toEqual({ id: "u1", ok: false, error: { code: "refused_by_policy", message: `This server's policy ${join(dir, "policy.json")} does not let MausBot run update jobs.` } });
+    expect(refused).toEqual({ id: "u1", ok: false, error: { code: "refused_by_policy", message: `This server's policy ${join(dir, "policy.json")} does not let DoroBot run update jobs.` } });
     expect((await desk(dir).submit(SELF, "admin"))?.ok).toBe(true);
     expect((await desk(dir).submit({ ...UPDATE, id: "local-1" }, "local"))?.ok).toBe(true);
     expect(ran).toEqual(["self-update", "update"]);

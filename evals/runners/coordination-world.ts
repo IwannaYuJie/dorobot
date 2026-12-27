@@ -1,3 +1,4 @@
+import { grantFixture } from "../../server/testing/turn-access-fixture.ts";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { launchVerificationServer, runControlOmb, type VerificationServer } from "../../scripts/control-omb.ts";
@@ -30,6 +31,9 @@ export class CoordinationWorld extends BaseWorld {
       const argv = ["new-bot", "--name", bot.name];
       if (bot.section !== undefined) argv.push("--section", bot.section);
       const created = (await runControlOmb(argv, { env: { OPENMAUSBOT_URL: this.session.info.url } })) as { bot: { id: string; activeTaskId: string } };
+      // The scripted engine reads its identity from the agents mount, including on reply-only turns.
+      const calls = bot.turns.flatMap(turn => turn.steps?.map(step => "mcp:agents:" + (step.tool ?? "coordinate_bots")) ?? []);
+      grantFixture(this.dataDir, { botId: created.bot.id }, [...new Set(["mcp:agents:list_room_targets", ...calls])]);
       this.bots.set(bot.key, { id: created.bot.id, threadId: created.bot.activeTaskId });
     }
     for (const bot of scenario.bots) {

@@ -102,10 +102,10 @@ export function createCloudLendingTurns(deps: CloudLendingTurnsDeps) {
 
   /** Why this turn can't use the lent computer, in plain words for the person; null when it can or nothing is lent. */
   function cloudLendingRefusalNotice(capability: Turn): string | null {
+    if (deps.team) return teamLendingRefusal(deps.team);
     const shut = gates(capability);
     const { conversation, memoryChanged } = shut;
     if (!conversation && !memoryChanged) return null;
-    if (deps.team) return teamLendingRefusal(deps.team);
     const changed = conversation === "not-owner" && !memoryChanged ? changedRoutine(capability) : undefined;
     if (changed !== undefined) return changedRoutineRefusalText(changed, deviceWord(deps.lentPlatform()));
     const thread = store.messagesFor(capability.threadId);
@@ -124,6 +124,7 @@ export function createCloudLendingTurns(deps: CloudLendingTurnsDeps) {
   }
 
   function cloudLendingRefusal(capability: Turn): CloudLendingRefusal | "memory-changed" | "memory-changed-here" | null {
+    if (deps.team) return "not-owner";
     const { conversation, memoryChanged } = gates(capability);
     if (memoryChanged) return conversation ? "memory-changed-here" : "memory-changed";
     return conversation;

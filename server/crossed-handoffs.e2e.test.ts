@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 // Two bots that ask each other at once, end to end on the scripted engine (docs/runtime-contract.md §2). Modelled on a real
 // day: the mail bot asked the chief of staff for yesterday's mailbox details; before that was answered, the person told the
 // chief of staff in its own chat that mail had worked yesterday, and the chief of staff asked the mail bot why it failed.
@@ -21,6 +22,8 @@ it("refuses a request back to a bot that is waiting on you, and the same hand-of
   try {
     const post = (await cli("new-bot", "--name", "Post")).bot;
     const cos = (await cli("new-bot", "--name", "Chief of staff")).bot;
+    grantFixture(session.info.dataDir, { botId: post.id }, ["agents:coordinate_bots"]);
+    grantFixture(session.info.dataDir, { botId: cos.id }, ["agents:coordinate_bots"]);
     const planPath = join(session.info.dataDir, "room-plan.json");
     const gate = join(session.info.dataDir, "cos-answers");
     const ready = join(session.info.dataDir, "cos-asked");

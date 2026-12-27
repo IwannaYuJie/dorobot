@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 // One preference for all of a person's bots on a Team Cloud, end to end. Bob tells Scout, in his private chat, that his
 // reminders go to his task app: Scout saves that once in Bob's About me with memory_update action prefer and hands one
 // piece of work to Quill, which saves another preference of Bob's from the work Bob's message handed on. Every bot reads
@@ -50,6 +51,8 @@ beforeAll(async () => {
   expect((await team.as(bob, "PUT", "/api/me", { name: "Bob" })).status).toBe(200);
   scout = await create({ name: "Scout", title: "Assistant", section: "Support", reportsTo: BOB.email });
   quill = await create({ name: "Quill", title: "Writer", section: "Support", reportsTo: BOB.email });
+  grantFixture(join(team.home, ".openmausbot"), { botId: scout.id }, ["agents:coordinate_bots", "mcp:agents:memory_update"]);
+  grantFixture(join(team.home, ".openmausbot"), { botId: quill.id }, ["mcp:agents:memory_update"]);
   writeFileSync(planPath(), JSON.stringify({
     [scout.id]: { turns: [
       { steps: [

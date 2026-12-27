@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 // Nothing here reaches a real browser, the user's data or port 8799.
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -38,10 +39,11 @@ async function signInFixture() {
   try {
     expect((await api("PATCH", "/api/config", { features: { browser: true } })).status).toBe(200);
     const bot = (await api("POST", "/api/bots", { name: "Signer" })).body.bot;
+    grantFixture(fixture.info.dataDir, { botId: bot.id }, ["browser", "mcp:agents:request_sign_in"]);
     expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "browser" })).status).toBe(200);
     const chief = (await api("GET", "/api/bots")).body.bots.find((row: any) => row.chiefOfStaff);
     const evidence = () => allTurns().filter(row => row.botId === bot.id);
-    writeFileSync(planPath, JSON.stringify({ [chief.id]: { turns: [{ reply: "Please sign in on the original card." }] }, [bot.id]: { turns: [
+    writeFileSync(planPath, JSON.stringify({ [chief.id]: { unmounted: true, turns: [{ reply: "Please sign in on the original card." }] }, [bot.id]: { turns: [
       { steps: [{ tool: "request_sign_in", arguments: { site: "https://www.example.com/dashboard", reason: "The dashboard is behind a login." } }],
         reply: ASKED_REPLY },
       { reply: SIGNED_IN_REPLY },

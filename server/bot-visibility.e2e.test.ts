@@ -145,7 +145,7 @@ posixOnly("per-bot visibility on a shared workspace", () => {
       instances: {
         grok: { driver: "grokAgent", config: { cli: FAKE_CLI, fullAuto: false } },
         // repeats its whole prompt back, so a test can read what a bot was told
-        grokecho: { driver: "grokAgent", environment: { FAKE_ACP_MODE: "echo-gated" }, config: { cli: FAKE_CLI, fullAuto: false } },
+        grokecho: { driver: "grokAgent", environment: { FAKE_ACP_MODE: "echo-gated", FAKE_ACP_GROK_VERSION: "1.0.41", FAKE_ACP_SESSION_MODELS: "fake-acp-model" }, config: { cli: FAKE_CLI, fullAuto: false } },
       },
     }));
     const role = (email: string) => (email === BOSS ? ["admin", "client"] as const : ["client"] as const);
@@ -283,6 +283,7 @@ posixOnly("per-bot visibility on a shared workspace", () => {
   it("narrows search, routines, webhooks and the team map", async () => {
     const hits = async (as: string) => (await api("GET", "/api/search?q=Zebra", undefined, as)).body.hits as Array<{ threadId: string }>;
     expect((await hits(ADA)).some((hit) => hit.threadId === ids.hrThread)).toBe(true);
+    expect((await hits(BOSS)).some(hit => hit.threadId !== ids.hrThread && hit.threadId !== ids.roomMixedThread)).toBe(true);
     expect(await hits(BOB)).toEqual([]);
     expect((await api("GET", "/api/search?q=Otter", undefined, BOB)).body.hits.length).toBeGreaterThan(0);
 
@@ -476,7 +477,7 @@ posixOnly("per-bot visibility on a shared workspace", () => {
 
   it("keeps a room fewer people can see out of a visible bot's recall, and refuses to mix audiences in a room", async () => {
     // An engine that repeats its prompt shows exactly what the helpdesk was told.
-    expect((await api("PATCH", `/api/bots/${ids.pub}`, { modelSelection: { instanceId: "grokecho", model: "fake-model" } }, BOSS)).status).toBe(200);
+    expect((await api("PATCH", `/api/bots/${ids.pub}`, { modelSelection: { instanceId: "grokecho", model: "fake-acp-model" } }, BOSS)).status).toBe(200);
     const sent = await api("POST", `/api/bots/${ids.pub}/messages`, { text: "What have you been up to?", threadId: ids.pubThread }, BOB);
     expect(sent.status, JSON.stringify(sent.body)).toBe(202);
     const reply = await settledReply(ids.pubThread, "What have you been up to?");

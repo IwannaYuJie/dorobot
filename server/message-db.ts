@@ -1169,7 +1169,7 @@ export function* indexableMessagePages(): Generator<LiveMessageRecord[]> {
     }>;
     if (!rows.length) return;
     after = rows[rows.length - 1]!.rowid;
-    yield rows.map(({ rowid, from_name, peer_name, ...message }) => {
+    yield rows.map(({ rowid: _rowid, from_name, peer_name, ...message }) => {
       const peer = peerAuthor(peer_name, message.text);
       return { ...message, ...(from_name ? { from: from_name } : {}), ...(peer ? { peer } : {}) };
     });

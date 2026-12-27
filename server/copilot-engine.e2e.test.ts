@@ -37,6 +37,7 @@ it("moves one bot and one conversation between Claude, GitHub Copilot and a cust
       await api("PATCH", `/api/bots/${starter.id}`, { chiefOfStaff: false });
     }
     const bot = (await cli("new-bot", "--name", "Engine hopper")).bot;
+    await api("PATCH", `/api/bots/${bot.id}`, { chiefOfStaff: true });
     const thread: string = bot.activeTaskId ?? bot.threadId;
     const claude = bot.modelSelection;
     expect(claude.instanceId).toBe("claude");
@@ -101,6 +102,7 @@ async function createAndUpdateRoutineThroughCopilotTools() {
     ].join("\n"), { mode: 0o700 });
     await api("PATCH", "/api/instances/githubCopilot", { cli: wrapper });
     const bot = (await cli("new-bot", "--name", "Copilot routines")).bot;
+    await api("PATCH", `/api/bots/${bot.id}`, { chiefOfStaff: true });
     const threadId = bot.activeTaskId;
     await api("PATCH", `/api/bots/${bot.id}`, { modelSelection: { instanceId: "githubCopilot", model: "auto" } });
     const schedule = { type: "cron", expression: "0 9 1 * *", timeZone: "UTC" };
@@ -111,7 +113,7 @@ async function createAndUpdateRoutineThroughCopilotTools() {
       const messages = await cli("messages", "--bot", bot.id, "--task", threadId);
       const launch = JSON.parse(readFileSync(join(dataDir, "copilot-launch.json"), "utf8"));
       expect(launch.argv).toContain("--additional-mcp-config");
-      expect(launch.mcpServers).toEqual([]);
+      expect(JSON.parse(readFileSync(join(dataDir, "copilot-launch.json.mcp.json"), "utf8"))).toEqual([]);
       evidence.push({ messages });
     };
     await turn("Create a monthly report routine.", { action: "create", when: "schedule", name: "Copilot report",

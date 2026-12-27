@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 // The TTS provider is a loopback Chatterbox stub, so no external service is reached.
 import { execFile } from "node:child_process";
 import { createServer, type Server } from "node:http";
@@ -45,7 +46,10 @@ async function withVoiceFixture(test: (f: any) => Promise<void>, options?: { fai
         const dir = join(dataDir, "attachments");
         return existsSync(dir) ? readdirSync(dir).filter((name) => name.endsWith(".mp3")) : [];
       },
-      savePlan: (plan: Record<string, unknown>) => writeFileSync(planPath, JSON.stringify(plan)),
+      savePlan: (plan: Record<string, unknown>) => {
+        for (const botId of Object.keys(plan)) grantFixture(dataDir, { botId }, ["mcp:agents:send_voice_note", "mcp:agents:post_to_room"]);
+        writeFileSync(planPath, JSON.stringify(plan));
+      },
       evidence: () => existsSync(planPath + ".evidence.jsonl")
         ? readFileSync(planPath + ".evidence.jsonl", "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line))
         : [],

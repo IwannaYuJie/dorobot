@@ -291,7 +291,7 @@ describe("DoroBot desktop brand & coexistence isolation", () => {
       "DoroBot — Hosted: Staging (staging.example.com)",
     );
     // Lowercase CLI commands must stay untouched.
-    expect(doroEn.t("native.connect.oldCode")).toContain("openmausbot pair");
+    expect(doroEn.t("native.connect.oldCode")).toContain("dorobot pair");
 
     // Language switching on the wrapped desktop text keeps state synchronized.
     expect(doroEn.set("zh-tw")).toBe(true);
@@ -311,7 +311,7 @@ describe("DoroBot desktop brand & coexistence isolation", () => {
     // Default upstream brand returns the original text object untouched.
     const upstreamEn = nativeTextModule.createNativeText({ saved: "en" });
     expect(brandDesktopText(upstreamEn, DEFAULT_BRAND)).toBe(upstreamEn);
-    expect(upstreamEn.t("native.boot.failed.title")).toBe("OpenMausBot could not start");
+    expect(upstreamEn.t("native.boot.failed.title")).toBe("DoroBot could not start");
   });
 
   it("simplifies DoroBot window title on default workspace.example.org without repeating DoroBot", () => {
@@ -365,7 +365,7 @@ describe("DoroBot desktop brand & coexistence isolation", () => {
         workspaceWindowTitle: environments.workspaceWindowTitle,
         activeEnvironment: environments.activeEnvironment,
       }),
-    ).toBe("OpenMausBot — Hosted: Staging (staging.example.com)");
+    ).toBe("DoroBot — Hosted: Staging (staging.example.com)");
   });
 
   it("ships valid build/doro-icon.icns, doro-desktop.json, speech plist, and isolated publish-free electron-builder.doro.yml", () => {

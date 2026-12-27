@@ -9,6 +9,7 @@ import type { ModelCatalog, StandaloneRelease } from "../contracts.ts";
 import { standalonePlatformKey } from "../engine-standalone.ts";
 import { findCliCandidates, registerFallbackPathDir, registerPathDir, resetPathCache, resetPathCacheForTests } from "../env-path.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
+import { modelManifest } from "../model-manifest/manifest.ts";
 import { makeFakeDriver } from "../testing/fake-driver.ts";
 import { ENGINE_LIST_REUSE_MS, ProviderRegistry, SNAPSHOT_DEADLINE_MS, SNAPSHOT_REUSE_MS } from "./registry.ts";
 
@@ -413,6 +414,37 @@ describe("ProviderRegistry", () => {
       expect(fake.probes).toEqual(["a", "a", "a"]);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("rebuilds the catalog without dropping an in-flight status read, but honors an explicit refresh", async () => {
+    let changed!: () => void;
+    const watch = vi.spyOn(modelManifest(), "onChange").mockImplementationOnce(listener => {
+      changed = listener;
+      return () => {};
+    });
+    let release!: () => void;
+    const fake = makeFakeDriver({ kind: "claudeAgent", holdSnapshot: new Promise<void>(resolve => { release = resolve; }) });
+    const registry = new ProviderRegistry([fake.driver]);
+    try {
+      await registry.load({ a: { driver: "claudeAgent" } });
+      const refresh = vi.fn(async () => {});
+      Object.assign(registry.get("a")!, { refreshModels: refresh });
+      const first = registry.describe();
+      changed();
+      await Promise.resolve();
+      expect(refresh).toHaveBeenCalledTimes(1);
+      const second = registry.describe();
+      release();
+      await Promise.all([first, second]);
+      expect(fake.probes).toEqual(["a"]);
+      await registry.refreshModels("a");
+      await registry.describe();
+      expect(refresh).toHaveBeenCalledTimes(2);
+      expect(fake.probes).toEqual(["a", "a"]);
+    } finally {
+      release();
+      watch.mockRestore();
     }
   });
 

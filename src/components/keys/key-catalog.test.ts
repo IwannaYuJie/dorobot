@@ -20,6 +20,9 @@ const NOT_A_PERSONS_KEY: Record<string, string> = {
   OMB_CLOUD_CONNECTED_APPS_GRANT: "MausBot Cloud's connected apps",
   OMB_BROWSER_CONNECTION: "the app's own browser, not a credential",
   OMB_USER_DATA: "the app's own data folder, not a credential",
+  AGENT_DATA_DIR: "the app data directory",
+  OMB_DATA_DIR: "the app data directory",
+  OPENMAUSBOT_HOME: "the app data directory",
   OMB_BOAT_API: "the Boat address, not a credential",
 };
 

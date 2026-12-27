@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 // A happy-dom page behind a stand-in agent-browser: nothing reaches a real browser, the user's data or port 8799.
 import { mkdtempSync, writeFileSync, existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -109,6 +110,7 @@ it.skipIf(process.platform === "win32")("saves a login from the sign-in card wit
   try {
     expect((await api("PATCH", "/api/config", { features: { browser: true } })).status).toBe(200);
     const bot = (await api("POST", "/api/bots", { name: "Signer" })).body.bot;
+    grantFixture(browser.fixture.info.dataDir, { botId: bot.id }, ["browser", "mcp:agents:fill_login", "mcp:agents:request_sign_in"]);
     // A temporary browser: nothing of the stand-in's is saved or restored.
     expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "browser", browserProfile: "guest" })).status).toBe(200);
     writeFileSync(browser.planPath, JSON.stringify({ [bot.id]: { turns: [
@@ -163,6 +165,7 @@ it.skipIf(process.platform === "win32")("fills a login saved for example.com on 
   try {
     expect((await api("PATCH", "/api/config", { features: { browser: true } })).status).toBe(200);
     const bot = (await api("POST", "/api/bots", { name: "Filler" })).body.bot;
+    grantFixture(browser.fixture.info.dataDir, { botId: bot.id }, ["browser", "mcp:agents:fill_login"]);
     expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "browser", browserProfile: "guest" })).status).toBe(200);
     expect((await api("POST", "/api/logins", { site: "example.com", username: USERNAME, password: PASSWORD })).status).toBe(201);
     expect((await api("POST", "/api/logins", { site: "alice.github.io", username: "alice", password: "fake-pages-pass" })).status).toBe(201);
@@ -209,6 +212,7 @@ it.skipIf(process.platform === "win32")("fills a login kept to one bot on its gu
   try {
     expect((await api("PATCH", "/api/config", { features: { browser: true } })).status).toBe(200);
     const capacity = (await api("POST", "/api/bots", { name: "Capacity" })).body.bot;
+    grantFixture(browser.fixture.info.dataDir, { botId: capacity.id }, ["browser", "mcp:agents:fill_login"]);
     const costs = (await api("POST", "/api/bots", { name: "Costs" })).body.bot;
     for (const bot of [capacity, costs]) expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "browser", browserProfile: "guest" })).status).toBe(200);
     expect((await api("POST", "/api/logins", { site: "example.com", username: USERNAME, password: PASSWORD, bots: [capacity.id] })).status).toBe(201);
@@ -240,7 +244,7 @@ it.runIf(process.platform === "darwin")("on Auto, signs in in the bot's own brow
   try {
     expect((await api("PATCH", "/api/config", { features: { browser: true } })).status).toBe(200);
     const bot = (await api("POST", "/api/bots", { name: "Statements" })).body.bot;
-    expect((await api("PATCH", `/api/bots/${bot.id}`, { browserProfile: "guest" })).status).toBe(200);
+    expect((await api("PATCH", `/api/bots/${bot.id}`, { browserProfile: "guest", chiefOfStaff: true, acknowledgePeerScope: true })).status).toBe(200);
     expect((await api("POST", "/api/logins", { site: "example.com", username: USERNAME, password: PASSWORD, bots: [bot.id] })).status).toBe(201);
     writeFileSync(browser.planPath, JSON.stringify({ [bot.id]: { turns: [
       { steps: [{ tool: "fill_login", arguments: {} }], reply: "Signed in." },
@@ -251,7 +255,7 @@ it.runIf(process.platform === "darwin")("on Auto, signs in in the bot's own brow
     const [turn] = evidence();
     expect(turn.system).toContain("Two surfaces are mounted");
     expect(turn.system).toContain("Web tasks → the built-in browser");
-    expect(turn.system).toContain("use, in this order: a connected app that does it, your built-in browser, a cloud computer if select_computer offers one");
+    expect(turn.system).toContain("use, in this order: a connected app that does it, your built-in browser, a self-hosted VPS if select_computer offers one");
     const [filled] = answered(0, "fill_login");
     expect(filled.isError).toBeFalsy();
     expect(filled.content[0].text).toBe(`Filled the username and the password for ${USERNAME} on example.com and submitted it; the page is now https://example.com/invoices (“Invoices”). Check you are signed in.`);

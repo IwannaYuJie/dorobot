@@ -1,6 +1,6 @@
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync } from "node:fs";
 import { homedir, tmpdir, userInfo } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 
 let home: string | undefined;
 
@@ -11,4 +11,22 @@ export function dataHome(): string {
   const real = homedir();
   home = process.env.VITEST !== undefined && real === userInfo().homedir ? mkdtempSync(join(tmpdir(), "agent-test-home-")) : real;
   return home;
+}
+
+export function checkedDataDir(dir: string): string {
+  const vitest = process.env.VITEST !== undefined;
+  if (!vitest && process.env.NODE_ENV !== "test") return dir;
+  if (vitest && !process.env.OMB_TEST_HOME &&
+      (process.env.AGENT_DATA_DIR || process.env.OPENMAUSBOT_HOME || process.env.OMB_DATA_DIR)) {
+    throw new Error("Refusing inherited test data directory without the Vitest setup file.");
+  }
+  const temp = realpathSync(tmpdir());
+  const target = resolve(dir);
+  let parent = target;
+  while (!existsSync(parent) && dirname(parent) !== parent) parent = dirname(parent);
+  const canonical = resolve(realpathSync(parent), relative(parent, target));
+  if (!canonical.startsWith(temp + sep)) {
+    throw new Error("Test data directory must be inside the system temporary directory.");
+  }
+  return dir;
 }

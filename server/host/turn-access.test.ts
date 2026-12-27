@@ -37,6 +37,16 @@ it("delivers internal reports only to the configured mailbox with no mail read, 
   expect(turnAccess(config, { ...chief, external: true }).allow).toEqual([]);
 });
 
+it("uses only explicit routine tools for member webhooks and keeps member tools on ordinary runs", () => {
+  const member = { botId: "worker", chief: false, main: false, ownerRequest: false };
+  const config = { ...empty, bot_id: { worker: { allow: ["browser"] } }, routine_id: { job: { allow: ["native:read"] } } };
+  expect(turnAccess(config, { ...member, webhook: true, routineId: "other" }).scope).toEqual({ allow: [] });
+  expect(turnAccess(config, { ...member, webhook: true, routineId: "wait:unknown" }).allow).toEqual([]);
+  expect(turnAccess(config, { ...member, webhook: true, routineId: "job" }).allow).toEqual(["native:read"]);
+  expect(turnAccess(config, { ...member, routineId: "job" }).allow).toEqual(["browser", "native:read"]);
+  expect(turnAccess(config, { ...member, ownerRequest: true, webhook: false }).allow).toEqual(["browser"]);
+});
+
 it("reads bot and routine entries on each turn, with separate get, set and clear", () => {
   const dir = mkdtempSync(join(tmpdir(), "access-"));
   const file = join(dir, "turn-access.json");
@@ -159,4 +169,15 @@ it("matches registered shared computer IDs to the same aliases as delegated targ
   const child = turnAccess(cfg, { ...chief, temporary: { allow: ["shared_computer"], targets: ["allowed"], expiresAt: Date.now() + 1000 } });
   expect(computerAllowed(child, { id: "pc1", name: "desktop" })).toBe(true);
   expect(computerAllowed(child, { id: "pc2", name: "desktop" })).toBe(false);
+});
+
+it("accepts the registered computer ID for a routine delegated by alias", () => {
+  const config = { ...empty, computer_aliases: { pc1: "home", pc2: "excluded", pc3: "other" },
+    routine_id: { daily: { allow: ["agents:coordinate_bots", "shared_computer", "mcp:vps:run_command"], targets: ["home"] } } };
+  const parent = turnAccess(config, { ...chief, routineId: "daily" });
+  const lend = (id: string) => checkChild(parent, { allow: ["shared_computer"], targets: [id] });
+  expect(() => lend("pc1")).not.toThrow();
+  expect(() => lend("pc2")).toThrow("Excluded target");
+  expect(() => lend("pc3")).toThrow("Target outside parent scope");
+  expect(() => checkChild(parent, { allow: ["mcp:vps:run_command"], targets: ["pc1"] })).toThrow();
 });

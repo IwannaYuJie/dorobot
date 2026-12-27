@@ -7,7 +7,7 @@ import { launchVerificationServer, runControlOmb, verificationServerEnvironment 
 import { AUTO_RETRY_LEAD } from "./incidents.ts";
 import { waitForExit } from "./testing/cleanup.ts";
 
-it.each([false, true])("recovers the same conversation after an ACP internal error without replay (output: %s)", async (afterOutput) => {
+it.each([false, true])("recovers the same conversation after an ACP internal error without replaying accepted input (output: %s)", async (afterOutput) => {
   const fixture = await launchVerificationServer();
   const { dataDir, url, logPath } = fixture.info;
   let server: ChildProcess | undefined;
@@ -38,11 +38,12 @@ it.each([false, true])("recovers the same conversation after an ACP internal err
     await waitForExit(fixture.child, { signal: "SIGTERM" });
     const configPath = join(dataDir, "config.json");
     const config = JSON.parse(readFileSync(configPath, "utf8"));
-    config.instances.opencodeGo = {
-      driver: "opencodeGo", displayName: "Recovery fixture",
+    config.signIn = { members: ["member@fixture.test"] };
+    config.instances.grok = {
+      driver: "grokAgent", displayName: "Recovery fixture",
       config: { cli: fileURLToPath(new URL("./testing/fake-acp-cli.ts", import.meta.url)) },
       environment: {
-        FAKE_ACP_MODELS: "fixture/recovery", FAKE_ACP_DUMP: dumpFile, FAKE_ACP_DUMP_PROMPT: "1",
+        FAKE_ACP_GROK_VERSION: "1.0.41", FAKE_ACP_SESSION_MODELS: "fake-acp-model", FAKE_ACP_MODELS: "fake-acp-model", FAKE_ACP_DUMP: dumpFile, FAKE_ACP_DUMP_PROMPT: "1",
         FAKE_ACP_RPC_APPEND_FILE: rpcFile, FAKE_ACP_RPC_FAILURE_FILE: failureFile,
         ...(afterOutput ? { FAKE_ACP_RPC_FAILURE_AFTER_OUTPUT: "1" } : {}),
       },
@@ -60,7 +61,7 @@ it.each([false, true])("recovers the same conversation after an ACP internal err
 
     const { bot } = await control("new-bot", "--name", "Recovery bot");
     const threadId = bot.activeTaskId;
-    await api("PATCH", `/api/bots/${bot.id}/tasks/${threadId}`, { modelSelection: { instanceId: "opencodeGo", model: "fixture/recovery" } });
+    await api("PATCH", `/api/bots/${bot.id}`, { modelSelection: { instanceId: "grok", model: "fake-acp-model" } });
     const messages = async () => (await api("GET", `/api/threads/${threadId}/messages?limit=100`)).messages as any[];
     const task = async () => (await api("GET", "/api/bots")).bots.find((entry: any) => entry.id === bot.id)
       .tasks.find((entry: any) => entry.threadId === threadId);
@@ -101,7 +102,12 @@ it.each([false, true])("recovers the same conversation after an ACP internal err
     const prompt = JSON.stringify(JSON.parse(readFileSync(`${dumpFile}.prompt.json`, "utf8")));
     expect(prompt.split(retryText).length - 1).toBe(1);
     expect(prompt).not.toContain(firstText);
-    expect(prompt).not.toContain(failedText);
+    // Only model output confirms acceptance. A rejected RPC remains unseen and is included once in the next delta.
+    if (afterOutput) expect(prompt).not.toContain(failedText);
+    else {
+      expect(prompt.split(failedText).length - 1).toBe(1);
+      expect(prompt.indexOf(failedText)).toBeLessThan(prompt.indexOf(retryText));
+    }
     const finalMessages = await messages();
     for (const text of [firstText, failedText, retryText]) {
       expect(finalMessages.filter((message) => message.role === "user" && message.text === text)).toHaveLength(1);

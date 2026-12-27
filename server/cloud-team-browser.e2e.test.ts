@@ -7,6 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchCloudSendFixture, type CloudSendFixture, type CloudTeamFixture } from "../scripts/testing/cloud-send-fixture.ts";
@@ -43,6 +44,7 @@ let owner = "", admin = "", ada = "", cleo = "";
 let bot: { id: string; mainThreadId: string };
 let adaThread = "", cleoThread = "", roomId = "", roomThread = "";
 
+let restoreAccess: (() => void) | undefined;
 beforeAll(async () => {
   fx = await launchCloudSendFixture({ onePasswordToken: `ops_fake-team-${randomBytes(8).toString("hex")}`, team: { id: "team-acme-1", name: "Acme", engine: ENGINE, ...(stub ? { env: { OMB_AGENT_BROWSER_PATH: stub.engine } } : {}) } });
   team = fx.team!;
@@ -53,6 +55,7 @@ beforeAll(async () => {
   const created = await team.as(owner, "POST", "/api/bots", { name: "Scout", visibility: "everyone" });
   expect(created.status, JSON.stringify(created.body)).toBe(201);
   bot = created.body.bot;
+  restoreAccess = grantFixture(join(team.home, ".openmausbot"), { botId: bot.id }, ["browser"]);
   const opened = async (token: string, title: string) => {
     const task = await team.as(token, "POST", `/api/bots/${bot.id}/tasks`, { title });
     expect(task.status, JSON.stringify(task.body)).toBe(201);
@@ -66,7 +69,7 @@ beforeAll(async () => {
 }, hostTimeout(120_000));
 
 afterAll(async () => {
-  await fx?.close();
+  try { restoreAccess?.(); } finally { await fx?.close(); }
   if (stub) rmSync(stub.dir, { recursive: true, force: true });
 });
 

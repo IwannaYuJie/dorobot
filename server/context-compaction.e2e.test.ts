@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -31,6 +32,7 @@ async function setup(hang: boolean, fakeEnv: NodeJS.ProcessEnv) {
       return result;
     };
     const bot = (await cli("new-bot", "--name", "Context probe")).bot;
+    grantFixture(session.info.dataDir, { botId: bot.id }, ["mcp:agents:list_room_targets"]);
     const thread = bot.activeTaskId;
     const plan = join(session.info.dataDir, "room-plan.json");
     writeFileSync(plan, JSON.stringify({ [bot.id]: { reply: "Acknowledged" } }));

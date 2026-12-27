@@ -2,6 +2,7 @@
 // one room is told they run one at a time and where each one stands, and the
 // room itself shows who waits on whom ("Queued · waiting for X (2 of 3)"),
 // on an isolated fixture with the real coordination proxy.
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -18,8 +19,10 @@ it("tells the requester and the room that three same-room jobs run in turn", asy
   const events = await openSse(`${session.info.url}/api/events`, { Origin: session.info.url });
   try {
     const lead = (await cli("new-bot", "--name", "Lead", "--section", "A")).bot;
+    grantFixture(session.info.dataDir, { botId: lead.id }, ["mcp:agents:list_room_targets", "agents:coordinate_bots"]);
     const workers: any[] = [];
     for (const name of ["First", "Second", "Third"]) workers.push((await cli("new-bot", "--name", name, "--section", "A")).bot);
+    for (const worker of workers) grantFixture(session.info.dataDir, { botId: worker.id }, ["mcp:agents:list_room_targets"]);
     const room = (await tool("create_channel", { name: "Studio", member_ids: [lead.id, ...workers.map(w => w.id)] })).channel;
     const planPath = join(session.info.dataDir, "room-plan.json");
     const gate = join(session.info.dataDir, "first.gate");
@@ -71,7 +74,9 @@ it("shows a round of @mentioned members waiting on the one replying", async () =
   const events = await openSse(`${session.info.url}/api/events`, { Origin: session.info.url });
   try {
     const first = (await cli("new-bot", "--name", "First", "--section", "A")).bot;
+    grantFixture(session.info.dataDir, { botId: first.id }, ["mcp:agents:list_room_targets"]);
     const second = (await cli("new-bot", "--name", "Second", "--section", "A")).bot;
+    grantFixture(session.info.dataDir, { botId: second.id }, ["mcp:agents:list_room_targets"]);
     const room = (await tool("create_channel", { name: "Studio", member_ids: [first.id, second.id] })).channel;
     const planPath = join(session.info.dataDir, "room-plan.json");
     const gate = join(session.info.dataDir, "first.gate");
@@ -99,6 +104,7 @@ it("with parallel room jobs on, runs each member's job in its own thread at once
   try {
     expect((await api("/api/config", { features: { parallelRoomJobs: true } }, "PATCH")).features.parallelRoomJobs).toBe(true);
     const lead = (await cli("new-bot", "--name", "Lead", "--section", "A")).bot;
+    grantFixture(session.info.dataDir, { botId: lead.id }, ["mcp:agents:list_room_targets", "agents:coordinate_bots"]);
     const first = (await cli("new-bot", "--name", "First", "--section", "A")).bot;
     const second = (await cli("new-bot", "--name", "Second", "--section", "A")).bot;
     const room = (await tool("create_channel", { name: "Studio", member_ids: [lead.id, first.id, second.id] })).channel;
@@ -114,11 +120,11 @@ it("with parallel room jobs on, runs each member's job in its own thread at once
         ],
         reply: "Assigned", resumeReply: "All parts reviewed",
       },
-      [first.id]: { turns: [
+      [first.id]: { unmounted: true, turns: [
         { reply: "First part cut", gateFile: file("first.gate"), readyFile: file("first.ready") },
         { reply: "Trailer cut" },
       ] },
-      [second.id]: { reply: "Second part cut", gateFile: file("second.gate"), readyFile: file("second.ready") },
+      [second.id]: { unmounted: true, reply: "Second part cut", gateFile: file("second.gate"), readyFile: file("second.ready") },
     }));
     await cli("send-channel", "--channel", room.id, "--text", "@Lead Split the work");
     // Both members are mid-job at the same moment: neither waits on the other.

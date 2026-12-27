@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -19,6 +20,7 @@ async function fixture(test: (f: any) => Promise<void>) {
   try {
     const sender = (await cli("new-bot", "--name", "Clive", "--section", "Leadership")).bot;
     const teammate = (await cli("new-bot", "--name", "Analyst", "--section", "Engineering")).bot;
+    grantFixture(session.info.dataDir, { botId: teammate.id }, ["mcp:agents:attach_file"]);
     await api(`/api/bots/${sender.id}`, { chiefOfStaff: true, managedSections: ["Engineering"], acknowledgePeerScope: true }, "PATCH");
     const dataDir = session.info.dataDir as string;
     const planPath = join(dataDir, "room-plan.json");
@@ -111,6 +113,8 @@ it("passes a file from one room to a teammate working in another room, into that
     const dataDir = session.info.dataDir as string;
     const sender = (await cli("new-bot", "--name", "Director", "--section", "A")).bot;
     const target = (await cli("new-bot", "--name", "Engineer", "--section", "A")).bot;
+    grantFixture(dataDir, { botId: sender.id }, ["agents:coordinate_bots"]);
+    grantFixture(dataDir, { botId: target.id }, ["mcp:agents:list_room_targets"]);
     const source = (await tool("create_channel", { name: "Planning", member_ids: [sender.id] })).channel;
     const destination = (await tool("create_channel", { name: "Engineering", member_ids: [target.id] })).channel;
     mkdirSync(join(dataDir, "workspaces", sender.id), { recursive: true });

@@ -1,3 +1,4 @@
+import { resetTestDataDir } from "./testing/cleanup.ts";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -185,7 +186,7 @@ describe("tidy plan", () => {
 });
 
 describe("About me, learned on its own", () => {
-  beforeEach(() => rmSync(DATA_DIR, { recursive: true, force: true }));
+  beforeEach(() => resetTestDataDir(DATA_DIR));
 
   it("adds each new fact once, skips what About me says, and never re-adds a removed one", () => {
     const from = { botId: "b1", botName: "Scout" };
@@ -288,7 +289,7 @@ describe("the upkeep loop", () => {
 
   beforeEach(() => {
     closeMessageDb();
-    rmSync(DATA_DIR, { recursive: true, force: true });
+    resetTestDataDir(DATA_DIR);
     rmSync(WORKSPACES_DIR, { recursive: true, force: true });
     answers = [];
     prompts = [];

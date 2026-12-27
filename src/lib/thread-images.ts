@@ -4,6 +4,7 @@ import { splitTranscriptCitations } from "@/lib/citations";
 import {
   attachmentBasename,
   splitTranscriptAttachments,
+  type TranscriptImageAttachment,
 } from "@/lib/composer-attachments";
 import { markdownImageName } from "@/lib/markdown-image";
 import {
@@ -11,7 +12,7 @@ import {
   messageImagePreviewUrl,
   previewImage,
   type PreviewImage,
-} from "@/components/AttachmentPreview";
+} from "@/lib/attachment-preview";
 import type { Message } from "@/state/store";
 
 const WINDOWS_PATH = /^[a-zA-Z]:[\\/]/;
@@ -78,8 +79,38 @@ function collectMarkdownImages(
   return collected;
 }
 
+type ImageMessage = Pick<Message, "id" | "role" | "text" | "attachments">;
+
+type TextImage = TranscriptImageAttachment | PreviewImage;
+
+const textImages = new WeakMap<object, {
+  role: string;
+  text: string;
+  id: string;
+  threadId: string;
+  images: readonly TextImage[];
+}>();
+
+function imagesInText(message: ImageMessage, text: string, threadId: string): readonly TextImage[] {
+  const { role, id } = message;
+  const cached = textImages.get(message);
+  if (cached?.role === role && cached.text === text &&
+    (role === "user" || (cached.id === id && cached.threadId === threadId))) {
+    return cached.images;
+  }
+
+  let images: readonly TextImage[] = [];
+  if (role === "user") {
+    images = splitTranscriptAttachments(splitTranscriptCitations(text).display).images;
+  } else if (threadId && id && !id.startsWith("optimistic-")) {
+    images = collectMarkdownImages(text, threadId, id);
+  }
+  textImages.set(message, { role, text, id, threadId, images });
+  return images;
+}
+
 export function collectThreadPreviewImages(
-  messages: readonly Pick<Message, "id" | "role" | "text" | "attachments">[],
+  messages: readonly ImageMessage[],
   context: { threadId: string; botId?: string; isGroup?: boolean },
 ): PreviewImage[] {
   const result: PreviewImage[] = [];
@@ -106,16 +137,10 @@ export function collectThreadPreviewImages(
     const text = message.text ?? "";
     if (!text) continue;
 
-    if (message.role === "user") {
-      const cited = splitTranscriptCitations(text);
-      const parsed = splitTranscriptAttachments(cited.display);
-      for (const img of parsed.images) {
-        pushUnique(previewImage(img.path, img.name || attachmentBasename(img.path)));
-      }
-    } else if (context.threadId && message.id && !message.id.startsWith("optimistic-")) {
-      for (const img of collectMarkdownImages(text, context.threadId, message.id)) {
-        pushUnique(img);
-      }
+    for (const image of imagesInText(message, text, context.threadId)) {
+      pushUnique("path" in image
+        ? previewImage(image.path, image.name || attachmentBasename(image.path))
+        : { ...image });
     }
   }
 

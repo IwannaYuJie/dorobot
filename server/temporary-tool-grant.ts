@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { canDelegate, checkChild, type TurnAccess } from "./host/turn-access.ts";
+import { canDelegate, checkChild, serviceTargets, type TurnAccess } from "./host/turn-access.ts";
 import type { McpServerSpec } from "./contracts.ts";
 import type { CoordinateBotsCall, HandoffView } from "./coordinator.ts";
 import type { Store } from "./store.ts";
@@ -76,7 +76,8 @@ export function createTemporaryToolGrants(deps: Deps) {
         continue;
       }
       const listed = await inspectTools(open, server);
-      const entries = freezeCatalog(name, access.allow, access.targets, listed, access.directories);
+      const { targets, directories } = serviceTargets(access, name);
+      const entries = freezeCatalog(name, access.allow, targets, listed, directories);
       for (const [id, item] of entries) frozen.set(id, item);
       servers[name] = server;
     }
@@ -167,14 +168,18 @@ export function createTemporaryToolGrants(deps: Deps) {
   function begin(turn: Turn, input: { assignment?: string; resumed?: boolean; excluded: boolean }) {
     const { botId, threadId, generation } = turn;
     const current = grants.get(threadId);
-    if (current && (input.excluded || !input.assignment || current.record.assignmentId !== input.assignment || botId !== current.botId)) {
-      revoke(threadId, "different request");
+    const parentId = input.assignment ?? generation;
+    const parent = deps.node(parentId);
+    if (current) {
+      const sender = parent?.parentId ? deps.node(parent.parentId) : undefined;
+      const addition = sender?.botId === current.record.issuerBotId && sender.threadId === current.record.issuerThreadId &&
+        (parent!.rootId === current.record.rootId || (parent!.origin?.kind === "user" && !parent!.proactiveOrigin &&
+          !parent!.proactiveExecutor && deps.validRoot?.(parent!.rootId) !== false));
+      if (input.excluded || botId !== current.botId || (current.record.assignmentId !== input.assignment && !addition)) revoke(threadId, "different request");
     }
     sources.delete(threadId);
     const access = deps.access(turn);
     if (!access || input.excluded || !canDelegate(access)) return;
-    const parentId = input.assignment ?? generation;
-    const parent = deps.node(parentId);
     if (input.assignment && !parent) return;
     if (access.root && input.assignment && (!input.resumed || parent?.parentId || parent?.origin?.kind !== "user" ||
       deps.validRoot?.(parent.rootId) === false)) return;
@@ -272,10 +277,10 @@ export function createTemporaryToolGrants(deps: Deps) {
 
   function mount(turn: Turn, assignmentId: string | undefined) {
     const state = check(turn.threadId);
-    if (!state) return;
+    if (!state || state.current.record.assignmentId !== assignmentId) return;
     const { current, servers } = state;
     const { record } = current;
-    requireGrant(state.running && assignmentId && record.assignmentId === assignmentId && current.botId === turn.botId && deps.active(turn) && !current.turn);
+    requireGrant(state.running && assignmentId && current.botId === turn.botId && deps.active(turn) && !current.turn);
     const token = deps.mint({ ...turn, temporary: { grantId: record.grantId, assignmentId } });
     current.turn = { generation: turn.generation, token, proxy: new TemporaryProxy(open, current.frozen) };
     const custom: Record<string, McpServerSpec> = {};
@@ -323,13 +328,12 @@ export function createTemporaryToolGrants(deps: Deps) {
   }
 
   function beforeAddition(threadId: string, senderId: string, senderThreadId: string, assignmentId?: string, rootId?: string) {
-    const source = sources.get(threadId);
-    if (source && source.rootId !== rootId) sources.delete(threadId);
     const record = grants.get(threadId)?.record;
-    if (record && (senderId !== record.issuerBotId || senderThreadId !== record.issuerThreadId ||
-      assignmentId !== record.assignmentId || rootId !== record.rootId || sources.get(senderThreadId)?.rootId !== record.rootId)) {
-      revoke(threadId, "unrelated message");
-    }
+    const issuer = sources.get(senderThreadId);
+    if (record && senderId === record.issuerBotId && senderThreadId === record.issuerThreadId &&
+      assignmentId === record.assignmentId && issuer && issuer.rootId === rootId && (rootId === record.rootId || issuer.access.root)) return;
+    if (sources.get(threadId)?.rootId !== rootId) sources.delete(threadId);
+    if (record) revoke(threadId, "unrelated message");
   }
 
   return { scopeTargets, activeRecord: (threadId: string) => check(threadId)?.current.record, begin, prepare, pending, activate, discard, mount, respond, beforeAddition, unverifiedInput, endTurn, revoke, reconcile,

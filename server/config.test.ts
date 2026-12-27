@@ -2434,6 +2434,21 @@ describe("DATA_DIR outside the suite's throwaway home", () => {
     }
   });
 
+  it.each(["AGENT_DATA_DIR", "OPENMAUSBOT_HOME", "OMB_DATA_DIR"])("rejects inherited %s without Vitest setup", key => {
+    const scratch = mkdtempSync(join(tmpdir(), "omb-fixture-"));
+    try {
+      const orphan = { VITEST: "true", OMB_TEST_HOME: "", [key]: scratch };
+      expect(() => childDataDir(orphan)).toThrow(/test data directory/i);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a test path outside the temporary directory", () => {
+    expect(() => childDataDir({ NODE_ENV: "test", AGENT_DATA_DIR: join(userInfo().homedir, "fixture-placeholder") }))
+      .toThrow(/test data directory/i);
+  });
+
   it("treats an empty OMB_DATA_DIR as unset", () => {
     const home = mkdtempSync(join(tmpdir(), "omb-config-home-"));
     try {

@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 // Every bot reaches every bot on a Team Cloud, end to end. Acme's Support has Scout and Quill, which report to Bob, a
 // member with a Chief of Staff of his own; Dev has Bolt, which reports to Olive. In Bob's private chat he asks Scout to
 // write to Bolt; Scout asks Bolt and Bolt's answer comes back to that chat, with nothing set up first. The chat stays
@@ -60,6 +61,8 @@ beforeAll(async () => {
     setup: { bulletin: "", defaultResponder: { kind: "member", botId: scout.id } } });
   expect(made.status, JSON.stringify(made.body)).toBe(201);
   room = made.body.group;
+  grantFixture(join(team.home, ".openmausbot"), { botId: scout.id }, ["agents:coordinate_bots", "mcp:agents:post_to_room", "mcp:agents:list_room_targets"]);
+  grantFixture(join(team.home, ".openmausbot"), { botId: bolt.id }, ["mcp:agents:list_room_targets"]);
   writeFileSync(planPath(), JSON.stringify({
     [scout.id]: { turns: [
       { steps: [{ arguments: { bot_ids: ["Bolt"], message: "Can we upgrade to the latest PHP version?", consult: true, reason: "Bob asked about upgrading PHP" } }], reply: "I've asked Bolt; I'll tell you what he says." },

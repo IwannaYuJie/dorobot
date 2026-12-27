@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -14,7 +15,7 @@ import { ownTurnText } from "./testing/room-handoff-agent.ts";
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const SETTLED = "Your downstream room requests have settled.";
 const REPORT_FROM_MIRA = "[From @Mira (bot) · report on assignment";
-const RERUN_NOTE = "OpenMausBot restarted while your previous turn here was running";
+const RERUN_NOTE = "DoroBot restarted while your previous turn here was running";
 const TEAMMATES_CUT = "A restart cut these teammates' turns";
 
 const jsonl = (path: string): any[] => existsSync(path)
@@ -43,9 +44,9 @@ function readRuntimeDb(dataDir: string): RuntimeDb {
 
 const chipText = (message: any): string => [message.tool?.name, message.tool?.output, message.text].filter(Boolean).join("\n");
 
-async function scenario(test: (f: any) => Promise<void>) {
+async function scenario(test: (f: any) => Promise<void>, shared = false) {
   const parentEnv: NodeJS.ProcessEnv = { ...process.env };
-  const session = await launchVerificationServer(parentEnv, undefined, undefined, undefined, undefined, { scripted: true });
+  const session = await launchVerificationServer(parentEnv, undefined, undefined, undefined, undefined, { scripted: true, shared });
   const url = session.info.url;
   const dataDir = session.info.dataDir;
   let server: ChildProcess = session.child;
@@ -67,6 +68,7 @@ async function scenario(test: (f: any) => Promise<void>) {
     const planPath = join(dataDir, "room-plan.json");
     const plan: Record<string, { script: unknown[] }> = { [clive.id]: { script: [] }, [mira.id]: { script: [] } };
     const script = (botId: string, ...entries: unknown[]) => {
+      grantFixture(dataDir, { botId }, ["agents:coordinate_bots", "mcp:agents:list_room_targets", "mcp:agents:list_threads", "mcp:agents:close_thread"]);
       (plan[botId] ??= { script: [] }).script.push(...entries);
       writeFileSync(planPath, JSON.stringify(plan));
     };
@@ -221,7 +223,7 @@ it("S2 parks a teammate on NEEDS INPUT, passes her question to the Chief once, c
   expect(f.children()[0].question).toBeUndefined();
   expect(f.eventsOf(parked.id).map((event: any) => event.kind)).toEqual(expect.arrayContaining(["parked", "answered", "settled", "reported"]));
   expect((await f.messages(job)).filter((message: any) => message.tool?.name === "Mira replied")).toHaveLength(1);
-}), hostTimeout(60_000));
+}, true), hostTimeout(60_000));
 
 it("S2b resumes the Chief once with a parked question, keeps one question chip across a restart and names the parked thread as waiting on the person", () => scenario(async (f) => {
   await askMeFirst(f);
@@ -263,7 +265,7 @@ it("S2b resumes the Chief once with a parked question, keeps one question chip a
   const [listed, refused] = f.turn("C1").evidence.slice(-2).map((entry: any) => entry.response.result.content[0].text as string);
   expect(listed).toMatch(new RegExp(`\\(on @Mira, waiting on the person\\) \\[thread id: ${work}\\]`));
   expect(refused).toContain("waiting on the person's answer");
-}), hostTimeout(90_000));
+}, true), hostTimeout(90_000));
 
 it("S3 runs a cut teammate turn again once after a restart and resumes the Chief with the report", () => scenario(async (f) => {
   const brief = "S3-BRIEF: run the migration and report.";

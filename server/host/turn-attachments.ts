@@ -28,6 +28,12 @@ export function parkedFilesKey(threadId: string, turnId?: string): string {
   return `${threadId}:${turnId ?? "active"}`;
 }
 
+export function hasTurnFiles(parked: ReadonlyMap<string, ParkedTurnAttachment[]>, store: Pick<Store, "activePath">, threadId: string, turnId: string): boolean {
+  const sent = (file: ParkedTurnAttachment) => file.kind !== "image" || !file.fromTool;
+  return !!parked.get(parkedFilesKey(threadId, turnId))?.some(sent) ||
+    store.activePath(threadId).some(row => row.role === "bot" && (row.sentInTurn === turnId || row.turnId === turnId) && row.attachments?.some(sent));
+}
+
 /** Takes what a settling turn parked, and with it anything parked on the thread under another turn: a thread runs one
  * turn at a time, so a file parked under any other key would otherwise never reach the person. */
 export function takeParkedFiles(

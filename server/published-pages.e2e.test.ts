@@ -3,6 +3,7 @@
 // parent port; one loopback stub stands in for the Admin's token route and the pages Worker. No external service is reached.
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -75,6 +76,7 @@ it("publishes a bot's page to a link shown inline, keeps the link and the card o
   const api = async (path: string, init: RequestInit = {}) => (await fetch(`${fixture.info.url}${path}`, { ...init, headers: { "content-type": "application/json" } })).json() as Promise<any>;
   const planPath = join(fixture.info.dataDir, "room-plan.json");
   const bot = (await cli("new-bot", "--name", "Publisher")).bot;
+  grantFixture(fixture.info.dataDir, { botId: bot.id }, ["mcp:agents:publish_page", "mcp:agents:unpublish_page"]);
   const site = join(fixture.info.dataDir, "workspaces", bot.id, "site");
   mkdirSync(site, { recursive: true });
   writeFileSync(join(site, "index.html"), "<!doctype html><h1>Bake sale</h1>");
@@ -120,6 +122,7 @@ it.each([false, true])("keeps an Unpublish card when Stop aborts an upload whose
   const api = async (path: string, init: RequestInit & { headers?: Record<string, string> } = {}) =>
     fetch(`${fixture.info.url}${path}`, { ...init, headers: { "content-type": "application/json", ...init.headers } });
   const bot = (await cli("new-bot", "--name", "Stopped publisher")).bot;
+  grantFixture(fixture.info.dataDir, { botId: bot.id }, ["mcp:agents:publish_page", "mcp:agents:unpublish_page"]);
   const site = join(fixture.info.dataDir, "workspaces", bot.id, "site");
   mkdirSync(site, { recursive: true });
   writeFileSync(join(site, "index.html"), "<!doctype html><h1>Draft</h1>");

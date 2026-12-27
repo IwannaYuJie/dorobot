@@ -67,13 +67,13 @@ posixOnly("conversation branching e2e (fake ACP fleet)", () => {
       join(home, ".openmausbot", "config.json"),
       JSON.stringify({
         instances: {
-          happy: { driver: "grokAgent", config: { cli: FAKE_CLI, fullAuto: true } },
+          happy: { driver: "grokAgent", environment: { FAKE_ACP_GROK_VERSION: "1.0.41", FAKE_ACP_SESSION_MODELS: "fake-acp-model" }, config: { cli: FAKE_CLI, fullAuto: true } },
           // a second engine for the mid-thread model switch: same fake, its
           // own instance, so it starts with no session cursor for the thread
-          second: { driver: "grokAgent", config: { cli: FAKE_CLI, fullAuto: true } },
+          second: { driver: "grokAgent", environment: { FAKE_ACP_GROK_VERSION: "1.0.41", FAKE_ACP_SESSION_MODELS: "fake-acp-model" }, config: { cli: FAKE_CLI, fullAuto: true } },
           hang: {
             driver: "grokAgent",
-            environment: { FAKE_ACP_MODE: "hang" },
+            environment: { FAKE_ACP_GROK_VERSION: "1.0.41", FAKE_ACP_SESSION_MODELS: "fake-acp-model", FAKE_ACP_MODE: "hang" },
             config: { cli: FAKE_CLI, fullAuto: true },
           },
         },
@@ -116,7 +116,7 @@ posixOnly("conversation branching e2e (fake ACP fleet)", () => {
     async () => {
       const created = (await api("POST", "/api/bots")).body.bot;
       await api("PATCH", `/api/bots/${created.id}`, {
-        modelSelection: { instanceId: "happy", model: "fake-model" },
+        modelSelection: { instanceId: "happy", model: "fake-acp-model" },
       });
 
       expect((await api("POST", `/api/bots/${created.id}/messages`, { text: "original question" })).status).toBe(202);
@@ -172,7 +172,7 @@ posixOnly("conversation branching e2e (fake ACP fleet)", () => {
     async () => {
       const created = (await api("POST", "/api/bots")).body.bot;
       await api("PATCH", `/api/bots/${created.id}`, {
-        modelSelection: { instanceId: "hang", model: "fake-model" },
+        modelSelection: { instanceId: "hang", model: "fake-acp-model" },
       });
 
       // start a turn that will never finish on its own
@@ -232,7 +232,7 @@ posixOnly("conversation branching e2e (fake ACP fleet)", () => {
     async () => {
       const created = (await api("POST", "/api/bots")).body.bot;
       await api("PATCH", `/api/bots/${created.id}`, {
-        modelSelection: { instanceId: "happy", model: "fake-model" },
+        modelSelection: { instanceId: "happy", model: "fake-acp-model" },
       });
 
       expect((await api("POST", `/api/bots/${created.id}/messages`, { text: "my dog is named Biscuit" })).status).toBe(202);
@@ -242,7 +242,7 @@ posixOnly("conversation branching e2e (fake ACP fleet)", () => {
       }, "the first reply");
 
       await api("PATCH", `/api/bots/${created.id}`, {
-        modelSelection: { instanceId: "second", model: "fake-model" },
+        modelSelection: { instanceId: "second", model: "fake-acp-model" },
       });
       expect((await api("POST", `/api/bots/${created.id}/messages`, { text: "what is my dog called?" })).status).toBe(202);
       await waitFor(async () => {
@@ -251,7 +251,7 @@ posixOnly("conversation branching e2e (fake ACP fleet)", () => {
       }, "the reply from the second engine");
 
       await api("PATCH", `/api/bots/${created.id}`, {
-        modelSelection: { instanceId: "happy", model: "fake-model" },
+        modelSelection: { instanceId: "happy", model: "fake-acp-model" },
       });
       expect((await api("POST", `/api/bots/${created.id}/messages`, { text: "and again?" })).status).toBe(202);
       await waitFor(async () => {

@@ -271,8 +271,7 @@ describe("§2 lifecycle", () => {
     const rootRuns = w.runner.runs(root.id);
     expect(rootRuns).toHaveLength(2);
     expect(rootRuns[0].input!.settled?.map((a) => a.id)).toEqual([firstRow.id]);
-    // A resume returns every settled result, so the first round's result comes back again.
-    expect(rootRuns[1].input!.settled?.map((a) => a.id)).toEqual([firstRow.id, second.id]);
+    expect(rootRuns[1].input!.settled?.map((a) => a.id)).toEqual([second.id]);
     expect(get(w, root.id).status).toBe("completed");
     expect(w.store.all()).toHaveLength(3);
     invariants(w);
@@ -627,8 +626,7 @@ describe("§6 budgets and clocks", () => {
 
     expect(get(w, renewed.id).status).toBe("completed");
     const rootRuns = w.runner.runs(root.id);
-    expect(rootRuns).toHaveLength(1);
-    expect(rootRuns[0].input!.settled?.map((a) => a.id).sort()).toEqual([...children.map((c) => c.id), renewed.id].sort());
+    expect(rootRuns.map(r => r.input!.settled?.map(c => c.id))).toEqual([children.map(c => c.id), [renewed.id]]);
     expect(w.store.inbox(chiefOwner, true)).toHaveLength(0);
     expect(w.store.inbox(chiefOwner, false)).toHaveLength(25);
     expect(get(w, root.id).status).toBe("completed");
@@ -787,8 +785,7 @@ describe("§6 budgets and clocks", () => {
     expect(w.runner.running.size).toBe(0);
 
     const rootRuns = w.runner.runs(root.id);
-    expect(rootRuns).toHaveLength(1);
-    expect(rootRuns[0].input!.settled?.map((x) => x.id).sort()).toEqual([a.id, b.id].sort());
+    expect(rootRuns.map(r => r.input!.settled?.map(c => c.id))).toEqual([[a.id], [b.id]]);
     expect(get(w, root.id).status).toBe("completed");
     invariants(w);
   });
@@ -857,7 +854,7 @@ describe("§2 cancel and stop awaiting", () => {
     expect(get(w, b.id)).toMatchObject({ status: "completed" });
     expect(w.runner.reports(a.id)[0].parent?.id).toBe(root.id);
     expect(w.runner.reports(b.id)[0].parent?.id).toBe(root.id);
-    expect(w.runner.runs(root.id)).toHaveLength(1);
+    expect(w.runner.runs(root.id).map(r => r.input!.settled?.map(c => c.id))).toEqual([[a.id], [b.id]]);
     expect(get(w, root.id).status).toBe("completed");
     expect(w.store.all({ nonTerminal: true })).toEqual([]);
     invariants(w);
@@ -1358,7 +1355,7 @@ describe("§5/§2 ported from the delegation ledger", () => {
     invariants(w);
   });
 
-  it("S29 two hand-offs addressed to one thread run one after the other, and the requester resumes once with both", async () => {
+  it("S29 two hand-offs addressed to one thread run one after the other, and the requester resumes with each result", async () => {
     const w = world();
     const root = beginChief(w);
     const devThread: Assignee = { botId: "dev", destination: { kind: "work_thread", threadId: "work-dev-shared" } };
@@ -1384,8 +1381,7 @@ describe("§5/§2 ported from the delegation ledger", () => {
     expect(get(w, second.id)).toMatchObject({ status: "completed", result: "second done" });
     expect(w.runner.runs(second.id)).toHaveLength(1);
     const rootRuns = w.runner.runs(root.id);
-    expect(rootRuns).toHaveLength(1);
-    expect(rootRuns[0].input!.settled?.map((a) => a.id).sort()).toEqual([first.id, second.id].sort());
+    expect(rootRuns.map(r => r.input!.settled?.map(c => c.id))).toEqual([[first.id], [second.id]]);
     expect(get(w, root.id).status).toBe("completed");
     invariants(w);
   });

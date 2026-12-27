@@ -130,7 +130,10 @@ describe("a long conversation, carried in pages by the move", () => {
 
   it("a context summary that ends a pass reaches My Cloud, and what follows it in the next pass shows after it", async () => {
     const cleo = await newBot("Cleo");
+    // Manual compaction preserves the two newest exchanges verbatim.
     await turn(cleo, "Read the report.");
+    await turn(cleo, "Identify its author.");
+    await turn(cleo, "Check the publication date.");
     expect((await sendAll()).result.failed).toEqual([]);
     expect((await heavy.local("POST", `/api/bots/${cleo.id}/compact`, { threadId: cleo.threadId })).status).toBe(202);
     for (let tries = 0; (await history(heavy.local, cleo.threadId)).summaries < 1 && tries < 300; tries++) await new Promise((resolve) => setTimeout(resolve, 100));

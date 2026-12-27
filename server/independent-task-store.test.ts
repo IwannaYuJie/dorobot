@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { resetTestDataDir } from "./testing/cleanup.ts";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -14,7 +15,7 @@ const savedGroups = (): GroupRecord[] => JSON.parse(readFileSync(join(DATA_DIR, 
 
 describe("independent bot task state", () => {
   // The shared Vitest setup gives this file its own disposable home.
-  beforeEach(() => rmSync(DATA_DIR, { recursive: true, force: true }));
+  beforeEach(() => resetTestDataDir(DATA_DIR));
 
   it("applies an explicit bot-wide approval mode without changing history or provider choices", () => {
     const store = new Store(selection);

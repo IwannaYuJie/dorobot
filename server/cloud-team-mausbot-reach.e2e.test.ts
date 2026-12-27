@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 // A person's own MausBot hands work to the team's shared bots, on a Team Cloud with the synthetic Claude CLI. Mira (a
 // User) asks her MausBot; the work runs in Sales' own private chat with her, at her level, and its result comes back whole
 // to her private chat. Ben (a User) and Ada (an Admin) see none of it: not by id, not in lists, counts, search,
@@ -89,13 +90,16 @@ beforeAll(async () => {
   const share = async (bot: Bot, access: { everyone: string; people: Record<string, string> }) =>
     expect((await team.as(ada, "PUT", `/api/bots/${bot.id}/access`, access)).status).toBe(200);
   sales = await create("Sales");
+  grantFixture(dataDir(), { botId: sales.id }, ["mcp:agents:memory_update", "mcp:agents:post_to_room"]);
   archive = await create("Archive");
   payroll = await create("Payroll");
   counsel = await create("Counsel");
+  grantFixture(dataDir(), { botId: counsel.id }, ["mcp:agents:list_room_targets"]);
   await share(archive, { everyone: "view", people: {} });
   await share(payroll, { everyone: "none", people: { [BEN.email]: "chat" } });
   mausbot = (await botsOf(mira)).find((bot) => bot.defaultBot?.person === MIRA.email)!;
   expect(mausbot, "every member has their own MausBot").toBeDefined();
+  grantFixture(dataDir(), { botId: mausbot.id }, ["agents:coordinate_bots"]);
   const chat = await team.as(mira, "POST", `/api/bots/${mausbot.id}/tasks`, { title: "Mine" });
   expect(chat.status, JSON.stringify(chat.body)).toBe(201);
   mine = chat.body.task.threadId as string;
@@ -159,7 +163,7 @@ it("hands work to Sales privately: the result comes back to Mira whole, and Ben 
   await expect.poll(settled, { timeout: 30_000 }).toBe(true);
 
   const work = turn("S-WORK");
-  expect(sent(work)).toMatch(/\[From @MausBot \(bot\) · assignment \S+ for Mira · on their behalf at your level\]/);
+  expect(sent(work)).toMatch(/\[From @DoroBot \(bot\) · assignment \S+ for Mira · on their behalf at your level\]/);
   expect(sent(turn("M-RESUMED")), "her result comes back whole: this is her own chat").toContain("Q3 was 120k");
   const seen = (await botsOf(mira)).find((bot) => bot.id === sales.id)!.tasks!.find((task) => task.threadId === work.threadId)!;
   expect(seen, "Sales' chat with Mira is listed for her").toBeDefined();
@@ -250,8 +254,10 @@ it("a line another app relays into her private chat hands nothing on", async () 
     body: JSON.stringify({ threadId: mine, sendId: "slackjob_mausbot_reach_1", text: "RELAYED-LINE", expectedActiveLeafId: leaf, expectedApprovalMode: mode, onBehalfOf: { email: MIRA.email, name: "Mira" } }),
   });
   expect(relayed.status, await relayed.clone().text()).toBe(202);
-  await ran("M-RELAYED");
-  refused("M-RELAYED");
+  await expect.poll(async () => (await lines(mira, mine)).some(line => line.role === "bot" &&
+    line.text?.includes("Handled without teammate tools:") && line.text.includes("RELAYED-LINE")), { timeout: 30_000 }).toBe(true);
+  await expect.poll(settled, { timeout: 30_000 }).toBe(true);
+  expect(turns().some(one => one.planKey === "M-RELAYED")).toBe(false);
   expect(turns().filter((one) => one.botId === sales.id && sent(one).includes("M-RELAYED"))).toEqual([]);
 }, hostTimeout(90_000));
 
@@ -268,6 +274,7 @@ it("her routine, with nobody behind it, hands nothing on", async () => {
 it("cannot answer a question waiting in Ben's private work, even knowing its id", async () => {
   await expect.poll(settled, { timeout: 30_000 }).toBe(true);
   const bensMausbot = (await botsOf(ben)).find((bot) => bot.defaultBot?.person === BEN.email)!;
+  grantFixture(dataDir(), { botId: bensMausbot.id }, ["agents:coordinate_bots"]);
   const bensChat = (await team.as(ben, "POST", `/api/bots/${bensMausbot.id}/tasks`, { title: "Mine" })).body.task.threadId as string;
   const plan = JSON.parse(readFileSync(planPath(), "utf8"));
   plan[bensMausbot.id] = { script: [{ key: "B-ASKS", match: ["BEN-HANDS-ON"], reply: "Asking.", steps: [{ arguments: { bot_ids: ["Counsel"], message: "BEN-ASKS-COUNSEL", reason: "Ben asked" } }] }, { key: "B-RESUMED", repeat: true, match: ["on assignment"], reply: "B-RESUMED done" }] };

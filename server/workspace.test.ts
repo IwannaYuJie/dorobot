@@ -1,3 +1,4 @@
+import { resetTestDataDir } from "./testing/cleanup.ts";
 import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -44,7 +45,7 @@ describe("workspace", () => {
   beforeEach(() => {
     // The search index lives in the messages database; wiping the workspaces without it would leave stale rows.
     closeMessageDb();
-    rmSync(DATA_DIR, { recursive: true, force: true });
+    resetTestDataDir(DATA_DIR);
     rmSync(WORKSPACES_DIR, { recursive: true, force: true });
     rmSync(TASK_WORKSPACES_DIR, { recursive: true, force: true });
   });

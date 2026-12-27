@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 // MOCA-393: a bot working in a project hands a teammate a new thread in that same folder, so the project's rules load there.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -28,6 +29,9 @@ it("starts a teammate's thread in the delegating bot's project folder by default
     const sam = (await cli("new-bot", "--name", "Sam")).bot;
     const pip = (await cli("new-bot", "--name", "Pip")).bot;
     const cliff = (await cli("new-bot", "--name", "Cliff")).bot;
+    grantFixture(dataDir, { botId: sam.id }, ["agents:coordinate_bots"]);
+    grantFixture(dataDir, { botId: pip.id }, ["agents:coordinate_bots"]);
+    grantFixture(dataDir, { botId: cliff.id }, ["mcp:agents:list_room_targets"]);
     const own = join(dataDir, "cliff-own");
     mkdirSync(own);
     writeFileSync(join(site, "AGENTS.md"), "# Site rules\n");

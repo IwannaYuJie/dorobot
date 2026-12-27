@@ -1,4 +1,4 @@
-import { rmSync } from "node:fs";
+import { resetTestDataDir } from "../testing/cleanup.ts";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { CUSTOM_SECRET_TARGET } from "../../shared/credential-request.ts";
@@ -25,7 +25,7 @@ function fixture() {
 }
 
 describe("a conversation resting on the person", () => {
-  beforeEach(() => rmSync(DATA_DIR, { recursive: true, force: true }));
+  beforeEach(() => resetTestDataDir(DATA_DIR));
 
   it("waits on the person with no turn running, while the card is open", () => {
     const { store, bot, thread, task, card } = fixture();
@@ -128,7 +128,7 @@ describe("a conversation resting on the person", () => {
 });
 
 describe("telling the person", () => {
-  beforeEach(() => rmSync(DATA_DIR, { recursive: true, force: true }));
+  beforeEach(() => resetTestDataDir(DATA_DIR));
 
   it("says what is needed for a password, once, from the bot that asked", async () => {
     const { sent, card, thread, bot } = fixture();

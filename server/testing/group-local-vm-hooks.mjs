@@ -9,12 +9,34 @@ const mock = new URL('./group-local-vm-mock.mjs', import.meta.url).href;
 const profilesMock = new URL('./group-local-vm-profiles-mock.mjs', import.meta.url).href;
 registerHooks({
   resolve(specifier, context, nextResolve) {
+    if (process.env.OMB_TEST_VPS_API && specifier.endsWith('/vps-computer.ts') && context.parentURL.endsWith('/index.ts')) {
+      return { url: 'fixture:vps', shortCircuit: true };
+    }
     if (specifier.endsWith('/container-computer.ts')) return { url: mock, shortCircuit: true };
     if (specifier.endsWith('/local-vm-profiles.ts')) return { url: profilesMock, shortCircuit: true };
     return nextResolve(specifier, context);
   },
   load(url, context, nextLoad) {
-    // Sign-in rescue: recorded in the state file, in order with the container actions, instead of running docker cp.
+    if (url === 'fixture:vps') return { format: 'module', shortCircuit: true, source: `
+      export * from ${JSON.stringify(new URL('../vps-computer.ts', import.meta.url).href)};
+      const endpoint = process.env.OMB_TEST_VPS_API + '/sandboxes';
+      export async function vpsComputerStatus() {
+        const [row] = (await (await fetch(endpoint)).json()).sandboxes;
+        return { ready: row?.state === 'idle', configured: true, daemonUp: true, managed: true,
+          container: !row ? 'missing' : row.state === 'idle' ? 'running' : 'stopped',
+          image: true, imageMatches: true, network: 'private', mounts: 'none', security: 'hardened',
+          sshAlias: 'fixture-vps', container_id: row?.id };
+      }
+      export async function vpsComputerAction(action) {
+        if (action !== 'provision') throw new Error(action);
+        const status = await vpsComputerStatus();
+        if (status.ready) return status;
+        const response = await fetch(endpoint + (status.container_id ? '/' + status.container_id + '/resume' : ''), { method: 'POST' });
+        if (!response.ok) throw new Error(await response.text());
+        return vpsComputerStatus();
+      }
+    ` };
+    // Sign-in rescue is recorded with the container actions instead of running docker cp.
     if (url === profilesMock) return { format: 'module', shortCircuit: true, source: `
       import { readFileSync } from 'node:fs';
       import { writeFileAtomic } from ${JSON.stringify(atomic)};

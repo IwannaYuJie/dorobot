@@ -236,6 +236,9 @@ describe("a read-and-draft run", () => {
     const decisions = readFileSync(join(fixture.info.dataDir, "decisions", `${month}.ndjson`), "utf8");
     const dump = JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8"));
     expect(Object.keys(dump.mcpConfig.mcpServers).sort()).toEqual(["agents", "composio", "ogb"]);
+    expect(dump.argv[dump.argv.indexOf("--permission-mode") + 1]).toBe("default");
+    expect(dump.argv[dump.argv.indexOf("--tools") + 1]).toBe("");
+    expect(dump.argv[dump.argv.indexOf("--permission-prompt-tool") + 1]).toBe("mcp__ogb__approve");
     expect(dump.systemPrompt).not.toContain("Shared computers are separate from the Screen panel");
     expect(dump.systemPrompt).not.toContain("Your enabled automations");
     expect(dump.systemPrompt).not.toContain("Pause a temporary monitor");

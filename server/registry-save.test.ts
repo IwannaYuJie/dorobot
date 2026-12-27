@@ -1,4 +1,4 @@
-import { rmSync } from "node:fs";
+import { resetTestDataDir } from "./testing/cleanup.ts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { RegistrySaveError } from "./registry-save.ts";
@@ -29,7 +29,7 @@ function storeWithTwoThreads() {
 
 describe("bots.json save failures", () => {
   beforeEach(() => {
-    rmSync(DATA_DIR, { recursive: true, force: true });
+    resetTestDataDir(DATA_DIR);
   });
 
   it("keeps the selected thread, its session and its pin when a switch cannot be saved", () => {
@@ -171,7 +171,7 @@ function roomWithTwoThreads() {
 
 describe("groups.json save failures", () => {
   beforeEach(() => {
-    rmSync(DATA_DIR, { recursive: true, force: true });
+    resetTestDataDir(DATA_DIR);
   });
 
   it("keeps a room on its thread when a switch cannot be saved", () => {

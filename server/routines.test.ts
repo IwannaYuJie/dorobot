@@ -150,6 +150,21 @@ describe("bounded scheduled overlap and run health", () => {
     expect(new RoutineManager(h.options).listRoutines()[0]).toMatchObject({ skippedRuns: 1, lastSkippedAt: skippedAt, nextRunAt: saved.nextRunAt });
   });
 
+  it("incremental resume waits for live siblings and queued reports before completing", async () => {
+    const h = harness(start);
+    let pending = true;
+    h.options.hasPendingDelegations = () => pending;
+    h.manager.create(input());
+    h.setNow(start + 5 * 60_000);
+    await h.manager.tick();
+    for (const turn of ["dispatch", "first result", "queued result"]) {
+      expect(finish(h, "thread-1", true)?.status, turn).toBe("waiting");
+      expect(h.manager.listRuns()[0].finishedAt).toBeUndefined();
+    }
+    pending = false;
+    expect(finish(h, "thread-1", true)?.status).toBe("completed");
+  });
+
   it("keeps one queued schedule behind delegated work even when the bot has spare capacity", async () => {
     const h = harness(start);
     let pending = true;
@@ -2159,6 +2174,20 @@ describe("RoutineManager", () => {
     await h.manager.tick();
     expect(h.manager.listRuns()[0]).toMatchObject({ scheduledFor: routine.nextRunAt, status: "running" });
     expect(h.started[0]?.prompt).toBe(routineTurn(routine.id, "Renamed", "Updated"));
+  });
+
+  it("fails a silent ACP denial with its reason and tool instead of completing quietly", async () => {
+    const h = harness();
+    const routine = h.manager.create({ name: "Check", prompt: "Check", botId: "maus-1",
+      schedule: { type: "daily", time: "09:00", weekdays: [1] } });
+    h.manager.runNow(routine.id);
+    await h.manager.tick();
+    const base = { provider: "fake", threadId: "thread-1", createdAt: new Date().toISOString() };
+    const message = "Stopped because the tool call “execute” wasn't allowed.";
+    h.manager.handleRuntimeEvent({ ...base, eventId: "why", type: "runtime.error", message });
+    h.manager.handleRuntimeEvent({ ...base, eventId: "end", type: "turn.completed", ok: false, stopReason: "tool_error", denials: ["execute"] });
+    expect(h.manager.listRuns()[0]).toMatchObject({ status: "failed", error: message, denials: ["execute"] });
+    expect(h.failed).toHaveLength(1);
   });
 
   it("keeps delegated work active through its continuation and accumulates turn costs", async () => {

@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 // End-to-end coverage for the plan's included app hosting on a real server and a real agents proxy: which bots are shown
 // publish_app, a bot publishing a folder of its own through the server, the Published apps list and its count, and
 // where the relay token goes (only to the relay). A loopback stand-in is the Admin's relay and serves the published
@@ -22,7 +23,7 @@ interface Fixture {
   engineLaunch(): string;
   newBot(name: string): Promise<any>;
   workspace(bot: { id: string }): string;
-  /** Runs one turn of `bot` with these tool steps. `refusals`: some step is refused, which the scripted engine ends its turn as failed for. */
+  /** Runs one turn of `bot` with these tool steps. `refusals`: the engine expects the tool to report an error and checks it. */
   turn(bot: any, steps: Array<{ tool: string; arguments: unknown }>, options?: { refusals?: boolean; task?: string }): Promise<{ evidence: string; tools: string[]; results: Array<{ error: boolean; text: string }> }>;
 }
 
@@ -41,12 +42,16 @@ async function withFixture(test: (f: Fixture) => Promise<void>, options: { hosti
       fake, dataDir: session.info.dataDir, logPath: session.info.logPath,
       api: (path, body, method = "POST") => request(path, body === undefined ? { method } : { method, body: JSON.stringify(body) }, session.info.url) as Promise<any>,
       engineLaunch: () => readFileSync(session.fixtureDumpPath, "utf8"),
-      newBot: async (name) => (await cli("new-bot", "--name", name)).bot,
+      newBot: async (name) => {
+        const bot = (await cli("new-bot", "--name", name)).bot;
+        grantFixture(session.info.dataDir, { botId: bot.id }, ["mcp:agents:check_app_hosting", "mcp:agents:publish_app"]);
+        return bot;
+      },
       workspace: (bot) => join(session.info.dataDir, "workspaces", bot.id),
       turn: async (bot, steps, { refusals = false, task = bot.activeTaskId } = {}) => {
-        writeFileSync(planPath, JSON.stringify({ [bot.id]: { steps, reply: "Done." } }));
+        writeFileSync(planPath, JSON.stringify({ [bot.id]: { steps: refusals ? steps.map(step => ({ ...step, expectError: true })) : steps, reply: "Done." } }));
         await cli("send", "--bot", bot.id, "--task", task, "--text", "Publish it.");
-        expect((await cli("wait", "--bot", bot.id, "--task", task, "--timeout", "60")).status).toBe(refusals ? "failed" : "settled");
+        expect((await cli("wait", "--bot", bot.id, "--task", task, "--timeout", "60")).status).toBe("settled");
         const evidence = turnFor(bot.id).evidence;
         return {
           evidence: JSON.stringify(evidence),

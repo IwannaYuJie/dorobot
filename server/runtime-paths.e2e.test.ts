@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -40,13 +41,18 @@ async function scenario(test: (f: any) => Promise<void>) {
       return { status: response.status, body: parsed };
     };
     const cli = (...args: string[]) => runControlOmb([...args, "--url", url]) as Promise<any>;
-    // Two peers of one section: each can reach the other with every tool.
     const owner = (await cli("new-bot", "--name", "Owner", "--section", "Ops")).bot;
     const peer = (await cli("new-bot", "--name", "Peer", "--section", "Ops")).bot;
     const planPath = join(dataDir, "room-plan.json");
     const plan: Record<string, { script: unknown[] }> = { [owner.id]: { script: [] }, [peer.id]: { script: [] } };
     const script = (botId: string, ...entries: unknown[]) => {
+      if (botId === owner.id) grantFixture(dataDir, { botId }, ["agents:coordinate_bots", "mcp:agents:list_room_targets"]);
+      else grantFixture(dataDir, { botId }, ["mcp:agents:list_room_targets"]);
       (plan[botId] ??= { script: [] }).script.push(...entries);
+      writeFileSync(planPath, JSON.stringify(plan));
+    };
+    const unmounted = (botId: string, entry: unknown) => {
+      Object.assign(plan[botId], { unmounted: true, script: [entry] });
       writeFileSync(planPath, JSON.stringify(plan));
     };
     writeFileSync(planPath, JSON.stringify(plan));
@@ -86,7 +92,8 @@ async function scenario(test: (f: any) => Promise<void>) {
       await expect.poll(() => {
         try {
           const dump = JSON.parse(readFileSync(session.fixtureDumpPath, "utf8"));
-          const env = dump.mcpConfig?.mcpServers?.agents?.env;
+          const mounted = dump.mcpConfig?.mcpServers?.agents?.env;
+          const env = mounted?.OMB_GATE_UPSTREAM ? JSON.parse(mounted.OMB_GATE_UPSTREAM).env : mounted;
           if (env?.OMB_THREAD_ID !== threadId) return false;
           found = env.OMB_COMMS_TOKEN;
           return Boolean(found);
@@ -111,7 +118,7 @@ async function scenario(test: (f: any) => Promise<void>) {
       }, { timeout: 30_000 }).toBe(true);
     };
     try {
-      await test({ api, owner, peer, dataDir, script, say, rows, raw, roots, children, turns, turn, own, told, messages, bot, runState, startRoutine,
+      await test({ api, owner, peer, dataDir, script, unmounted, say, rows, raw, roots, children, turns, turn, own, told, messages, bot, runState, startRoutine,
         tokenOf, gate, open, ready, awaitReady, settle, restart });
     } catch (error) {
       const names: Record<string, string> = { [owner.id]: "Owner", [peer.id]: "Peer" };
@@ -244,7 +251,7 @@ it("R4 a one-way notice opens a notify child in a new thread and never resumes t
 
 it("R5 an external runtime delegates, long-polls assignment_status for the settled child, and is never woken", () => scenario(async (f) => {
   const brief = "R5-BRIEF: count the open tickets and report the number.";
-  f.script(f.peer.id, { key: "P1", match: ["R5-BRIEF"], reply: "R5-RESULT: 7 open tickets." });
+  f.unmounted(f.peer.id, { key: "P1", match: ["R5-BRIEF"], reply: "R5-RESULT: 7 open tickets." });
   const gateway = { id: f.owner.id, threadId: f.owner.activeTaskId };
   writeFileSync(join(f.dataDir, "external-runtimes.json"), JSON.stringify({ [gateway.id]: { token: TOKEN, threadId: gateway.threadId } }), { mode: 0o600 });
 
@@ -272,6 +279,7 @@ it("R5 an external runtime delegates, long-polls assignment_status for the settl
   expect(again.body.inbox[0].deliveredAt).toEqual(expect.any(Number));
   expect((await f.api("GET", `/api/internal/assignment-status?id=${requestId}`, undefined, TOKEN)).body.assignment.status).toBe("completed");
   expect((await f.api("GET", "/api/internal/assignment-status", undefined, TOKEN)).body.outstanding).toEqual([]);
+  expect(f.turn("P1").mounts).toEqual([]);
   const envelope = f.own(f.turn("P1"));
   expect(envelope).toContain(ENVELOPE_MARK);
   expect(envelope).toContain("reads your reply from its inbox");

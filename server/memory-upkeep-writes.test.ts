@@ -1,3 +1,4 @@
+import { resetTestDataDir } from "./testing/cleanup.ts";
 import { readFileSync, rmSync } from "node:fs";
 import { basename, join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -49,7 +50,7 @@ function loopWith(engine: (botId: string) => { generateText?: (prompt: string) =
 
 describe("upkeep state writes", () => {
   beforeEach(() => {
-    rmSync(DATA_DIR, { recursive: true, force: true });
+    resetTestDataDir(DATA_DIR);
     written.paths.length = 0;
     written.states.length = 0;
     for (const bot of BOTS) {

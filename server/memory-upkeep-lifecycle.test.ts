@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { resetTestDataDir } from "./testing/cleanup.ts";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -20,7 +21,7 @@ describe("scheduled memory upkeep", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(2026, 8, 25, 10));
-    rmSync(DATA_DIR, { recursive: true, force: true });
+    resetTestDataDir(DATA_DIR);
     ensureWorkspace(BOT.id);
     writeMemoryFile(BOT.id, NOTEBOOK);
     loop = createMemoryUpkeep({

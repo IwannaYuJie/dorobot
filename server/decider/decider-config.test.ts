@@ -1,4 +1,5 @@
-import { readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { resetTestDataDir } from "../testing/cleanup.ts";
+import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,7 +14,7 @@ const OR_KEY = "sk-or-v1-config-secret-0123456789";
 
 describe("decider config", () => {
   beforeEach(() => {
-    rmSync(DATA_DIR, { recursive: true, force: true });
+    resetTestDataDir(DATA_DIR);
     mkdirSync(DATA_DIR, { recursive: true });
     delete process.env.OMB_JEV_API_KEY;
     delete process.env.OMB_OPENROUTER_DECIDER_KEY;

@@ -151,6 +151,39 @@ describe("encrypted full workspace backups", () => {
     expect(readFileSync(join(result.safetyCopyPath!, "data", "waits.json"), "utf8")).toBe(here);
   });
 
+  it("omits only the root memory index and moves the destination index into the safety copy on legacy restore", async () => {
+    const source = directory(), target = directory();
+    const paths = ["memory-rag.db", "memory-rag.db-wal", "memory-rag.db-shm"];
+    for (const path of paths) {
+      writeFileSync(join(source, path), "old");
+      writeFileSync(join(target, path), "local");
+      expect(omittedFromWorkspaceBackup(path)).toBe(true);
+    }
+    expect(omittedFromWorkspaceBackup("MEMORY-RAG.DB-WAL")).toBe(true);
+    expect(omittedFromWorkspaceBackup("notes/memory-rag.db")).toBe(false);
+    expect(omittedFromWorkspaceBackup("memory-rag.db.txt")).toBe(false);
+    writeFileSync(join(source, "note.txt"), "kept");
+    const exported = await createWorkspaceBackup(source, { password: PASSWORD });
+    const probe = await stageWorkspaceBackup(source, exported.path, { password: PASSWORD });
+    const base = readJson(join(source, ".backups", probe.id, "staged", "manifest.json"));
+    expect(base.entries.map((entry: { path: string }) => entry.path)).toEqual(["note.txt"]);
+    const entries = paths.map(path => ({ path, type: "file", size: 3, mode: 0o600, sha256: createHash("sha256").update("old").digest("hex") }));
+    const manifest = { ...base, entries: [...base.entries, ...entries], summary: { ...base.summary, files: 4, bytes: 13 } };
+    const archive = encryptedPayload(source, Buffer.concat([
+      tarEntry("manifest.json", "File", JSON.stringify(manifest)), tarEntry("data", "Directory"),
+      tarEntry("data/note.txt", "File", "kept"), ...paths.map(path => tarEntry(`data/${path}`, "File", "old")), Buffer.alloc(1024),
+    ]));
+    const staged = await stageWorkspaceBackup(target, archive, { password: PASSWORD });
+    commitPendingWorkspaceRestore(target, staged.id);
+    const result = applyPendingWorkspaceRestore(target);
+    expect(result.restored).toBe(true);
+    expect(readFileSync(join(target, "note.txt"), "utf8")).toBe("kept");
+    for (const path of paths) {
+      expect(existsSync(join(target, path))).toBe(false);
+      expect(readFileSync(join(result.safetyCopyPath!, "data", path), "utf8")).toBe("local");
+    }
+  });
+
   it("leaves Sync with My Cloud's own records out of a backup", async () => {
     const source = directory();
     mkdirSync(join(source, "sync", "trash"), { recursive: true });

@@ -1,5 +1,6 @@
+import { resetTestDataDir } from "./testing/cleanup.ts";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -21,7 +22,7 @@ const START = 1_800_000_000_000;
 const secret = "S".repeat(43);
 
 beforeEach(() => {
-  rmSync(DATA_DIR, { recursive: true, force: true });
+  resetTestDataDir(DATA_DIR);
   mkdirSync(EVENTS_DIR, { recursive: true });
 });
 

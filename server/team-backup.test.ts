@@ -1,4 +1,5 @@
-import { readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { resetTestDataDir } from "./testing/cleanup.ts";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createAgentCard } from "./chat-widgets.ts";
@@ -58,7 +59,7 @@ function fixture() {
 }
 
 describe("additive portable team backups", () => {
-  beforeEach(() => rmSync(DATA_DIR, { recursive: true, force: true }));
+  beforeEach(() => resetTestDataDir(DATA_DIR));
 
   it("keeps fixed goal-history codes through two export/import cycles, without restoring a live card", () => {
     const { store, routines, chief } = fixture();

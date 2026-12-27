@@ -403,7 +403,7 @@ export function createBotMessageRoutes(deps: BotMessageRouteDeps): RouteHandler 
       // paired session or the desktop capability proves a person and lifts the webhook block.
       const personPresent = auth.kind === "session" || DESKTOP_MANAGED;
       if (personPresent && sendId && !guarded && !press && !appSent) noteTypedSend(threadId, sendId, text);
-      if (!retried && !guarded && !relayed && !appSent && !app) {
+      if (!retried && !guarded && !relayed && !appSent) {
         noteOwnerInput(auth, DESKTOP_MANAGED, trigger, bot.id, threadId, sendId, text);
       }
       if (pressKey) pressesInFlight.set(pressKey, sendId);
@@ -595,8 +595,10 @@ export function createBotMessageRoutes(deps: BotMessageRouteDeps): RouteHandler 
       const quoted = source.replyToId ? resolveReplyTarget(bot.threadId, source.replyToId) : undefined;
       const replyTo: ReplyTarget | undefined = quoted && source.reaction && text === source.text ? { ...quoted, reactedWith: source.reaction } : quoted;
       const dataContext = parseDataContext(body.dataContext) ?? (text === source.text ? source.dataContext : undefined);
-      const message = await startTurn(bot.id, text, { threadId: bot.threadId, editedMessageId: messageId, replyTo, sendId, trigger: usageTriggerFor(auth), dataContext,
-        ...(CLOUD_HOME ? { sender: messageSender(auth) } : {}) });
+      const trigger = usageTriggerFor(auth);
+      noteOwnerInput(auth, DESKTOP_MANAGED, trigger, bot.id, bot.threadId, sendId, text);
+      const message = await startTurn(bot.id, text, { threadId: bot.threadId, editedMessageId: messageId, replyTo, sendId, trigger, dataContext,
+        sender: CLOUD_HOME || auth.kind === "session" ? messageSender(auth) : undefined });
       return json(res, 202, { ok: true, message });
     }
 

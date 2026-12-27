@@ -515,6 +515,23 @@ describe("coordinate_bots", () => {
     return { result, calls };
   }
 
+  it("names temporary_tool_grant in the argument hint and enforces its catalog limits before sending", async () => {
+    const tool = availableTools(catalogProfileFromEnv({})).find(entry => entry.name === "coordinate_bots");
+    expect(tool?.inputSchema.properties).toMatchObject({
+      temporary_tool_grant: { required: ["allow"] }, in_my_folder: { type: "boolean" },
+    });
+    expect(tool?.inputSchema.properties).not.toHaveProperty("cwd");
+    expect((await coordinate({ ...BASE, thread: "bad id" })).result.text).toContain("temporary_tool_grant");
+    for (const ttl_minutes of [0, 481]) {
+      const { result, calls } = await coordinate({
+        ...BASE, thread: "new", temporary_tool_grant: { allow: ["agents:coordinate_bots"], ttl_minutes },
+      });
+      expect(result.isError).toBe(true);
+      expect(result.text).toContain("temporary_tool_grant.ttl_minutes");
+      expect(calls).toEqual([]);
+    }
+  });
+
   it("forwards a temporary grant on new work or same-thread rework", async () => {
     const temporary_tool_grant = { allow: ["mcp:vps:host_info"], targets: ["sample-host"], ttl_minutes: 60 };
     const grant = { ...BASE, temporary_tool_grant, thread: "new" };

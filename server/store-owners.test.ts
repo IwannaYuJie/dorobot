@@ -1,4 +1,4 @@
-import { rmSync } from "node:fs";
+import { resetTestDataDir } from "./testing/cleanup.ts";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { botOwner, chiefScope, nameFromEmail } from "../shared/bot-owner.ts";
@@ -11,7 +11,7 @@ const selection = (): ModelSelection => ({ instanceId: "claude", model: "claude-
 const ADA = "ada@acme.test", BOB = "bob@acme.test";
 
 describe("a Team Cloud bot's owner", () => {
-  beforeEach(() => rmSync(DATA_DIR, { recursive: true, force: true }));
+  beforeEach(() => resetTestDataDir(DATA_DIR));
 
   it("is whoever it reports to, else whoever created it, else nobody", () => {
     expect(botOwner({ createdBy: " Ada@Acme.test " })).toBe(ADA);

@@ -48,6 +48,7 @@ export const CREDENTIAL_ENV_NAMES = [
   "OMB_BROWSER_CONNECTION",
   "OMB_USER_DATA",
   "OMB_BOAT_API",
+  "AGENT_DATA_DIR", "OMB_DATA_DIR", "OPENMAUSBOT_HOME",
 ];
 
 // Kept in parity with server/redact.ts: unmistakable token formats are masked wherever they appear, keyed or not.

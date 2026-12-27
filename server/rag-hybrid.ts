@@ -95,27 +95,33 @@ function escapeRegex(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function matchExactToken(haystackLower: string, token: string): boolean {
+function compileExactToken(token: string): string | RegExp {
   if (/^\d+$/.test(token) || token.length <= 5) {
-    const rx = new RegExp(`(?<![a-z0-9])${escapeRegex(token)}(?![a-z0-9])`, "i");
-    return rx.test(haystackLower);
+    return new RegExp(`(?<![a-z0-9])${escapeRegex(token)}(?![a-z0-9])`, "i");
   }
-  return haystackLower.includes(token);
+  return token;
+}
+
+function matchExactToken(haystackLower: string, token: string | RegExp): boolean {
+  return typeof token === "string" ? haystackLower.includes(token) : token.test(haystackLower);
 }
 
 export function hasExactTokenMatch(exactTokens: readonly string[], haystack: string): boolean {
   if (!exactTokens.length || !haystack) return false;
   const lower = haystack.toLowerCase();
-  return exactTokens.some((tok) => matchExactToken(lower, tok));
+  return exactTokens.some((tok) => matchExactToken(lower, compileExactToken(tok)));
 }
 
-export function specificMatchedTermCount(query: string, bracketedSnippet: string): number {
+function specificTerms(query: string) {
   const terms = recallTerms(query).filter((term) => !LOW_SPECIFICITY_TERMS.has(term));
+  return { terms, bigrams: terms.filter(hasCjk) };
+}
+
+function countMatches({ terms, bigrams }: ReturnType<typeof specificTerms>, bracketedSnippet: string): number {
   if (!terms.length) return 0;
-  const bigrams = terms.filter(hasCjk);
-  const regions = [...bracketedSnippet.matchAll(/\[([^[\]]+)\]/g)].map((m) => m[1]!.toLowerCase());
   const matched = new Set<string>();
-  for (const region of regions) {
+  for (const match of bracketedSnippet.matchAll(/\[([^[\]]+)\]/g)) {
+    const region = match[1]!.toLowerCase();
     if (hasCjk(region)) {
       for (const term of bigrams) {
         if (region.includes(term)) matched.add(term);
@@ -125,6 +131,10 @@ export function specificMatchedTermCount(query: string, bracketedSnippet: string
     }
   }
   return matched.size;
+}
+
+export function specificMatchedTermCount(query: string, bracketedSnippet: string): number {
+  return countMatches(specificTerms(query), bracketedSnippet);
 }
 
 export function recencyMultiplier(docAt: number | undefined, now: number = Date.now()): number {
@@ -196,9 +206,9 @@ export interface HybridMemoryResult {
   origin: "hybrid" | "dense" | "fts";
 }
 
-export function fuseMemoryCandidates(params: {
+interface FusionInputs<T> {
   query: string;
-  ftsHits: ReadonlyArray<MemoryHit & { botId: string }>;
+  ftsHits: readonly T[];
   denseHits: readonly RagDenseHit[];
   exactHits?: readonly RagDenseHit[];
   docSimilarities?: ReadonlyMap<string, number>;
@@ -206,38 +216,86 @@ export function fuseMemoryCandidates(params: {
   thresholds?: Partial<HybridThresholds>;
   limit: number;
   now?: number;
+}
+
+type Ranked<T> = { hit: T; rank: number };
+
+interface Candidate<T> {
+  fts?: Ranked<T>;
+  dense?: Ranked<RagDenseHit>;
+  exact?: Ranked<RagDenseHit>;
+}
+
+function rankedCandidates<T>(params: FusionInputs<T>, ftsKey: (hit: T) => string): Map<string, Candidate<T>> {
+  const candidates = new Map<string, Candidate<T>>();
+  function entry(key: string): Candidate<T> {
+    let candidate = candidates.get(key);
+    if (!candidate) {
+      candidate = {};
+      candidates.set(key, candidate);
+    }
+    return candidate;
+  }
+  function addVectorHits(kind: "dense" | "exact", hits: readonly RagDenseHit[]) {
+    hits.forEach((hit, index) => {
+      entry(`${hit.scopeId}\0${hit.docKey}`)[kind] ??= { hit, rank: index + 1 };
+    });
+  }
+  params.ftsHits.forEach((hit, index) => {
+    entry(ftsKey(hit)).fts ??= { hit, rank: index + 1 };
+  });
+  addVectorHits("dense", params.denseHits);
+  addVectorHits("exact", params.exactHits ?? []);
+  return candidates;
+}
+
+function prepareFusion<T extends { snippet: string }>(params: FusionInputs<T>, ftsKey: (hit: T) => string) {
+  const t: HybridThresholds = { ...DEFAULT_HYBRID_THRESHOLDS, ...params.thresholds };
+  const now = params.now ?? Date.now();
+  const matchers = extractExactTokens(params.query).map(compileExactToken);
+  function matchesExact(haystack: string): boolean {
+    if (!matchers.length || !haystack) return false;
+    const lower = haystack.toLowerCase();
+    return matchers.some((matcher) => matchExactToken(lower, matcher));
+  }
+  const candidates = rankedCandidates(params, ftsKey);
+  let terms: ReturnType<typeof specificTerms> | undefined;
+
+  function originOf(
+    { fts, dense, exact }: Candidate<T>,
+    { exactMatch, staleVectorChunk, knownSim }: { exactMatch: boolean; staleVectorChunk: boolean; knownSim?: number },
+  ): HybridMemoryResult["origin"] | undefined {
+    if (staleVectorChunk && !fts && !exactMatch) return;
+    if (exact && exactMatch) return dense && !staleVectorChunk ? "hybrid" : "fts";
+    let count: number | undefined;
+    const specificCount = () => count ??= fts ? countMatches(terms ??= specificTerms(params.query), fts.hit.snippet) : 0;
+    if (dense && !staleVectorChunk) {
+      if (fts && (exactMatch || specificCount() >= 1)) {
+        const needed = exactMatch ? 0 : specificCount() >= 2 ? t.corroboratedSimilarity : Math.max(t.corroboratedSimilarity, Math.min(t.minSimilarity, 0.60));
+        return dense.hit.similarity < needed ? undefined : "hybrid";
+      }
+      return dense.hit.similarity < t.minSimilarity ? undefined : "dense";
+    }
+    if (!fts) return;
+    if (params.denseActive && !exactMatch) {
+      if (specificCount() < 2) return;
+      if (!staleVectorChunk && knownSim !== undefined && knownSim < t.ftsVectorFloor) return;
+    }
+    return "fts";
+  }
+
+  return { now, matchesExact, candidates, originOf };
+}
+
+export function fuseMemoryCandidates(params: FusionInputs<MemoryHit & { botId: string }> & {
   /** Optional live source-of-truth verifier to drop deleted/expired memory files or replace stale pre-edit chunks. */
   verifyLiveMemory?: (botId: string, file: string) => LiveMemoryCheckResult | null;
 }): HybridMemoryResult[] {
-  const t: HybridThresholds = { ...DEFAULT_HYBRID_THRESHOLDS, ...params.thresholds };
-  const now = params.now ?? Date.now();
-  const exactTokens = extractExactTokens(params.query);
-
-  const ftsByKey = new Map<string, { hit: MemoryHit & { botId: string }; rank: number }>();
-  params.ftsHits.forEach((hit, index) => {
-    const key = `${hit.botId}\0${hit.file}`;
-    if (!ftsByKey.has(key)) ftsByKey.set(key, { hit, rank: index + 1 });
-  });
-
-  const denseByKey = new Map<string, { hit: RagDenseHit; rank: number }>();
-  params.denseHits.forEach((hit, index) => {
-    const key = `${hit.scopeId}\0${hit.docKey}`;
-    if (!denseByKey.has(key)) denseByKey.set(key, { hit, rank: index + 1 });
-  });
-
-  const exactByKey = new Map<string, { hit: RagDenseHit; rank: number }>();
-  (params.exactHits ?? []).forEach((hit, index) => {
-    const key = `${hit.scopeId}\0${hit.docKey}`;
-    if (!exactByKey.has(key)) exactByKey.set(key, { hit, rank: index + 1 });
-  });
-
-  const allKeys = new Set([...ftsByKey.keys(), ...denseByKey.keys(), ...exactByKey.keys()]);
+  const { now, matchesExact, candidates, originOf } = prepareFusion(params, (hit) => `${hit.botId}\0${hit.file}`);
   const scored: HybridMemoryResult[] = [];
 
-  for (const key of allKeys) {
-    const fts = ftsByKey.get(key);
-    const dense = denseByKey.get(key);
-    const exact = exactByKey.get(key);
+  for (const [key, candidate] of candidates) {
+    const { fts, dense, exact } = candidate;
     const botId = exact?.hit.scopeId ?? dense?.hit.scopeId ?? fts!.hit.botId;
     const file = exact?.hit.docKey ?? dense?.hit.docKey ?? fts!.hit.file;
 
@@ -258,40 +316,9 @@ export function fuseMemoryCandidates(params: {
       ? clipLiveExcerpt(liveVerified.text)
       : (exact?.hit.text ?? dense?.hit.text ?? (fts ? stripBrackets(fts.hit.snippet) : ""));
     const exactHaystack = liveVerified ? `${file} ${liveVerified.text}` : `${file} ${rawDisplayText}`;
-    const exactMatch = liveVerified
-      ? hasExactTokenMatch(exactTokens, exactHaystack)
-      : (Boolean(exact) || hasExactTokenMatch(exactTokens, exactHaystack));
-    const specificCount = fts ? specificMatchedTermCount(params.query, fts.hit.snippet) : 0;
-
-    // If the cached vector chunk is stale (source file edited since indexing) and neither live FTS nor live exact token matches, drop it.
-    if (staleVectorChunk && !fts && !exactMatch) continue;
-
-    let origin: "hybrid" | "dense" | "fts";
-    if (exact && exactMatch) {
-      origin = dense && !staleVectorChunk ? "hybrid" : "fts";
-    } else if (fts && dense && !staleVectorChunk) {
-      if (exactMatch || specificCount >= 1) {
-        const needed = exactMatch ? 0 : specificCount >= 2 ? t.corroboratedSimilarity : Math.max(t.corroboratedSimilarity, Math.min(t.minSimilarity, 0.60));
-        if (dense.hit.similarity < needed) continue;
-        origin = "hybrid";
-      } else {
-        if (dense.hit.similarity < t.minSimilarity) continue;
-        origin = "dense";
-      }
-    } else if (dense && !staleVectorChunk) {
-      if (dense.hit.similarity < t.minSimilarity) continue;
-      origin = "dense";
-    } else if (fts) {
-      if (params.denseActive) {
-        if (!exactMatch) {
-          if (specificCount < 2) continue;
-          if (!staleVectorChunk && knownSim !== undefined && knownSim < t.ftsVectorFloor) continue;
-        }
-      }
-      origin = "fts";
-    } else {
-      continue;
-    }
+    const exactMatch = (!liveVerified && Boolean(exact)) || matchesExact(exactHaystack);
+    const origin = originOf(candidate, { exactMatch, staleVectorChunk, knownSim });
+    if (!origin) continue;
 
     const at = liveVerified?.at ?? exact?.hit.docAt ?? dense?.hit.docAt ?? fts?.hit.at;
     const snippet = staleVectorChunk && liveVerified
@@ -327,48 +354,15 @@ export interface HybridConversationResult {
   origin: "hybrid" | "dense" | "fts";
 }
 
-export function fuseConversationCandidates(params: {
-  query: string;
-  ftsHits: readonly RecallHit[];
-  denseHits: readonly RagDenseHit[];
-  exactHits?: readonly RagDenseHit[];
-  docSimilarities?: ReadonlyMap<string, number>;
-  denseActive: boolean;
-  thresholds?: Partial<HybridThresholds>;
-  limit: number;
-  now?: number;
+export function fuseConversationCandidates(params: FusionInputs<RecallHit> & {
   /** Optional live source-of-truth verifier against messages.db to prevent recalling deleted or stale edited messages. */
   verifyLiveMessage?: (threadId: string, messageId: string) => LiveMessageCheckResult | null;
 }): HybridConversationResult[] {
-  const t: HybridThresholds = { ...DEFAULT_HYBRID_THRESHOLDS, ...params.thresholds };
-  const now = params.now ?? Date.now();
-  const exactTokens = extractExactTokens(params.query);
-
-  const ftsByKey = new Map<string, { hit: RecallHit; rank: number }>();
-  params.ftsHits.forEach((hit, index) => {
-    const key = `${hit.threadId}\0${hit.messageId}`;
-    if (!ftsByKey.has(key)) ftsByKey.set(key, { hit, rank: index + 1 });
-  });
-
-  const denseByKey = new Map<string, { hit: RagDenseHit; rank: number }>();
-  params.denseHits.forEach((hit, index) => {
-    const key = `${hit.scopeId}\0${hit.docKey}`;
-    if (!denseByKey.has(key)) denseByKey.set(key, { hit, rank: index + 1 });
-  });
-
-  const exactByKey = new Map<string, { hit: RagDenseHit; rank: number }>();
-  (params.exactHits ?? []).forEach((hit, index) => {
-    const key = `${hit.scopeId}\0${hit.docKey}`;
-    if (!exactByKey.has(key)) exactByKey.set(key, { hit, rank: index + 1 });
-  });
-
-  const allKeys = new Set([...ftsByKey.keys(), ...denseByKey.keys(), ...exactByKey.keys()]);
+  const { now, matchesExact, candidates, originOf } = prepareFusion(params, (hit) => `${hit.threadId}\0${hit.messageId}`);
   const scored: HybridConversationResult[] = [];
 
-  for (const key of allKeys) {
-    const fts = ftsByKey.get(key);
-    const dense = denseByKey.get(key);
-    const exact = exactByKey.get(key);
+  for (const [key, candidate] of candidates) {
+    const { fts, dense, exact } = candidate;
     const threadId = fts?.hit.threadId ?? exact?.hit.scopeId ?? dense!.hit.scopeId;
     const messageId = fts?.hit.messageId ?? exact?.hit.docKey ?? dense!.hit.docKey;
 
@@ -392,40 +386,9 @@ export function fuseConversationCandidates(params: {
       ? clipLiveExcerpt(liveCleanText)
       : (exact?.hit.text ?? dense?.hit.text ?? (fts ? stripBrackets(fts.hit.snippet) : ""));
     const exactHaystack = liveCleanText || plainText;
-    const exactMatch = liveVerified
-      ? hasExactTokenMatch(exactTokens, exactHaystack)
-      : (Boolean(exact) || hasExactTokenMatch(exactTokens, exactHaystack));
-    const specificCount = fts ? specificMatchedTermCount(params.query, fts.hit.snippet) : 0;
-
-    // If the vector chunk is stale (message edited since indexing) and neither live FTS nor live exact match holds, drop it.
-    if (staleVectorChunk && !fts && !exactMatch) continue;
-
-    let origin: "hybrid" | "dense" | "fts";
-    if (exact && exactMatch) {
-      origin = dense && !staleVectorChunk ? "hybrid" : "fts";
-    } else if (fts && dense && !staleVectorChunk) {
-      if (exactMatch || specificCount >= 1) {
-        const needed = exactMatch ? 0 : specificCount >= 2 ? t.corroboratedSimilarity : Math.max(t.corroboratedSimilarity, Math.min(t.minSimilarity, 0.60));
-        if (dense.hit.similarity < needed) continue;
-        origin = "hybrid";
-      } else {
-        if (dense.hit.similarity < t.minSimilarity) continue;
-        origin = "dense";
-      }
-    } else if (dense && !staleVectorChunk) {
-      if (dense.hit.similarity < t.minSimilarity) continue;
-      origin = "dense";
-    } else if (fts) {
-      if (params.denseActive) {
-        if (!exactMatch) {
-          if (specificCount < 2) continue;
-          if (!staleVectorChunk && knownSim !== undefined && knownSim < t.ftsVectorFloor) continue;
-        }
-      }
-      origin = "fts";
-    } else {
-      continue;
-    }
+    const exactMatch = (!liveVerified && Boolean(exact)) || matchesExact(exactHaystack);
+    const origin = originOf(candidate, { exactMatch, staleVectorChunk, knownSim });
+    if (!origin) continue;
 
     const vecHit = exact?.hit ?? dense?.hit;
     const hit: RecallHit = fts

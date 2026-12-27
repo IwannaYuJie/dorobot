@@ -1,4 +1,4 @@
-import { rmSync } from "node:fs";
+import { resetTestDataDir } from "./testing/cleanup.ts";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { ROUTINE_HANDOFF_WAIT, type RoutineRunReport } from "../shared/routines.ts";
@@ -136,7 +136,7 @@ function fixture(options: { threadLanguage?: (threadId: string) => string | unde
 
 describe("automation reports", () => {
   beforeEach(() => {
-    rmSync(DATA_DIR, { recursive: true, force: true });
+    resetTestDataDir(DATA_DIR);
   });
 
   it("writes a run's reply into the chat it reports to as one bot line named after the automation", () => {
@@ -175,6 +175,17 @@ describe("automation reports", () => {
     expect(f.store.taskByThread(f.bot.id, f.main)?.unread, "a question puts the chat under To review").toBe(true);
     expect(f.lines()).toEqual([expect.objectContaining({ kind: "text", text: "I drafted a reply to Acme.\nShould I send it?", automation: expect.objectContaining({ needsYou: true }) })]);
     expect(f.notified).toEqual([{ kind: "question", threadId: f.main, detail: "Inbox brief: Should I send it?" }]);
+  });
+
+  it("incremental resume posts only the final routine reply", () => {
+    const f = fixture();
+    const run = f.finished("First sibling returned");
+    f.reports.runSettled({ ...run, status: "waiting", attention: ROUTINE_HANDOFF_WAIT }, `turn-${run.id}`);
+    expect(f.lines()).toEqual([]);
+    expect(f.notified).toEqual([]);
+    f.store.appendMessage(run.threadId!, { role: "bot", kind: "text", text: "Both done", turnId: "last" });
+    f.reports.runSettled(run, "last");
+    expect(f.lines().map(line => line.text)).toEqual(["Both done"]);
   });
 
   it("reports the last reply of the turn that finished the run, not an earlier progress note", () => {

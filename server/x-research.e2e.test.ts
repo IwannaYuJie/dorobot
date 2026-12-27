@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 // End-to-end coverage for research through treg on a real server and a real agents proxy: which bots are shown the X
 // and research tools, and where their calls go. One loopback stub stands in for both treg (OMB_TREG_URL, for a person's
 // own treg key) and the Admin's relay (OMB_CLOUD_X_URL and OMB_CLOUD_X_TOKEN, as a Cloud home is wired). No external
@@ -84,6 +85,7 @@ async function withFixture(test: (f: any) => Promise<void>, options: { plan: boo
       newBot: async (name: string) => (await cli("new-bot", "--name", name)).bot,
       /** Runs one turn of `bot` with these tool steps; answers its listed tools and each step's tool result. */
       turn: async (bot: any, steps: Array<{ tool: string; arguments: unknown }>, options: { failing?: boolean } = {}) => {
+        grantFixture(session.info.dataDir, { botId: bot.id }, RESEARCH_TOOLS.map(tool => `mcp:agents:${tool}`));
         writeFileSync(planPath, JSON.stringify({ [bot.id]: { steps, reply: "Done." } }));
         await cli("send", "--bot", bot.id, "--task", bot.activeTaskId, "--text", "Research this.");
         const settled = (await cli("wait", "--bot", bot.id, "--task", bot.activeTaskId, "--timeout", "30")).status;

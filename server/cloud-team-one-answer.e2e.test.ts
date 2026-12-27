@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 // The same question from two teammates gets one answer, end to end on a Team Cloud. In Bob's private chat Scout asks
 // Bolt for a migration estimate and has Quill look into it too; Quill asks Bolt the same while Bolt still works on it.
 // Bolt answers once, Quill gets that answer, and Bolt's thread for Quill says why it ran no turn of its own. Olive asks
@@ -64,6 +65,9 @@ beforeAll(async () => {
   quill = await create({ name: "Quill", title: "Analyst", section: "Support", reportsTo: BOB.email });
   bolt = await create({ name: "Bolt", title: "Developer", section: "Dev", reportsTo: OLIVE.email });
   pip = await create({ name: "Pip", title: "Assistant", section: "Dev", reportsTo: OLIVE.email });
+  const directory = join(team.home, ".openmausbot");
+  for (const bot of [scout, quill, pip]) grantFixture(directory, { botId: bot.id }, ["agents:coordinate_bots"]);
+  grantFixture(directory, { botId: bolt.id }, ["mcp:agents:list_room_targets"]);
   writeFileSync(planPath(), JSON.stringify({
     [scout.id]: { turns: [
       { steps: [

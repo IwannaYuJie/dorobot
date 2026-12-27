@@ -1,4 +1,5 @@
-import { readFileSync, rmSync } from "node:fs";
+import { resetTestDataDir } from "./testing/cleanup.ts";
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DATA_DIR } from "./config.ts";
@@ -122,7 +123,7 @@ describe("what is sent", () => {
 
 describe("the card's answers", () => {
   beforeEach(() => {
-    rmSync(DATA_DIR, { recursive: true, force: true });
+    resetTestDataDir(DATA_DIR);
     vi.useFakeTimers();
   });
   afterEach(() => vi.useRealTimers());
@@ -236,7 +237,7 @@ describe("the card's answers", () => {
 
 describe("renaming a new bot before its card is answered", () => {
   beforeEach(() => {
-    rmSync(DATA_DIR, { recursive: true, force: true });
+    resetTestDataDir(DATA_DIR);
     vi.useFakeTimers();
   });
   afterEach(() => vi.useRealTimers());

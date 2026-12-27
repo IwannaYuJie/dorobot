@@ -377,6 +377,11 @@ export class RuntimeCoordinator implements Coordinator {
     return { items: polled.items, assignments: polled.assignments.map(a => this.project(a)) };
   }
 
+  hasPendingChildren(root: HandoffView): boolean {
+    this.ready();
+    return this.runtime.hasPendingChildren(root.id, root.threadId);
+  }
+
   outstandingFor(threadId: string): HandoffView[] {
     this.ready();
     return this.store.all({ nonTerminal: true, assigneeThreadId: threadId })
@@ -731,18 +736,22 @@ export class RuntimeCoordinator implements Coordinator {
     const settled = input.settled ?? [];
     const asked = input.asked ?? [];
     const root = a.parentId === undefined;
-    const body = resumed
+    const reports = resumed || settled.length || asked.length
       ? composeResume(a, this.host.names(node, parent && this.project(parent)),
         settled.map(child => composeReport(this.readable(child, a, node), this.host.names(view(child, a), node))),
-        asked.map(child => composeQuestion(this.readable(child, a, node), this.host.names(view(child, a), node))))
+        asked.map(child => composeQuestion(this.readable(child, a, node), this.host.names(view(child, a), node))),
+        (input.pending ?? []).map(child => ({ id: child.id, status: child.status, name: this.host.names(view(child, a), node).assignee })))
+      : "";
+    const body = resumed ? reports
       : root
         ? composeRootTurn(a, { turn: input.turn === "resume" ? "first" : input.turn, restartNote: "", ...(input.answer !== undefined ? { answer: input.answer } : {}),
           ...(input.continuation ? { continuation: input.continuation } : {}) })
         : input.continuation ? `${continuationLine(input.continuation)}\n${input.envelope}` : input.envelope;
+    const extra = !resumed && reports ? "\n\n" + reports : "";
     const note = resumed || root ? body : envelopeNote(body);
     const evidence = (result: HostTurnResult) => result.evidence ? { evidence: result.evidence } : {};
     const result = await this.host.run(node, resumed, signal,
-      { text: `${input.restartNote}${body}`, note: `${input.restartNote}${note}`, restartNote: input.restartNote, turn: input.turn,
+      { text: `${input.restartNote}${body}${extra}`, note: `${input.restartNote}${note}${extra}`, restartNote: input.restartNote, turn: input.turn,
         ...(input.answerCards ? { answerCards: input.answerCards } : {}), ...(settled.length || asked.length ? { hasReports: true } : {}) });
     if (signal.aborted) return { kind: "failed", outcome: "stopped", text: result.text };
     if (result.cap) return { kind: "continue", text: result.text, note: result.cap.note, ...(result.cap.handoffPath ? { handoffPath: result.cap.handoffPath } : {}), ...evidence(result) };

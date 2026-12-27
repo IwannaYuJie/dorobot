@@ -512,14 +512,14 @@ describe("every other setting applies at once with Undo, Full access or not", ()
   it("turns one bot's tool groups off and on by name, keeps the rest as they were, and Undo puts the list back", async () => {
     const fx = fixture();
     (fx.bots.find((bot) => bot.id === "kiwi") as { toolsOff?: string[] }).toolsOff = ["images"];
-    await fx.set("bots.tools", JSON.stringify({ botId: "kiwi", turnOff: ["pages", "meetings"] }));
-    expect(fx.cards()[0]!.card.subtitle).toBe("Kiwi: turn off Pages and apps, Meetings");
+    await fx.set("bots.tools", JSON.stringify({ botId: "kiwi", turnOff: ["pages", "email"] }));
+    expect(fx.cards()[0]!.card.subtitle).toBe("Kiwi: turn off Pages and apps, Email");
     await fx.set("bots.tools", JSON.stringify({ botId: "kiwi", turnOn: ["images"] }));
     expect(await fx.undo()).toEqual({ claimed: true, state: "undone" });
     expect(fx.botPatches).toEqual([
-      { botId: "kiwi", body: { toolsOff: ["meetings", "pages", "images"] } },
-      { botId: "kiwi", body: { toolsOff: ["meetings", "pages"] } },
-      { botId: "kiwi", body: { toolsOff: ["meetings", "pages", "images"] } },
+      { botId: "kiwi", body: { toolsOff: ["pages", "images", "email"] } },
+      { botId: "kiwi", body: { toolsOff: ["pages", "email"] } },
+      { botId: "kiwi", body: { toolsOff: ["pages", "images", "email"] } },
     ]);
     expect((await fx.set("bots.tools", JSON.stringify({ botId: "kiwi", turnOff: ["browser"] }))).status).toBe(400);
     expect((await fx.set("bots.tools", JSON.stringify({ botId: "kiwi", turnOff: ["data"], turnOn: ["data"] }))).status).toBe(400);

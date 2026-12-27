@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -47,6 +48,7 @@ it("sets up an app-event automation from chat, runs on a Composio event, and sho
   };
   const cli = (...args: string[]) => runControlOmb([...args, "--url", fixture.info.url]) as Promise<any>;
   const { bot } = await cli("new-bot", "--name", "Scout");
+  grantFixture(fixture.info.dataDir, { botId: bot.id }, ["mcp:agents:trigger", "mcp:agents:trigger_info"]);
   await api("PATCH", `/api/bots/${bot.id}`, { approvalMode: "ask" });
   const threadId = bot.activeTaskId as string;
   const messages = async () => (await api("GET", `/api/threads/${threadId}/messages?limit=200`)).messages as any[];
@@ -87,7 +89,7 @@ it("sets up an app-event automation from chat, runs on a Composio event, and sho
   expect(broker.harness.composio.instances.get(remoteId)?.trigger_config).toEqual({ query: "from:acme.com" });
 
   // 2. A Composio delivery reaches the service's queue; the server's long-poll starts a run that completes.
-  writeFileSync(planPath, JSON.stringify({ [bot.id]: { steps: [], reply: "Drafted a reply to Ada about order #1042." } }));
+  writeFileSync(planPath, JSON.stringify({ [bot.id]: { unmounted: true, steps: [], reply: "Drafted a reply to Ada about order #1042." } }));
   expect((await broker.deliver(remoteId, { sender: "Ada <ada@acme.com>", subject: "Where is order #1042?", message_text: "Hi" }, "msg_e2e_1")).status).toBe(200);
   await expect.poll(async () => (await trigger(id))?.received, { timeout: 30_000 }).toBe(1);
   const runId = (await trigger(id)).lastRunId as string;
@@ -95,6 +97,7 @@ it("sets up an app-event automation from chat, runs on a Composio event, and sho
   const run = (await api("GET", "/api/routines")).runs.find((candidate: any) => candidate.id === runId);
   expect(run).toMatchObject({ routineId: id, triggerSource: "webhook", eventSource: "app", deliveryId: "msg_e2e_1" });
   expect(run.output).toContain("Drafted a reply");
+  expect(turns().at(-1)).toMatchObject({ botId: bot.id, mounts: [] });
   expect((await snapshot()).attempts.find((attempt: any) => attempt.eventId === "msg_e2e_1")).toMatchObject({ outcome: "started", runId, preview: "From Ada <ada@acme.com> · Where is order #1042?" });
   await expect.poll(() => broker.harness.d1.rows("SELECT * FROM events WHERE acked_at IS NULL").length, { timeout: 30_000 }).toBe(0);
   expect((await messages()).some((message) => message.kind === "routine.run")).toBe(false);

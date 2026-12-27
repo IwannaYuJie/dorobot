@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 
 
 import { mentionedBots, normalizeGroupDefaultResponder, roomResponders } from "./store.ts";
@@ -166,7 +167,7 @@ describe("routine comms e2e on the job runtime (fake ACP fleet)", () => {
   const lastText = (messages: any[]): any => messages.findLast((m: any) => m.kind === "text" && m.role === "bot");
   const chip = (messages: any[], name: string): any => messages.find((m: any) => m.kind === "activity" && m.tool?.name === name);
 
-  const startRoutine = async (botId: string, text: string) => {
+  const startRoutine = async (botId: string, text: string, coordinate = true) => {
     const created = await api("POST", "/api/routines", {
       name: "Runtime communication fixture",
       prompt: text,
@@ -175,6 +176,7 @@ describe("routine comms e2e on the job runtime (fake ACP fleet)", () => {
       schedule: { type: "interval", everyMinutes: 60, anchorAt: Date.now() + 3_600_000 },
     });
     expect(created.status, JSON.stringify(created.body)).toBe(201);
+    if (coordinate) grantFixture(join(home, ".openmausbot"), { routineId: created.body.routine.id }, ["agents:coordinate_bots"]);
     const started = await api("POST", `/api/routines/${created.body.routine.id}/run`);
     expect(started.status, JSON.stringify(started.body)).toBe(201);
     let run: any;
@@ -215,6 +217,7 @@ describe("routine comms e2e on the job runtime (fake ACP fleet)", () => {
     });
     await new Promise<void>((resolve) => compat.listen(0, "127.0.0.1", resolve));
     compatUrl = `http://127.0.0.1:${(compat.address() as AddressInfo).port}/v1`;
+    const profile = { FAKE_ACP_GROK_VERSION: "1.0.41", FAKE_ACP_SESSION_MODELS: "fake-model", FAKE_ACP_MODELS: "fake-model" };
     mkdirSync(join(home, ".openmausbot"), { recursive: true });
     writeFileSync(
       join(home, ".openmausbot", "config.json"),
@@ -225,20 +228,20 @@ describe("routine comms e2e on the job runtime (fake ACP fleet)", () => {
           // the asker: consults the first visible teammate and answers a resume carrying the result with a fixed line
           grok: {
             driver: "grokAgent",
-            environment: { FAKE_ACP_MODE: "ask-peer" },
+            environment: { ...profile, FAKE_ACP_MODE: "ask-peer" },
             config: { cli: FAKE_CLI, fullAuto: true },
           },
           // Plain helpers: a helper that consulted in turn would recurse until the depth limit.
           helper: {
             driver: "grokAgent",
-            environment: { FAKE_ACP_MODE: "happy", FAKE_ACP_DUMP: join(home, "helper.json"), FAKE_ACP_DUMP_PROMPT: "1", FAKE_ACP_HOLD_FILE: holdFile },
+            environment: { ...profile, FAKE_ACP_MODE: "happy", FAKE_ACP_DUMP: join(home, "helper.json"), FAKE_ACP_DUMP_PROMPT: "1", FAKE_ACP_HOLD_FILE: holdFile },
             config: { cli: FAKE_CLI, fullAuto: true },
           },
           // a helper that lists the tools of every MCP server its turn was
           // given: proof of what a delegated turn can reach
           helperTools: {
             driver: "grokAgent",
-            environment: { FAKE_ACP_MODE: "mcp-tools" },
+            environment: { ...profile, FAKE_ACP_MODE: "mcp-tools" },
             config: { cli: FAKE_CLI, fullAuto: true },
           },
           // Hermes shape: keeps the first agents proxy it is offered for the life of the process
@@ -250,19 +253,19 @@ describe("routine comms e2e on the job runtime (fake ACP fleet)", () => {
           // the asker that hands work on with coordinate_bots (mode work)
           askerDelegate: {
             driver: "grokAgent",
-            environment: { FAKE_ACP_MODE: "delegate-peer" },
+            environment: { ...profile, FAKE_ACP_MODE: "delegate-peer" },
             config: { cli: FAKE_CLI, fullAuto: true },
           },
           // The resume is a fresh fake process that learns its agents server only from session/new, so it replays into a new session.
           askerRedelegate: {
             driver: "grokAgent",
-            environment: { FAKE_ACP_MODE: "delegate-peer", FAKE_ACP_REDELEGATE_FILE: join(home, "redelegated"), FAKE_ACP_LOAD_NULL: "1" },
+            environment: { ...profile, FAKE_ACP_MODE: "delegate-peer", FAKE_ACP_REDELEGATE_FILE: join(home, "redelegated"), FAKE_ACP_LOAD_NULL: "1" },
             config: { cli: FAKE_CLI, fullAuto: true },
           },
           // the same asker on an agent that cannot load its earlier session
           askerNoLoad: {
             driver: "grokAgent",
-            environment: {
+            environment: { ...profile,
               FAKE_ACP_MODE: "delegate-peer",
               FAKE_ACP_LOAD_NULL: "1",
               FAKE_ACP_DUMP: join(home, "asker-no-load.json"),
@@ -274,7 +277,7 @@ describe("routine comms e2e on the job runtime (fake ACP fleet)", () => {
           // then answers ordinary follow-ups while the worker remains gated.
           chiefAsync: {
             driver: "grokAgent",
-            environment: {
+            environment: { ...profile,
               FAKE_ACP_MODE: "chief-delegate",
               FAKE_ACP_TASKID_FILE: join(home, "chief-task-id"),
               FAKE_ACP_LOG_FILE: join(home, "chief-fake.log"),
@@ -283,19 +286,19 @@ describe("routine comms e2e on the job runtime (fake ACP fleet)", () => {
           },
           chiefCreator: {
             driver: "grokAgent",
-            environment: { FAKE_ACP_MODE: "create-peer" },
+            environment: { ...profile, FAKE_ACP_MODE: "create-peer", FAKE_ACP_DUMP: join(home, "creator.json") },
             config: { cli: FAKE_CLI, fullAuto: true },
           },
           // crashes at initialize: the requester must see a failed chip and be resumed with the failure
           helperCrash: {
             driver: "grokAgent",
-            environment: { FAKE_ACP_MODE: "exit-early" },
+            environment: { ...profile, FAKE_ACP_MODE: "exit-early" },
             config: { cli: FAKE_CLI, fullAuto: true },
           },
           // succeeds with only an image, no text: the requester still needs a positive terminal record
           helperImage: {
             driver: "grokAgent",
-            environment: { FAKE_ACP_MODE: "image" },
+            environment: { ...profile, FAKE_ACP_MODE: "image" },
             config: { cli: FAKE_CLI, fullAuto: true },
           },
           // the loopback engine above: a turn there stays busy until a save
@@ -304,14 +307,14 @@ describe("routine comms e2e on the job runtime (fake ACP fleet)", () => {
           // turns hold open until the gate file exists, then echo their prompt
           helperGate: {
             driver: "grokAgent",
-            environment: { FAKE_ACP_MODE: "echo-gated", FAKE_ACP_GATE_FILE: gateFile },
+            environment: { ...profile, FAKE_ACP_MODE: "echo-gated", FAKE_ACP_GATE_FILE: gateFile },
             config: { cli: FAKE_CLI, fullAuto: true },
           },
           // a teammate whose delegated turn stops on a tool approval card
           // and waits there until a person answers it
           helperPermission: {
             driver: "grokAgent",
-            environment: { FAKE_ACP_MODE: "permission" },
+            environment: { ...profile, FAKE_ACP_MODE: "permission" },
             config: { cli: FAKE_CLI, fullAuto: false },
           },
         },
@@ -445,14 +448,21 @@ describe("routine comms e2e on the job runtime (fake ACP fleet)", () => {
       });
       const defaultSelection = chief.modelSelection;
 
-      // Team changes are initiated from the chief's own chat in this edition.
-      const send = await api("POST", `/api/bots/${chief.id}/messages`, {
-        text: "Create the specialist team and start the design review.",
-      });
-      expect(send.status).toBe(202);
+      const text = "Create the specialist team and start the design review.";
+      const routine = await startRoutine(chief.id, text, false);
+      await waitUntil(async () => (await runState(routine.body.run.id))?.status === "completed", 30_000, "Chief routine did not finish");
+      const limited = (await api("GET", `/api/threads/${routine.body.run.threadId}/messages`)).body.messages;
+      expect(JSON.parse(readFileSync(join(home, "creator.json.mcp.json"), "utf8")).some((entry: any) => entry.name === "agents")).toBe(false);
+      expect(limited.some((m: any) => m.card?.teamSetupRequest)).toBe(false);
+      expect((await api("GET", "/api/bots")).body.bots.some((b: any) => b.name === "Pixel" && b.section === "Launch")).toBe(false);
+
+      const threadId = chief.mainThreadId;
+      const send = await api("POST", `/api/bots/${chief.id}/messages`, { text, threadId });
+      expect(send.status, JSON.stringify(send.body)).toBe(202);
+      // Team setup applies at once at every level, Ask included: its one record is a notice with Undo, and nothing waits on a person.
       let notice: any;
       await waitUntil(async () => {
-        const messages = (await bot(chief.id)).messages ?? [];
+        const messages = (await api("GET", `/api/threads/${threadId}/messages?limit=50`)).body.messages ?? [];
         notice = messages.find((message: any) => message.card?.requestId && message.card?.teamSetupRequest)?.card;
         return Boolean(notice);
       }, 30_000, "create_bot never showed the team setup notice");
@@ -461,7 +471,7 @@ describe("routine comms e2e on the job runtime (fake ACP fleet)", () => {
       let operator: any;
       let work: any[] = [];
       await waitUntil(async () => {
-        const sent = (await bot(chief.id)).messages ?? [];
+        const sent = (await api("GET", `/api/threads/${threadId}/messages?limit=50`)).body.messages ?? [];
         if (!sent.some((message: any) => message.kind === "activity" && message.tool?.name === "Sent to Pixel")) return false;
         operator = (await api("GET", "/api/bots")).body.bots.find((bot: any) => bot.name === "Pixel" && bot.section === "Launch");
         work = [];
@@ -760,7 +770,7 @@ describe("routine comms e2e on the job runtime (fake ACP fleet)", () => {
       const helper = (await api("POST", "/api/bots")).body.bot;
       await api("PATCH", `/api/bots/${helper.id}`, { name: "PoolHelper", modelSelection: { instanceId: "grok", model: "fake-model" } });
       const asker = (await api("POST", "/api/bots")).body.bot;
-      await api("PATCH", `/api/bots/${asker.id}`, { name: "PoolAsker", modelSelection: { instanceId: "poolLister", model: "fake-model" } });
+      await api("PATCH", `/api/bots/${asker.id}`, { name: "PoolAsker", chiefOfStaff: true, modelSelection: { instanceId: "poolLister", model: "fake-model" } });
 
       const replies = async (count: number) => {
         const deadline = Date.now() + 25_000;
@@ -902,6 +912,7 @@ describe("routine comms e2e on the job runtime (fake ACP fleet)", () => {
       try {
         await hideAll();
         const helper = await named("CapHelper", { modelSelection: { instanceId: "helperCompat", model: "fake-model" } });
+        grantFixture(join(home, ".openmausbot"), { botId: helper.id }, ["mcp:agents:list_bots"]);
         const asker = await named("Asker", { modelSelection: DELEGATOR });
         expect((await startRoutine(asker.id, "hey @CapHelper please pick this up")).status).toBe(201);
 
@@ -997,6 +1008,7 @@ describe("routine comms e2e on the job runtime (fake ACP fleet)", () => {
     const helper = await named("Helper", { modelSelection: { instanceId: "helperTools", model: "fake-model" } });
     const asker = await named("Asker", { modelSelection: DELEGATOR });
 
+    grantFixture(join(home, ".openmausbot"), { botId: helper.id }, ["agents:coordinate_bots", "mcp:agents:assignment_status", "mcp:agents:start_thread", "mcp:agents:list_threads"]);
     const send = await startRoutine(asker.id, "delegate this to @Helper please");
     expect(send.status).toBe(201);
 

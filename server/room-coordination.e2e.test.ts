@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, openSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -28,7 +29,9 @@ async function withRooms(test: (f: any) => Promise<void>) {
   };
   try {
     const sender = (await cli("new-bot", "--name", "Director", "--section", "A")).bot;
+    grantFixture(session.info.dataDir, { botId: sender.id }, ["mcp:agents:list_room_targets", "agents:coordinate_bots"]);
     const target = (await cli("new-bot", "--name", "Engineer", "--section", "A")).bot;
+    grantFixture(session.info.dataDir, { botId: target.id }, ["mcp:agents:list_room_targets"]);
     const source = (await tool("create_channel", { name: "Planning", member_ids: [sender.id], bulletin: "SOURCE_ONLY" })).channel;
     const destination = (await tool("create_channel", { name: "Engineering", member_ids: [target.id], bulletin: "DESTINATION_ONLY" })).channel;
     const planPath = join(session.info.dataDir, "room-plan.json");
@@ -101,11 +104,12 @@ it.each([false, true])("keeps room prompts stable across hand-offs and new messa
   const native = join(f.session.info.dataDir, "native");
   const closes = readdirSync(native).flatMap((file) => readFileSync(join(native, file), "utf8").split("\n").filter(Boolean)
     .map((line) => JSON.parse(line)).filter((row) => row.source === "claude.session" && row.msg?.close).map((row) => row.msg));
+  for (const turn of f.provider()) expect(turn.mounts).not.toContain("phone");
   if (shared) expect(closes).toEqual([]);
   else {
     expect(closes.length).toBeGreaterThan(0);
     for (const close of closes) {
-      expect(close).toEqual({ close: "spawn contract changed", contractChanged: ["mcpServers:~agents", "mcpServers:~phone"] });
+      expect(close).toEqual({ close: "spawn contract changed", contractChanged: ["mcpServers:~agents"] });
     }
   }
   expect(f.handoffs().filter((node: any) => node.botId === f.target.id).map((node: any) => node.status)).toEqual(["completed", "completed", "completed", "completed"]);
@@ -154,7 +158,9 @@ it("lets an explicitly authorized Chief coordinate another team, which can consu
   await f.api(`/api/bots/${f.target.id}`, { section: "Engineering" }, "PATCH");
   await f.api(`/api/bots/${f.sender.id}`, { chiefOfStaff: true, managedSections: ["Engineering"], acknowledgePeerScope: true }, "PATCH");
   const reviewer = (await f.cli("new-bot", "--name", "Reviewer", "--section", "Engineering")).bot;
+  grantFixture(f.session.info.dataDir, { botId: reviewer.id }, ["mcp:agents:list_room_targets"]);
   const reviewRoom = (await f.tool("create_channel", { name: "Quality", member_ids: [reviewer.id] })).channel;
+  grantFixture(f.session.info.dataDir, { botId: f.target.id }, ["agents:coordinate_bots"]);
   f.plan[f.target.id] = {
     steps: [{ arguments: { group_id: reviewRoom.id, bot_ids: [reviewer.id], message: "Check the CSV output" } }],
     reply: "Sent for verification", resumeReply: "CSV implemented and checked",
@@ -231,10 +237,11 @@ it("returns a provider failure to the sender and resumes it to handle the failur
 
 it("retries the same room assignment on the failure wake", () => withRooms(async f => {
   const steps = f.plan[f.sender.id].steps;
+  const chief = (await f.api("/api/bots")).bots.find((bot: any) => bot.chiefOfStaff);
+  f.plan[chief.id] = { unmounted: true, reply: "Incident noted" };
   f.plan[f.target.id] = { turns: [{ fail: true }, { reply: "Built CSV" }] };
   f.plan[f.sender.id] = { turns: [{ steps, reply: "Assigned" }, { steps, reply: "Retrying" }, { reply: "Reviewed" }] };
   await f.start(); expect((await f.wait()).status).toBe("settled");
-  const chief = (await f.api("/api/bots")).bots.find((bot: any) => bot.chiefOfStaff);
   expect(chief.managedSections).toEqual(["A"]);
   await expect.poll(() => f.provider().filter((turn: any) => turn.botId === chief.id)
     .map((turn: any) => /incident report.*Engineer's run in the room \\"Engineering\\" failed/.test(JSON.stringify(turn.prompt))), { timeout: 15_000 }).toEqual([true]);
@@ -296,7 +303,9 @@ it("pins a busy destination's task even when its active task changes", () => wit
 }), 45_000);
 it("consults multiple existing members and returns once, with no discussion prerequisite or new room settings", () => withRooms(async f => {
   const reviewer = (await f.cli("new-bot", "--name", "Reviewer", "--section", "A")).bot;
+  grantFixture(f.session.info.dataDir, { botId: reviewer.id }, ["mcp:agents:list_room_targets"]);
   await f.tool("update_channel", { channel_id: f.source.id, member_ids: [f.sender.id, f.target.id, reviewer.id] });
+  grantFixture(f.session.info.dataDir, { botId: f.sender.id }, ["agents:coordinate_bots", "mcp:agents:request_credential"]);
   f.plan[f.sender.id].steps = [{ arguments: { bot_ids: [f.target.id, reviewer.id], message: "Give one risk from your role" } }];
   f.plan[reviewer.id] = { reply: "Privacy risk" };
   await f.start(); expect((await f.wait()).status).toBe("settled");
@@ -402,6 +411,7 @@ it("resolves a unique teammate name in a bot_ids slot, and refuses an ambiguous 
 
 it("does not repeat a shared brief or rerun recipients on an identical tool retry", () => withRooms(async f => {
   const reviewer = (await f.cli("new-bot", "--name", "Reviewer", "--section", "A")).bot;
+  grantFixture(f.session.info.dataDir, { botId: reviewer.id }, ["mcp:agents:list_room_targets"]);
   await f.tool("update_channel", { channel_id: f.source.id, member_ids: [f.sender.id, f.target.id, reviewer.id] });
   const args = { bot_ids: [f.target.id, reviewer.id], message: "Review the release checklist" };
   f.plan[f.sender.id].steps = [{ arguments: args }, { arguments: args }];
@@ -415,6 +425,7 @@ it("does not repeat a shared brief or rerun recipients on an identical tool retr
 
 it("keeps genuinely different room briefs separate", () => withRooms(async f => {
   const reviewer = (await f.cli("new-bot", "--name", "Reviewer", "--section", "A")).bot;
+  grantFixture(f.session.info.dataDir, { botId: reviewer.id }, ["mcp:agents:list_room_targets"]);
   await f.tool("update_channel", { channel_id: f.source.id, member_ids: [f.sender.id, f.target.id, reviewer.id] });
   f.plan[f.sender.id].steps = [
     { arguments: { bot_ids: [f.target.id], message: "Check the migration" } },
@@ -455,9 +466,18 @@ it.each([false, true])("hands room work directly to three new bots after team se
   await f.api(`/api/bots/${f.sender.id}`, { section: "Sales OS", chiefOfStaff: true, acknowledgePeerScope: true }, "PATCH");
   const made = (name: string, key: string) => ({ tool: "create_bot", capture: { [key]: "\\[id: ([^\\]]+)\\]" },
     arguments: { name, role: `${name} lead`, instructions: `Own the ${name} part of the Sales OS.` } });
+  // Team setup belongs to the Chief's own main conversation. Only the assignment originates in the room.
+  f.plan[f.sender.id] = { steps: [made("Buyer Research", "buyer"), made("Sales Writer", "writer"), made("Revenue Ops", "ops")], reply: "Created" };
+  f.savePlan();
+  await f.cli("send", "--bot", f.sender.id, "--task", f.sender.activeTaskId, "--text", "Create the three Sales OS roles");
+  expect((await f.cli("wait", "--bot", f.sender.id, "--task", f.sender.activeTaskId, "--timeout", "30")).status).toBe("settled");
+  const setup = f.provider()[0];
+  expect(setup.threadId).toBe(f.sender.activeTaskId);
+  const ids = setup.evidence.slice(2).map((step: any) => step.response.result.content[0].text.match(/\[id: ([^\]]+)\]/)[1]);
+  expect(ids).toHaveLength(3);
+  for (const botId of ids) f.plan[botId] = { unmounted: true, reply: `Result from ${botId}` };
   f.plan[f.sender.id] = {
-    steps: [made("Buyer Research", "buyer"), made("Sales Writer", "writer"), made("Revenue Ops", "ops"),
-      { arguments: { group_id: f.source.id, bot_ids: ["{{buyer}}", "{{writer}}", "{{ops}}"], message: "Draft your part of the Sales OS" } }],
+    steps: [{ arguments: { group_id: f.source.id, bot_ids: ids, message: "Draft your part of the Sales OS" } }],
     reply: "Assigned", resumeReply: "Sales OS parts reviewed",
   };
   await f.start();
@@ -476,9 +496,11 @@ it.each([false, true])("hands room work directly to three new bots after team se
     const task = made3.find((bot: any) => bot.id === node.botId).tasks.find((t: any) => t.threadId === node.threadId);
     expect(task.openedBy).toMatchObject({ botId: f.sender.id, threadId: f.source.activeTaskId, kind: "work" });
   }
-  const turns = f.provider();
+  const turns = f.provider().filter((turn: any) => turn.threadId !== f.sender.activeTaskId);
+  expect(turns[0].evidence[0].result.tools.map((t: any) => t.name)).not.toContain("create_bot");
   for (const bot of made3) {
     const turn = turns.find((entry: any) => entry.botId === bot.id);
+    expect(turn.mounts).toEqual([]);
     expect(turn.threadId).toBe(children.find((node: any) => node.botId === bot.id).threadId);
     expect(JSON.stringify(turn.prompt)).toContain("Draft your part of the Sales OS");
     expect(`${turn.system}${JSON.stringify(turn.prompt)}`).not.toContain("SOURCE_ONLY");

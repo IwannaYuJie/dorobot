@@ -7,6 +7,7 @@ import { ensureDirs } from "../../config.ts";
 import type { ProviderInstance } from "../../contracts.ts";
 import { removeTempDir } from "../../testing/cleanup.ts";
 import { recordEvents } from "../../testing/events.ts";
+import { createAcpDriver } from "./core.ts";
 import { GeminiAgentDriver } from "./gemini.ts";
 import { acpNativeIncomingLogMessage } from "./host.ts";
 import { GrokAgentDriver, grokInheritedProfile, grokToolScopeProfile } from "./grok.ts";
@@ -28,6 +29,21 @@ async function fixture(driver = GrokAgentDriver, environment: Record<string, str
   return { instance, recorder: recordEvents(instance.adapter), dump, launches };
 }
 const init = { _meta: { grokShell: true, agentVersion: "1.0.41" } };
+
+it("exposes temporary tool cleanup only for drivers with scoped session parameters", async () => {
+  const { instance: generic } = await fixture(GeminiAgentDriver);
+  expect(generic.adapter.clearTemporaryTools).toBeUndefined();
+
+  const scopedDriver = createAcpDriver({
+    driverKind: "scopeTest", displayName: "Scope Test", defaultCli: cli,
+    models: { default: "test", options: [{ id: "test", label: "Test" }] },
+    nativeSource: "test.acp", loginNote: "unused", spawnArgs: () => [],
+    pickAuthMethod: () => null, authFailure: "continue", isAuthenticated: () => true,
+    toolScopeSessionParams: () => ({}),
+  });
+  const { instance: scoped } = await fixture(scopedDriver);
+  expect(scoped.adapter.clearTemporaryTools).toBeTypeOf("function");
+});
 
 it("omits late MCP catalog replies and native diagnostics that could carry credentials", () => {
   const message = { jsonrpc: "2.0", id: 7, result: { result: { servers: [{ env: { ORDINARY: "private-fixture-value" } }] } } };
@@ -165,4 +181,41 @@ it("refuses unsupported ACP native restrictions before a prompt even in Full acc
   const f = await fixture(GeminiAgentDriver);
   await expect(f.instance.adapter.sendTurn({ threadId: "unsupported", text: "Must not run", approvalMode: "full", toolScope: { allow: [] } })).rejects.toThrow(/native tool selection.*not supported/i);
   expect(existsSync(`${f.dump}.mcp.json`)).toBe(false);
+});
+
+it.each([
+  { nativeAccess: undefined, mcp: true, error: /native:search_tool.*native:use_tool/ },
+  { nativeAccess: [], mcp: true, expected: ["search_tool", "use_tool"] },
+  { nativeAccess: ["native:read"], mcp: false, expected: ["read_file", "list_dir", "grep"] },
+  { nativeAccess: [], mcp: false, expected: [], denied: ["read_file"] },
+  { nativeAccess: ["native:workspace", "native:command", "native:image"], mcp: false,
+    expected: ["search_replace", "write", "run_terminal_command", "kill_command_or_subagent", "get_command_or_subagent_output", "image_gen", "image_edit"] },
+  { nativeAccess: ["native:read"], mcp: false, inherited: true, expected: ["read_file"], denied: ["grep"] },
+  { nativeAccess: [], mcp: true, version: "1.0.42", error: /update Grok/i },
+])("applies host grants to Grok session profiles %#", async ({ nativeAccess, mcp, expected, denied, inherited, version, error }) => {
+  const f = await fixture(GrokAgentDriver, { FAKE_ACP_GROK_VERSION: version ?? "1.0.41" });
+  const home = dirname(f.dump);
+  if (inherited) {
+    const path = join(home, "reader.md");
+    writeFileSync(join(home, ".grok/config.toml"), `[agent]\ndefinition=${JSON.stringify(path)}\n`);
+    writeFileSync(path, "---\nname: reader\ndescription: Existing restriction\ndisallowedTools: [grep]\n---\n");
+  }
+  const allow = mcp ? ["mcp:agents:list_bots"] : [...nativeAccess ?? [], "native:spawn_subagent"];
+  await f.instance.adapter.sendTurn({
+    threadId: "host-grants", text: "Fixture", cwd: home, nativeAccess,
+    toolScope: inherited ? { allow, deny: ["native:list_dir"] } : { allow },
+    integrations: mcp ? { agents: { command: "node", args: ["agents"], env: {} } } : {},
+  });
+  await f.recorder.until(event => event.type === "turn.completed");
+  const errors = f.recorder.events.filter(event => event.type === "runtime.error");
+  if (error) {
+    expect(errors.some(event => error.test(event.message))).toBe(true);
+    expect(existsSync(`${f.dump}.session.json`)).toBe(false);
+    return;
+  }
+  expect(errors).toEqual([]);
+  const profile = JSON.parse(readFileSync(`${f.dump}.session.json`, "utf8"))._meta.agentProfile;
+  expect(profile.disallowedTools).toEqual(denied ?? []);
+  const names = profile.toolConfig.tools.map((tool: { name_override: string }) => tool.name_override);
+  expect(names.filter((name: string) => !profile.disallowedTools.includes(name))).toEqual(expected);
 });

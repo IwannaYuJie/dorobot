@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 // A 2 GB Starter-sized machine that fits one turn at a time, on the fake engine: whose turn goes next, and what a stop does.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -28,6 +29,7 @@ async function fixture(test: (f: any) => Promise<void>) {
 it("starts the person's own line ahead of a hand-off that was already waiting for memory, and the hand-off right after", () => fixture(async (f) => {
   const [chief, first, second, person] = [await f.bot("Clive"), await f.bot("First"), await f.bot("Second"), await f.bot("Person's bot")];
   await f.api(`/api/bots/${chief.id}`, { chiefOfStaff: true, managedSections: ["Team"], acknowledgePeerScope: true }, "PATCH");
+  for (const bot of [first, second, person]) grantFixture(f.dataDir, { botId: bot.id }, ["mcp:agents:list_room_targets"]);
   const gate = join(f.dataDir, "first-may-finish"), firstRunning = join(f.dataDir, "first-is-running");
   writeFileSync(f.planPath, JSON.stringify({
     [chief.id]: { steps: [{ arguments: { bot_ids: [first.id], message: "First job" } }, { arguments: { bot_ids: [second.id], message: "Second job" } }], reply: "Sent", resumeReply: "Done" },
@@ -62,6 +64,7 @@ it("on Starter, hand-offs to busy bots start at once: one thread per bot holds o
   expect((await f.api("/api/config", undefined, "GET")).cloudStarter).toBe(true);
   const [chief, target, other] = bots;
   await f.api(`/api/bots/${chief.id}`, { chiefOfStaff: true, managedSections: ["Team"], acknowledgePeerScope: true }, "PATCH");
+  for (const bot of [target, other]) grantFixture(f.dataDir, { botId: bot.id }, ["mcp:agents:list_room_targets"]);
   const gate = join(f.dataDir, "target-may-finish");
   writeFileSync(f.planPath, JSON.stringify({
     [chief.id]: { steps: [{ arguments: { bot_ids: [target.id], message: "While you are busy" } }, { arguments: { bot_ids: [other.id], message: "Also while busy" } }], reply: "Sent", resumeReply: "Done" },
@@ -81,6 +84,7 @@ it("on Starter, hand-offs to busy bots start at once: one thread per bot holds o
 
 it("a typed stop ends a turn waiting for memory at once and never starts it, and a stop for an idle bot starts nothing", () => fixture(async (f) => {
   const [running, waiting, idle] = [await f.bot("Running"), await f.bot("Waiting"), await f.bot("Idle")];
+  for (const bot of [running, waiting, idle]) grantFixture(f.dataDir, { botId: bot.id }, ["mcp:agents:list_room_targets"]);
   const gate = join(f.dataDir, "running-may-finish");
   writeFileSync(f.planPath, JSON.stringify({ [running.id]: { gateFile: gate, reply: "Done" }, [waiting.id]: { reply: "Never" }, [idle.id]: { reply: "Never" } }));
   await f.cli("send", "--bot", running.id, "--task", running.activeTaskId, "--text", "A long job.");

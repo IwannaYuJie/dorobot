@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { resetTestDataDir } from "../testing/cleanup.ts";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type Server } from "node:http";
@@ -21,7 +22,7 @@ const sonnet: ModelSelection = { instanceId: "claude", model: "claude-sonnet-5" 
 const servers: Server[] = [];
 const apps: ChatApps[] = [];
 
-beforeEach(() => rmSync(DATA_DIR, { recursive: true, force: true }));
+beforeEach(() => resetTestDataDir(DATA_DIR));
 afterEach(async () => {
   for (const app of apps.splice(0)) app.close();
   await Promise.all(servers.splice(0).map((server) => new Promise((done) => server.close(done))));

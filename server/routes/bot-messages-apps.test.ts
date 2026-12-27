@@ -1,7 +1,7 @@
 // `accept` stands in for the server's direct send: the app context goes in front of the composed prompt on
 // every path, and `fromApp` is stored on the line, whether it starts a turn, is steered in, or waits in the
 // queue and drains later.
-import { rmSync } from "node:fs";
+import { resetTestDataDir } from "../testing/cleanup.ts";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -29,7 +29,7 @@ const opened: ChatApps[] = [];
 let sends = 0;
 const sendId = () => `send-${String(++sends).padStart(16, "0")}`;
 
-beforeEach(() => rmSync(DATA_DIR, { recursive: true, force: true }));
+beforeEach(() => resetTestDataDir(DATA_DIR));
 afterEach(async () => {
   for (const apps of opened.splice(0)) apps.close();
   await Promise.all(servers.splice(0).map((server) => new Promise((done) => server.close(done))));

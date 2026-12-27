@@ -76,7 +76,7 @@ export interface HandoffView {
   /** The answer its next turn carries, and who gave it when the person did not. */
   answer?: string;
   answeredBy?: Answerer;
-  /** While its turn runs: the teammates' questions that turn was resumed with. */
+  /** While its turn runs: the teammates' questions and results delivered with that turn. */
   carrying?: string[];
   cards?: string[];
   continuation?: { note: string; handoffPath?: string; count: number };
@@ -200,6 +200,7 @@ export interface Coordinator {
    * with reply none outside rooms. */
   answersTo(id: string): { botId: string; threadId: string } | undefined;
   has(id: string): boolean;
+  hasPendingChildren(root: HandoffView): boolean;
   /** Every row of the last thirty days, parsed: for tests and one-off tools, never for a path a turn takes. */
   all(): HandoffView[];
   /** The newest of the roots `ids` whose turn happens in this thread; reads those rows by id. */

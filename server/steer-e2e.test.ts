@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 // POSIX-gated like the other CLI e2es: the fakes are shebang scripts.
 import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -110,14 +111,14 @@ posixOnly("mid-turn steering e2e", () => {
             },
             config: { cli: FAKE_CLAUDE, permissionMode: "bypassPermissions" },
           },
-          acp: { driver: "grokAgent", environment: { FAKE_ACP_MODE: "hang" }, config: { cli: FAKE_ACP, fullAuto: true } },
+          acp: { driver: "grokAgent", environment: { FAKE_ACP_GROK_VERSION: "1.0.41", FAKE_ACP_SESSION_MODELS: "fake-acp-model", FAKE_ACP_MODE: "hang" }, config: { cli: FAKE_ACP, fullAuto: true } },
           acpQuestion: {
             driver: "grokAgent", config: { cli: FAKE_ACP },
-            environment: { FAKE_ACP_MODE: "question", FAKE_ACP_HOLD_ON_CANCELLED: "1", FAKE_ACP_PERMISSION_ANSWER: join(home, "color.txt") },
+            environment: { FAKE_ACP_GROK_VERSION: "1.0.41", FAKE_ACP_SESSION_MODELS: "fake-acp-model", FAKE_ACP_MODE: "question", FAKE_ACP_HOLD_ON_CANCELLED: "1", FAKE_ACP_PERMISSION_ANSWER: join(home, "color.txt") },
           },
           codexQuestions: {
             driver: "codex", config: { cli: FAKE_CODEX },
-            environment: { FAKE_CODEX_MODE: "multi-question", FAKE_CODEX_DUMP: join(home, "questions.json"), FAKE_CODEX_DUMP_TURNS_ONLY: "1" },
+            environment: { FAKE_CODEX_MCP_OVERRIDES: "1", FAKE_CODEX_MODE: "multi-question", FAKE_CODEX_DUMP: join(home, "questions.json"), FAKE_CODEX_DUMP_TURNS_ONLY: "1" },
           },
           hermes: {
             driver: "hermesAgent",
@@ -125,16 +126,16 @@ posixOnly("mid-turn steering e2e", () => {
             config: { cli: FAKE_ACP, fullAuto: true },
           },
           // codex parks its turn on an unanswered question; turn/steer folds new input into that live turn without ending it.
-          codex: { driver: "codex", environment: { FAKE_CODEX_MODE: "question", FAKE_CODEX_ASK_HOLD: "1" }, config: { cli: FAKE_CODEX } },
+          codex: { driver: "codex", environment: { FAKE_CODEX_MCP_OVERRIDES: "1", FAKE_CODEX_MODE: "question", FAKE_CODEX_ASK_HOLD: "1" }, config: { cli: FAKE_CODEX } },
           codexFinish: {
             driver: "codex",
-            environment: { FAKE_CODEX_MODE: "question", FAKE_CODEX_ASK_HOLD: "1", FAKE_CODEX_FINISH_ON_STEER: "1" },
+            environment: { FAKE_CODEX_MCP_OVERRIDES: "1", FAKE_CODEX_MODE: "question", FAKE_CODEX_ASK_HOLD: "1", FAKE_CODEX_FINISH_ON_STEER: "1" },
             config: { cli: FAKE_CODEX },
           },
           codexRace: {
             driver: "codex",
             environment: {
-              FAKE_CODEX_MODE: "question",
+              FAKE_CODEX_MCP_OVERRIDES: "1", FAKE_CODEX_MODE: "question",
               FAKE_CODEX_ASK_HOLD: "1",
               FAKE_CODEX_STEER_ERROR_FILE: codexSteerGate,
             },
@@ -271,7 +272,7 @@ posixOnly("mid-turn steering e2e", () => {
 
   it("a message sent with followUp: restart to an engine that cannot steer stops the turn and runs next", async () => {
     const created = (await api("POST", "/api/bots")).body.bot;
-    await api("PATCH", `/api/bots/${created.id}`, { modelSelection: { instanceId: "acp", model: "fake-model" } });
+    await api("PATCH", `/api/bots/${created.id}`, { modelSelection: { instanceId: "acp", model: "fake-acp-model" } });
     expect((await api("POST", `/api/bots/${created.id}/messages`, { text: "first" })).status).toBe(202);
     await waitFor(async () => (await getBot(created.id)).busy === true, "the hung turn to start");
     const restarted = await api("POST", `/api/bots/${created.id}/messages`, { text: "second", followUp: "restart" });
@@ -318,7 +319,7 @@ posixOnly("mid-turn steering e2e", () => {
 
   it("a typed stop to an engine that cannot steer ends the turn instead of waiting in the queue", async () => {
     const created = (await api("POST", "/api/bots")).body.bot;
-    await api("PATCH", `/api/bots/${created.id}`, { modelSelection: { instanceId: "acp", model: "fake-model" } });
+    await api("PATCH", `/api/bots/${created.id}`, { modelSelection: { instanceId: "acp", model: "fake-acp-model" } });
     expect((await api("POST", `/api/bots/${created.id}/messages`, { text: "first" })).status).toBe(202);
     await waitFor(async () => (await getBot(created.id)).busy === true, "the hung turn to start");
 
@@ -334,57 +335,60 @@ posixOnly("mid-turn steering e2e", () => {
     rmSync(lateSteerContinuationGate, { force: true });
     rmSync(lateSteerDump, { force: true });
     const created = (await api("POST", "/api/bots")).body.bot;
-    await api("PATCH", `/api/bots/${created.id}`, { modelSelection: { instanceId: "claudeLateSteer", model: "claude-fake" } });
+    const restore = grantFixture(join(home, ".openmausbot"), { botId: created.id }, ["mcp:agents:list_bots"]);
+    try {
+      await api("PATCH", `/api/bots/${created.id}`, { modelSelection: { instanceId: "claudeLateSteer", model: "claude-fake" } });
 
-    expect((await api("POST", `/api/bots/${created.id}/messages`, { text: "first" })).status).toBe(202);
-    await waitFor(async () => (await getBot(created.id)).busy === true, "the turn to start");
-    await waitFor(async () => (await getBot(created.id)).messages.some((m: any) => m.kind === "activity"), "the tool chip");
-    let dump: any;
-    await waitFor(async () => {
-      try {
-        dump = JSON.parse(readFileSync(lateSteerDump, "utf8"));
-        return true;
-      } catch {
-        return false;
-      }
-    }, "the fake's spawn dump");
-    const token = dump.mcpConfig.mcpServers.agents.env.OMB_COMMS_TOKEN as string;
-    expect(token).toMatch(/^[a-f0-9]{48}$/);
-    const internalTools = async () =>
-      (await fetch(`${BASE}/api/internal/agents`, { headers: { authorization: `Bearer ${token}` } })).status;
-    expect(await internalTools()).toBe(200);
+      expect((await api("POST", `/api/bots/${created.id}/messages`, { text: "first" })).status).toBe(202);
+      await waitFor(async () => (await getBot(created.id)).busy === true, "the turn to start");
+      await waitFor(async () => (await getBot(created.id)).messages.some((m: any) => m.kind === "activity"), "the tool chip");
+      let dump: any;
+      await waitFor(async () => {
+        try {
+          dump = JSON.parse(readFileSync(lateSteerDump, "utf8"));
+          return true;
+        } catch {
+          return false;
+        }
+      }, "the fake's spawn dump");
+      const token = JSON.parse(dump.mcpConfig.mcpServers.agents.env.OMB_GATE_UPSTREAM).env.OMB_COMMS_TOKEN as string;
+      expect(token).toMatch(/^[a-f0-9]{48}$/);
+      const internalTools = async () =>
+        (await fetch(`${BASE}/api/internal/agents`, { headers: { authorization: `Bearer ${token}` } })).status;
+      expect(await internalTools()).toBe(200);
 
-    const second = await api("POST", `/api/bots/${created.id}/messages`, { text: "and also this" });
-    expect(second.status).toBe(202);
-    expect(second.body.steered).toBe(true);
-    writeFileSync(lateSteerFinishGate, "finish");
-    await waitFor(
-      async () => (await getBot(created.id)).messages.filter((m: any) => m.kind === "activity").length === 2,
-      "the continuation's tool chip",
-    );
-    expect((await getBot(created.id)).busy).toBe(true);
-    expect(await internalTools()).toBe(200);
+      const second = await api("POST", `/api/bots/${created.id}/messages`, { text: "and also this" });
+      expect(second.status).toBe(202);
+      expect(second.body.steered).toBe(true);
+      writeFileSync(lateSteerFinishGate, "finish");
+      await waitFor(
+        async () => (await getBot(created.id)).messages.filter((m: any) => m.kind === "activity").length === 2,
+        "the continuation's tool chip",
+      );
+      expect((await getBot(created.id)).busy).toBe(true);
+      expect(await internalTools()).toBe(200);
 
-    writeFileSync(lateSteerContinuationGate, "finish");
-    await waitFor(async () => (await getBot(created.id)).busy === false, "the turn to settle");
-    expect(await internalTools()).toBe(401);
-    const bot = await getBot(created.id);
-    const texts = bot.messages.filter((m: any) => m.kind === "text").map((m: any) => `${m.role}:${m.role === "bot" ? withoutTurnClock(m.text) : m.text}`);
-    expect(texts.slice(1)).toEqual([
-      "user:first",
-      "bot:hello from fake claude",
-      "user:and also this",
-      "bot:reply to: first",
-      "bot:hello from fake claude",
-      "bot:reply to: and also this",
-    ]);
-    const events = readFileSync(join(home, ".openmausbot", "events", `${created.threadId}.ndjson`), "utf8")
-      .trim().split("\n").map((line) => JSON.parse(line));
-    const completed = events.filter((e) => e.type === "turn.completed");
-    expect(completed).toHaveLength(1);
-    const answered = events.findIndex((e) => e.type === "item.completed" && e.itemType === "assistant_text" && e.text === "reply to: and also this");
-    expect(answered).toBeGreaterThan(-1);
-    expect(events.indexOf(completed[0])).toBeGreaterThan(answered);
+      writeFileSync(lateSteerContinuationGate, "finish");
+      await waitFor(async () => (await getBot(created.id)).busy === false, "the turn to settle");
+      expect(await internalTools()).toBe(401);
+      const bot = await getBot(created.id);
+      const texts = bot.messages.filter((m: any) => m.kind === "text").map((m: any) => `${m.role}:${m.role === "bot" ? withoutTurnClock(m.text) : m.text}`);
+      expect(texts.slice(1)).toEqual([
+        "user:first",
+        "bot:hello from fake claude",
+        "user:and also this",
+        "bot:reply to: first",
+        "bot:hello from fake claude",
+        "bot:reply to: and also this",
+      ]);
+      const events = readFileSync(join(home, ".openmausbot", "events", `${created.threadId}.ndjson`), "utf8")
+        .trim().split("\n").map((line) => JSON.parse(line));
+      const completed = events.filter((e) => e.type === "turn.completed");
+      expect(completed).toHaveLength(1);
+      const answered = events.findIndex((e) => e.type === "item.completed" && e.itemType === "assistant_text" && e.text === "reply to: and also this");
+      expect(answered).toBeGreaterThan(-1);
+      expect(events.indexOf(completed[0])).toBeGreaterThan(answered);
+    } finally { restore(); }
   }, 40_000);
 
   it("keeps two queued attachment messages as two native images in one follow-up turn", async () => {
@@ -617,7 +621,7 @@ posixOnly("mid-turn steering e2e", () => {
 
   it("an engine without a live session preserves the message in the server-side queue", async () => {
     const created = (await api("POST", "/api/bots")).body.bot;
-    await api("PATCH", `/api/bots/${created.id}`, { modelSelection: { instanceId: "acp", model: "fake-model" } });
+    await api("PATCH", `/api/bots/${created.id}`, { modelSelection: { instanceId: "acp", model: "fake-acp-model" } });
     expect((await api("POST", `/api/bots/${created.id}/messages`, { text: "first" })).status).toBe(202);
     await waitFor(async () => (await getBot(created.id)).busy === true, "the hung turn to start");
     const person = await asPairedPerson();
@@ -641,7 +645,7 @@ posixOnly("mid-turn steering e2e", () => {
 
   it("a message waiting for a free slot still names the paired person once it runs", async () => {
     const created = (await api("POST", "/api/bots")).body.bot;
-    await api("PATCH", `/api/bots/${created.id}`, { modelSelection: { instanceId: "acp", model: "fake-model" } });
+    await api("PATCH", `/api/bots/${created.id}`, { modelSelection: { instanceId: "acp", model: "fake-acp-model" } });
     const limit = (await api("GET", "/api/config")).body.threads.maxConcurrentPerBot as number;
     const threads: string[] = [created.threadId];
     for (let i = 0; i < limit; i++) {
@@ -677,9 +681,12 @@ posixOnly("mid-turn steering e2e", () => {
     const created = (await api("POST", "/api/bots")).body.bot;
     const hermes = (await api("GET", "/api/instances")).body.instances.find((i: any) => i.instanceId === "hermes");
     expect(hermes.capabilities.queueing).toBe(true);
-    await api("PATCH", `/api/bots/${created.id}`, { modelSelection: { instanceId: "hermes", model: hermes.models.default } });
+    const person = await asPairedPerson();
+    const updated = await person("PATCH", `/api/bots/${created.id}`, { chiefOfStaff: true, singleWindowMode: true, modelSelection: { instanceId: "hermes", model: hermes.models.default } });
+    expect(updated.status).toBe(200);
+    expect(updated.body.bot.modelSelection.instanceId).toBe("hermes");
 
-    expect((await api("POST", `/api/bots/${created.id}/messages`, { text: "first" })).status).toBe(202);
+    expect((await person("POST", `/api/bots/${created.id}/messages`, { text: "first" })).status).toBe(202);
     const nativeRows = () => {
       try {
         return readFileSync(join(home, ".openmausbot", "native", `${created.threadId}.ndjson`), "utf8")
@@ -691,7 +698,7 @@ posixOnly("mid-turn steering e2e", () => {
     await waitFor(async () => nativeRows().some((row) => row.dir === "in" && row.msg?.params?.update?.content?.text === "working. "), "Hermes to work on the turn");
     let second: Awaited<ReturnType<typeof api>>;
     try {
-      second = await api("POST", `/api/bots/${created.id}/messages`, { text: "and also this" });
+      second = await person("POST", `/api/bots/${created.id}/messages`, { text: "and also this" });
     } finally {
       writeFileSync(hermesGate, "finish");
     }
@@ -802,7 +809,7 @@ posixOnly("mid-turn steering e2e", () => {
 
   it("an engine without live steering keeps its queue through the steer endpoint, then drains after Stop", async () => {
     const created = (await api("POST", "/api/bots")).body.bot;
-    await api("PATCH", `/api/bots/${created.id}`, { modelSelection: { instanceId: "acp", model: "fake-model" } });
+    await api("PATCH", `/api/bots/${created.id}`, { modelSelection: { instanceId: "acp", model: "fake-acp-model" } });
     expect((await api("POST", `/api/bots/${created.id}/messages`, { text: "first" })).status).toBe(202);
     await waitFor(async () => (await getBot(created.id)).busy === true, "the hung turn to start");
     const queued = await api("POST", `/api/bots/${created.id}/messages`, { text: "second" });
@@ -871,7 +878,7 @@ posixOnly("mid-turn steering e2e", () => {
 
   it("a room whose engine cannot steer keeps its queue, then drains after Stop", async () => {
     const created = (await api("POST", "/api/bots")).body.bot;
-    await api("PATCH", `/api/bots/${created.id}`, { modelSelection: { instanceId: "acp", model: "fake-model" } });
+    await api("PATCH", `/api/bots/${created.id}`, { modelSelection: { instanceId: "acp", model: "fake-acp-model" } });
     const room = (await api("POST", "/api/groups", {
       name: "Queue room",
       memberIds: [created.id],
@@ -1107,7 +1114,7 @@ posixOnly("mid-turn steering e2e", () => {
       section, name, chiefOfStaff: true, singleWindowMode: true, pinnedMainThreadId: chief.threadId,
       modelSelection: { instanceId: "claude", model: "claude-fake" },
     })).status).toBe(200);
-    const model = (await api("GET", "/api/instances")).body.instances.find((i: any) => i.instanceId === instanceId).models.default;
+    const model = instanceId === "acpQuestion" ? "fake-acp-model" : (await api("GET", "/api/instances")).body.instances.find((i: any) => i.instanceId === instanceId).models.default;
     expect((await person("PATCH", `/api/bots/${worker.id}`, { section, modelSelection: { instanceId, model } })).status).toBe(200);
     expect((await api("POST", `/api/bots/${worker.id}/messages`, { text: "Ask me." })).status).toBe(202);
     const notices = async () => (await getBot(chief.id)).messages.filter((m: any) => m.threadRef?.threadId === worker.threadId);

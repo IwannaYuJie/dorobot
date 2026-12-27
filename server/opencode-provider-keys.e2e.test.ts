@@ -129,6 +129,7 @@ it("saves keys for any OpenCode provider on a Cloud, shows only their names, and
 
   const { bot } = (await api("POST", "/api/bots", { name: "Venice bot", modelSelection: { instanceId: "opencodeGo", model: "fixture/warm" } })).body;
   const thread = (await api("POST", `/api/bots/${bot.id}/tasks`, { title: "Mine" })).body.task.threadId as string;
+  expect((await api("PATCH", `/api/bots/${bot.id}`, { chiefOfStaff: true, mainThreadChoice: thread })).status).toBe(200);
   const prompts = `${dump}.prompts.jsonl`;
   rmSync(prompts, { force: true });
   expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: "Hello.", threadId: thread })).status).toBe(202);

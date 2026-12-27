@@ -325,6 +325,32 @@ it("12 组本人和代建自动化按运行快照匹配，额度窗口自动推�
   }
 });
 
+it("重启只认领同一根任务下已核实的手动运行", () => {
+  const f = fixture();
+  const job: Routine = { id: "job", name: "check", botId: root.botId, prompt: "check", target: "bot",
+    schedule: { type: "interval", everyMinutes: 30, anchorAt: now }, enabled: true, runOn: "maus",
+    durationMinutes: 15, createdAt: now, updatedAt: now, nextRunAt: now };
+  const run = { ...job, id: "run", triggerSource: "manual", routineId: job.id, routineName: job.name,
+    threadId: root.threadId, manual: true, status: "running", scheduledFor: now } satisfies RoutineRun;
+  const trust = (current = run) => createOwnerTurns({
+    ...turnDeps(f, { ...job, prompt: current.prompt }, current), contexts: f.load(), ownerStarted: () => false,
+  }).turnTrust(root.threadId);
+  expect(trust()).toBe("outside");
+  f.contexts.run(run, person, root.id);
+  expect(trust()).toBe("owner");
+  expect(trust({ ...run, prompt: "changed" })).toBe("outside");
+  expect(trust({ ...run, threadId: "other" })).toBe("outside");
+  const other = { ...run, id: "other" };
+  f.contexts.run(other, person, "other-root");
+  expect(trust(other)).toBe("outside");
+  const guest = { ...run, id: "guest" };
+  f.contexts.run(guest);
+  f.load().run(guest, person, root.id);
+  expect(trust(guest)).toBe("outside");
+  writeFileSync(join(f.dir, "contexts"), "{");
+  expect(trust()).toBe("outside");
+});
+
 function repairFixture() {
   const f = fixture();
   const job = { id: "job", botId: "b", prompt: "edited", sourceThreadId: "main", target: "bot", runOn: "maus",

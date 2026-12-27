@@ -1,3 +1,4 @@
+import { resetTestDataDir } from "./testing/cleanup.ts";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -116,7 +117,7 @@ describe("topic headers and the index", () => {
 describe("memory with until dates and topics, on disk", () => {
   beforeEach(() => {
     closeMessageDb();
-    rmSync(DATA_DIR, { recursive: true, force: true });
+    resetTestDataDir(DATA_DIR);
     rmSync(WORKSPACES_DIR, { recursive: true, force: true });
   });
 

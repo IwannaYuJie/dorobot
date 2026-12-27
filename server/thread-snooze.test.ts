@@ -1,4 +1,5 @@
-import { readFileSync, rmSync } from "node:fs";
+import { resetTestDataDir } from "./testing/cleanup.ts";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
@@ -72,7 +73,7 @@ describe("thread snooze through an isolated HTTP fixture", () => {
 
 describe("thread snooze wake events in the store", () => {
   const selection = (): ModelSelection => ({ instanceId: "claude", model: "default" });
-  beforeEach(() => rmSync(DATA_DIR, { recursive: true, force: true }));
+  beforeEach(() => resetTestDataDir(DATA_DIR));
   const snoozedUntilActivity = () => {
     const store = new Store(selection);
     const bot = store.createBot({}, { seedMessages: false });

@@ -256,9 +256,7 @@ export function createConfigRoutes(deps: ConfigRouteDeps): RouteHandler {
         ? currentVpsAlias
         : vpsSshAlias({ ...cfg, vps: patch.vps });
       const changingVpsAlias = patch.vps !== undefined && nextVpsAlias !== currentVpsAlias;
-      const transitioningProviders: RemoteComputerProvider[] = [
-        ...(changingVpsAlias ? ["vps" as const] : []),
-      ];
+      const transitioningProviders: RemoteComputerProvider[] = changingVpsAlias ? ["vps"] : [];
       providerConfigBusy.set(true);
       const changingLocalVmMode = patch.localVm?.mode !== undefined && patch.localVm.mode !== localVmMode(cfg);
       if (changingLocalVmMode) localVmModeChangeBusy.set(true);
@@ -396,6 +394,7 @@ export function createConfigRoutes(deps: ConfigRouteDeps): RouteHandler {
       const localVmModeChanged = changingLocalVmMode ? localVmModeChanging() : null;
       const externalSecretStorage = url.searchParams.get("secretStorage") === "external";
       try {
+        if (patch.box?.token !== undefined) patch.box.token = "";
         if (patch.live) patch.live = liveSavePatch(cfg.live, patch.live);
         // Before the provider commit, so a failed write never leaves a foreign voice id to speak.
         if (changingVoiceProvider) store.clearVoiceSelections();

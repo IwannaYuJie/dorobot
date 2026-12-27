@@ -151,6 +151,8 @@ export interface SendTurnInput {
   guestConfined?: boolean;
   /** Why this turn is confined, in the owner's words, for a refusal to end with. */
   confinedWhy?: string;
+  /** True if this turn already sent files or handed off work whose result will resume it. */
+  hasTurnDelivery?: (turnId: string) => boolean;
   /** Images for this user turn only; kept out of replay transcripts. */
   images?: TurnImageInput[];
   model?: string;

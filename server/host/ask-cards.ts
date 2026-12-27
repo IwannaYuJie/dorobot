@@ -6,7 +6,7 @@
 // replaced, closes, so nothing stale waits on the person.
 import { formatQuestionAnswers, isPersistentQuestionCard } from "../../shared/ask-question.ts";
 import { liveCardKind } from "../../shared/live-approval.ts";
-import { allowsTool, type ToolIdentity } from "../../shared/tool-scope.ts";
+import { allowsTool, type ToolScope, type ToolIdentity } from "../../shared/tool-scope.ts";
 import type { OptionCardData } from "../../shared/wire.ts";
 import type { RuntimeEvent } from "../contracts.ts";
 import type { HandoffView } from "../coordinator.ts";
@@ -46,9 +46,9 @@ export interface AskCardsDeps {
 
 /** The name a bot's model calls its question tool by: its engine's, unless the bot's tool selection leaves it out. The
  * Claude CLI names a tool of an MCP server `mcp__<server>__<tool>`. */
-export function askToolName(bot: Pick<BotRecord, "modelSelection" | "toolScope"> | null, askToolOf: (instanceId: string) => ToolIdentity | undefined): string | undefined {
+export function askToolName(bot: Pick<BotRecord, "modelSelection" | "toolScope"> | null, askToolOf: (instanceId: string) => ToolIdentity | undefined, scope?: ToolScope): string | undefined {
   const tool = bot ? askToolOf(bot.modelSelection.instanceId) : undefined;
-  if (!bot || !tool || !allowsTool(bot.toolScope, tool)) return undefined;
+  if (!bot || !tool || !allowsTool(bot.toolScope, tool) || !allowsTool(scope, tool)) return undefined;
   return tool.kind === "mcp" ? `mcp__${tool.server}__${tool.name}` : tool.name;
 }
 

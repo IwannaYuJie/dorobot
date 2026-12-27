@@ -32,18 +32,18 @@ it("ends a stopped turn with one quiet stop, keeps what it said, and a second St
     await waitForExit(fixture.child, { signal: "SIGTERM" });
     const configPath = join(dataDir, "config.json");
     const config = JSON.parse(readFileSync(configPath, "utf8"));
-    config.instances.droid = {
-      driver: "droidAgent", displayName: "Droid fixture",
+    config.instances.grok = {
+      driver: "grokAgent", displayName: "Grok fixture",
       config: { cli: fileURLToPath(new URL("./testing/fake-acp-cli.ts", import.meta.url)) },
       environment: {
-        FACTORY_API_KEY: "fixture-only", FAKE_ACP_MODE: "echo-gated", FAKE_ACP_GATE_FILE: gate, FAKE_ACP_STARTED_FILE: secondStarted,
+        FAKE_ACP_GROK_VERSION: "1.0.41", FAKE_ACP_SESSION_MODELS: "fake-acp-model", FAKE_ACP_MODE: "echo-gated", FAKE_ACP_GATE_FILE: gate, FAKE_ACP_STARTED_FILE: secondStarted,
         FAKE_ACP_HANG_ON: "Hold this one", FAKE_ACP_HANG_ONCE_FILE: held, FAKE_ACP_CANCEL_STOP_REASON: "end_turn",
       },
     };
     // Says half an answer, then goes silent until stopped.
-    config.instances["droid-partial"] = {
-      ...config.instances.droid,
-      environment: { FACTORY_API_KEY: "fixture-only", FAKE_ACP_MODE: "stall-after-text", FAKE_ACP_CANCEL_STOP_REASON: "end_turn" },
+    config.instances["grok-partial"] = {
+      ...config.instances.grok,
+      environment: { FAKE_ACP_GROK_VERSION: "1.0.41", FAKE_ACP_SESSION_MODELS: "fake-acp-model", FAKE_ACP_MODE: "stall-after-text", FAKE_ACP_CANCEL_STOP_REASON: "end_turn" },
     };
     writeFileSync(configPath, JSON.stringify(config));
     const log = openSync(logPath, "a", 0o600);
@@ -57,8 +57,7 @@ it("ends a stopped turn with one quiet stop, keeps what it said, and a second St
     }, { timeout: 20_000 }).toBe(true);
     stream = await openSse(`${url}/api/events`, { origin: url });
 
-    const droid = ((await api("GET", "/api/instances")).instances as any[]).find((instance) => instance.instanceId === "droid");
-    const { bot } = await api("POST", "/api/bots", { name: "Stopper", modelSelection: { instanceId: "droid", model: droid.models.default } }, 201);
+    const { bot } = await api("POST", "/api/bots", { name: "Stopper", modelSelection: { instanceId: "grok", model: "fake-acp-model" } }, 201);
     const threadId = bot.threadId;
     await api("POST", `/api/bots/${bot.id}/messages`, { threadId, text: "Hold this one, please." }, 202);
     await expect.poll(() => existsSync(held), { timeout: 20_000 }).toBe(true);
@@ -84,7 +83,7 @@ it("ends a stopped turn with one quiet stop, keeps what it said, and a second St
     expect(rows.find((message) => message.role === "user" && message.text === "Second message")?.requestCancelled).toBeUndefined();
 
     // A Stop after half an answer: the chat keeps the words, and so does the turn's digest.
-    const partial = (await api("POST", "/api/bots", { name: "Halfway", modelSelection: { instanceId: "droid-partial", model: droid.models.default } }, 201)).bot;
+    const partial = (await api("POST", "/api/bots", { name: "Halfway", modelSelection: { instanceId: "grok-partial", model: "fake-acp-model" } }, 201)).bot;
     await api("POST", `/api/bots/${partial.id}/messages`, { threadId: partial.threadId, text: "Start, then stall." }, 202);
     const halfway = (await stream.until((frame) => frame.kind === "runtime" && frame.event?.type === "content.delta"
       && frame.event.threadId === partial.threadId)).event.turnId;

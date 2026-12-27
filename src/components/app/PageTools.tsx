@@ -14,7 +14,7 @@ import { findPinnedPage, MAX_WEB_PANELS, togglePinnedPage, type PinnedChatPage }
 import type { AppDocument, AppPayload } from "../../../shared/app";
 import { marksMessage, pointMessage, readPointEvent } from "../../../shared/app-frame/point";
 import type { PublishedPageCard } from "../../../shared/published-page";
-import { canonicalDownloadFilename } from "../AttachmentPreview";
+import { canonicalDownloadFilename } from "@/lib/attachment-preview";
 import { appDownloadPath, unpublishPage } from "./app-api";
 import { AppFrame, type AppFrameHandle } from "./AppFrame";
 import type { AppSelection } from "./app-frame-host";

@@ -108,6 +108,14 @@ export class OwnerContexts {
     return false;
   }
 
+  ownerRun(run: RoutineRun, rootId?: string): boolean {
+    const row = this.runs.get(run.id);
+    return this.healthy && !!row?.author && freshWork(row.at, Date.now()) &&
+      row.threadId === run.threadId && row.source === (run.triggerSource ?? "unknown") &&
+      row.fingerprint === hash([run.botId, run.routineId, run.prompt, run.eventSource, run.deliveryId]) &&
+      !!row.root && row.root === rootId;
+  }
+
   run(run: RoutineRun, verifiedAuthor?: string, root?: string) {
     const { id, threadId, triggerSource, routineId, botId, prompt, eventSource, deliveryId } = run;
     if (!threadId || this.runs.has(id)) return;

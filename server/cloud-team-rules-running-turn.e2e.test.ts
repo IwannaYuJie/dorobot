@@ -1,10 +1,12 @@
 // What a turn already running keeps when the team's rules change under it, and what it loses at once. A stand-in Admin
 // holds the document; the synthetic Claude CLI waits inside its turn while the rule lands, then calls what it was launched
 // with. Disposable homes, fake connected-apps service and MCP server; nothing leaves this machine.
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { mkdtempSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { afterAll, beforeAll, expect, it } from "vitest";
 
 import { launchCloudSendFixture, type CloudSendFixture, type CloudTeamFixture } from "../scripts/testing/cloud-send-fixture.ts";
@@ -22,8 +24,9 @@ const WAIT = { name: "Read", input: { file_path: "notes.txt" }, hold: true, outp
 const ORDERS = { name: "lookup_order", server: "orders", input: {} };
 const GMAIL = { name: "COMPOSIO_MULTI_EXECUTE_TOOL", server: "composio", input: { tools: [{ tool_slug: "GMAIL_FETCH_EMAILS", arguments: { max_results: 1 } }] } };
 
+const gatewayDir = mkdtempSync(join(tmpdir(), "rules-desktop-"));
 let adminServer: Server, relay: Server, gateway: FakeHttpMcp, broker: BrokerFake, fx: CloudSendFixture, team: CloudTeamFixture;
-let owner = "", botId = "", teamUser = "";
+let mainThread = "", owner = "", botId = "", teamUser = "";
 let answer: unknown = { policy: null }, version = 0;
 const reports: { loaded: { fingerprint: string } | null }[] = [];
 
@@ -41,7 +44,8 @@ const dumpPath = () => join(team.home, "dump.json");
 const dump = () => JSON.parse(readFileSync(dumpPath(), "utf8")) as Dump;
 const script = (calls: unknown[]) => writeFileSync(join(team.home, "tool-calls.json"), JSON.stringify(calls));
 const orderCalls = () => (gateway.calls as { name?: string }[]).filter((call) => call.name === "lookup_order").length;
-const thread = async (id: string) => JSON.stringify((await team.as(owner, "GET", `/api/threads/${id}/messages?limit=200`)).body);
+const messages = async (id: string) =>
+  (await team.as(owner, "GET", `/api/threads/${id}/messages?limit=200`)).body.messages as { id: string }[];
 
 async function newThread(title: string) {
   const created = await team.as(owner, "POST", `/api/bots/${botId}/tasks`, { title });
@@ -59,26 +63,42 @@ async function fullTurn(threadId: string, text: string) {
   script([]);
   const sent = await send(threadId, text);
   expect(sent.status, JSON.stringify(sent.body)).toBe(202);
-  await expect.poll(async () => existsSync(dumpPath()) && (await thread(threadId)).includes(FINISHED) && await idle(), { timeout: 60_000, interval: 100 }).toBe(true);
+  await expect.poll(async () => existsSync(dumpPath()) && JSON.stringify(await messages(threadId)).includes(FINISHED) && await idle(), { timeout: 60_000, interval: 100 }).toBe(true);
   return dump();
 }
 /** Starts a turn that waits inside itself, with no rules in force; the rule lands while it waits; then it carries on. */
-async function ruleLandsMidTurn(limits: Record<string, unknown>, calls: unknown[], title: string, { ended = FINISHED, ready = () => true }: { ended?: string; ready?: () => boolean } = {}) {
+async function ruleLandsMidTurn(limits: Record<string, unknown>, calls: unknown[], title: string, { ended = FINISHED, ready }: { ended?: string; ready?: () => boolean } = {}) {
   await rules(null);
-  const threadId = await newThread(title);
+  const threadId = limits.allowedApps || limits.allowedComputers ? mainThread : await newThread(title);
+  // App and desktop checks share the main chat. Only messages from this send count.
+  const prior = new Set((await messages(threadId)).map(m => m.id));
+  const current = async () => JSON.stringify((await messages(threadId)).filter(m => !prior.has(m.id)));
   script(calls);
   const sent = await send(threadId, title);
   expect(sent.status, JSON.stringify(sent.body)).toBe(202);
   await expect.poll(() => existsSync(dumpPath()), { timeout: 60_000, interval: 50 }).toBe(true);
   const launched = dump();
-  await expect.poll(ready, { timeout: 60_000, interval: 50 }).toBe(true);
+  if (ready) await expect.poll(ready, { timeout: 60_000, interval: 50 }).toBe(true);
   await rules(limits);
+  if (limits.allowedComputers) {
+    // Exercise the live capability and the first control check without starting a remote transport.
+    const agents = launched.mcpConfig?.mcpServers?.agents as { env: Record<string, string> };
+    const capability = agents.env.OMB_COMMS_TOKEN;
+    const lent = await fetch(`${team.base}/api/internal/shared-computers`, { method: "POST", headers: { authorization: `Bearer ${capability}`, "content-type": "application/json" }, body: JSON.stringify({ action: "list_files", computer_id: "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f" }) });
+    const lentBody = await lent.json() as { error?: string };
+    expect([lent.status, lentBody.error]).toEqual([403, "Acme does not allow bots to use a member's own computer. Ask a team admin."]);
+    const computer = launched.mcpConfig?.mcpServers?.computer as { env: Record<string, string> };
+    const refusal = await fetch(computer.env.OMB_CONTROL_URL!, { headers: { authorization: `Bearer ${computer.env.OMB_CONTROL_TOKEN}` } });
+    expect(await refusal.json()).toMatchObject({ held: true, blockedReason: expect.stringContaining(`(${ended.replace(/\.$/, "")})`) });
+  }
   writeFileSync(join(team.home, "release"), "");
-  await expect.poll(async () => (await thread(threadId)).includes(ended) && await idle(), { timeout: 60_000, interval: 100 }).toBe(true);
-  return { threadId, launched, words: await thread(threadId) };
+  await expect.poll(async () => (await current()).includes(ended) && await idle(), { timeout: 60_000, interval: 100 }).toBe(true);
+  return { threadId, launched, words: await current() };
 }
 
+let restoreAccess: (() => void) | undefined;
 beforeAll(async () => {
+  writeFileSync(join(gatewayDir, "state.json"), "{}");
   adminServer = createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (chunk) => chunks.push(chunk));
@@ -90,18 +110,27 @@ beforeAll(async () => {
     });
   });
   await new Promise<void>((resolve) => adminServer.listen(0, "127.0.0.1", resolve));
-  relay = createServer((_req, res) => { res.writeHead(404, { "content-type": "application/json" }); res.end("{}"); });
+  relay = createServer((req, res) => {
+    res.writeHead(req.url === "/sandboxes" ? 200 : 404, { "content-type": "application/json" });
+    res.end(JSON.stringify({ sandboxes: [{ id: "bx_23456789", state: "idle" }] }));
+  });
   await new Promise<void>((resolve) => relay.listen(0, "127.0.0.1", resolve));
   gateway = await startFakeHttpMcp({ tools: [{ name: "lookup_order", inputSchema: { type: "object", properties: {} } }], callResult: () => ({ content: [{ type: "text", text: "order 7 shipped" }] }) });
   broker = await startBrokerFake();
   fx = await launchCloudSendFixture({ onePasswordToken: "ops_fake-running-turn", broker, team: { id: "team-acme-1", name: "Acme", engine: ENGINE, env: {
     OMB_BOT_BOX: "0", FIXTURE_ADMIN_STAND_IN: `http://127.0.0.1:${(adminServer.address() as AddressInfo).port}`,
-    OMB_CLOUD_BOAT_URL: `http://127.0.0.1:${(relay.address() as AddressInfo).port}/relay/api/box/v1`, OMB_CLOUD_BOAT_TOKEN: "box_omb_running",
+    NODE_OPTIONS: `--import=${new URL("./testing/group-local-vm-hooks.mjs", import.meta.url).href}`,
+    OMB_TEST_VM_STATE: join(gatewayDir, "state.json"),
+    OMB_TEST_VPS_API: `http://127.0.0.1:${(relay.address() as AddressInfo).port}`,
   } } });
   team = fx.team!;
   writeFileSync(join(team.home, "reply.txt"), FINISHED);
   owner = (await team.pair({ email: "owner@acme.test", role: "owner" })).token!;
-  botId = (await team.as(owner, "POST", "/api/bots", { name: "Scout" })).body.bot.id;
+  const scout = (await team.as(owner, "POST", "/api/bots", { name: "Scout" })).body.bot;
+  botId = scout.id;
+  mainThread = scout.mainThreadId;
+  expect((await team.as(owner, "PATCH", `/api/bots/${botId}`, { chiefOfStaff: true })).status).toBe(200);
+  restoreAccess = grantFixture(join(team.home, ".openmausbot"), { botId }, ["mcp:orders:lookup_order", "mcp:agents:coordinate_bots"]);
   expect((await team.as(owner, "POST", "/api/bots", { name: "Helper" })).status).toBe(201);
   teamUser = broker.userFor(broker.installationIds().filter((id) => id !== fx.desktopInstallation?.id && broker.actingUser(id) === broker.userFor(id)).at(-1)!);
   broker.account(teamUser, "gmail", "team@acme.test");
@@ -110,8 +139,10 @@ beforeAll(async () => {
 }, hostTimeout(120_000));
 
 afterAll(async () => {
+  restoreAccess?.();
   await fx?.close();
   await gateway?.close();
+  rmSync(gatewayDir, { recursive: true, force: true });
   await broker?.close();
   await new Promise((resolve) => adminServer?.close(resolve));
   await new Promise((resolve) => relay?.close(resolve));
@@ -134,14 +165,17 @@ it("keeps its engine and the MCP servers it began with, and finishes, though the
 it("the next turn in the same chat gets the new rules, even with the engine's process still warm", async () => {
   await rules(null);
   const threadId = await newThread("stays warm");
-  const first = await fullTurn(threadId, "first");
-  const second = await fullTurn(threadId, "second");
-  expect(second.pid).toBe(first.pid);
-  expect(Object.keys(second.mcpConfig?.mcpServers ?? {})).toContain("orders");
-  await rules({ allowedMcpServers: ["approved"] });
-  const third = await fullTurn(threadId, "third");
-  expect(third.pid).not.toBe(first.pid);
-  expect(Object.keys(third.mcpConfig?.mcpServers ?? {})).not.toContain("orders");
+  const restore = grantFixture(join(team.home, ".openmausbot"), { botId }, ["mcp:orders:lookup_order"]);
+  try {
+    const first = await fullTurn(threadId, "first");
+    const second = await fullTurn(threadId, "second");
+    expect(second.pid).toBe(first.pid);
+    expect(Object.keys(second.mcpConfig?.mcpServers ?? {})).toContain("orders");
+    await rules({ allowedMcpServers: ["approved"] });
+    const third = await fullTurn(threadId, "third");
+    expect(third.pid).not.toBe(first.pid);
+    expect(Object.keys(third.mcpConfig?.mcpServers ?? {})).not.toContain("orders");
+  } finally { restore(); }
 }, hostTimeout(180_000));
 
 it("a hand-off it starts after the change gets the new rules", async () => {
@@ -176,10 +210,10 @@ it("a connected-app tool is refused from the moment the rule lands, mid-turn, an
 }, hostTimeout(120_000));
 
 it("a computer it has not claimed yet is refused from the moment the rule lands: the turn stops there, in the rule's words", async () => {
-  const refusal = "Acme does not allow bots to use cloud computers. Ask a team admin.";
-  expect((await team.as(owner, "PATCH", `/api/bots/${botId}`, { computer: "cloud" })).status).toBe(200);
+  const refusal = "Acme does not allow bots to use VPS computers. Ask a team admin.";
+  expect((await team.as(owner, "PATCH", `/api/bots/${botId}`, { computer: "cloud", cloudBackend: "vps" })).status).toBe(200);
   try {
-    const { launched, words } = await ruleLandsMidTurn({ allowedComputers: ["vps"] }, [WAIT, { name: "screenshot", server: "computer", input: {} }], "uses a computer", { ended: refusal });
+    const { launched, words } = await ruleLandsMidTurn({ allowedComputers: ["cloudDesktop"] }, [WAIT], "uses a computer", { ended: refusal });
     expect(Object.keys(launched.mcpConfig?.mcpServers ?? {})).toContain("computer");
     expect(words).not.toMatch(/didn't start/);
     expect(words).not.toContain(FINISHED);

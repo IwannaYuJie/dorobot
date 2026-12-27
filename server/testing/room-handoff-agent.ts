@@ -2,7 +2,7 @@
 import { splitChangedNote, splitLaunchNote } from "./launch-note.ts";
 import { spawn } from "node:child_process";
 import { appendFileSync, readFileSync, existsSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { waitForExit } from "./cleanup.ts";
 
@@ -106,14 +106,57 @@ export async function runRoomHandoffAgent(argv: string[], planPath: string, prom
   launch?: { integration: AgentsIntegration; system: string; evidence?: Record<string, unknown> },
   progress?: (text: string) => void, steered: () => readonly string[] = () => []): Promise<string> {
   const arg = (flag: string) => argv[argv.indexOf(flag) + 1];
-  const mounted = launch || !argv.includes("--mcp-config") ? [] : Object.values(JSON.parse(readAtLaunch(arg("--mcp-config"))).mcpServers as Record<string, AgentsIntegration>);
+  const servers: Record<string, AgentsIntegration> = launch || !argv.includes("--mcp-config") ? {} : JSON.parse(readAtLaunch(arg("--mcp-config"))).mcpServers;
+  const mounted = Object.values(servers);
   // With a tool selection every server sits behind the gate, which names its upstream in OMB_GATE_UPSTREAM.
   const agentEnv = (server: AgentsIntegration): Record<string, string> => {
     if (server.env?.OMB_COMMS_TOKEN || server.env?.OMB_BOT_ID) return server.env;
     try { return (JSON.parse(server.env?.OMB_GATE_UPSTREAM ?? "") as AgentsIntegration).env ?? {}; } catch { return {}; }
   };
   const integration = launch?.integration ?? mounted.find(s => agentEnv(s).OMB_COMMS_TOKEN) ?? mounted.find(s => agentEnv(s).OMB_BOT_ID);
+  const launchNote = splitLaunchNote(prompt);
+  const changedNote = splitChangedNote(launchNote.prompt);
+  const recordedSystem = () => {
+    volatileNote = launchNote.note ?? changedNote.note ?? volatileNote;
+    const system = launch?.system ?? readAtLaunch(arg("--append-system-prompt-file"));
+    return volatileNote && typeof system === "string" ? `${system}\n\n${volatileNote}` : system;
+  };
   if (!integration) {
+    // Tool-free providers still receive the prompt and can hold a reply. Identify isolated tasks by their workspace.
+    const plans = existsSync(planPath) ? JSON.parse(readFileSync(planPath, "utf8")) : {};
+    const parent = basename(dirname(process.cwd()));
+    const workspace = parent === "workspaces" ? basename(process.cwd()) : parent;
+    const botId = plans.unmounted?.botId ?? (plans[workspace]?.unmounted ? workspace : undefined);
+    if (botId && !mounted.length) {
+      const task = plans[botId] ?? plans.unmounted;
+      const prior = existsSync(planPath + ".evidence.jsonl") ? readFileSync(planPath + ".evidence.jsonl", "utf8")
+        .trim().split("\n").filter(Boolean).map(line => JSON.parse(line)).filter(r => r.botId === botId) : [];
+      const own = ownTurnText(prompt);
+      const entry = task.script?.find((e: ScriptEntry) => e.match.every(t => own.includes(t))) ?? task.turns?.[prior.length] ?? task;
+      if (entry.steps?.length || !entry.reply) throw new Error("Expected a scripted text reply without tools");
+      if (entry.readyFile) writeFileSync(entry.readyFile, "ready");
+      if (entry.gateFile) await new Promise<void>(resolve => {
+        const timer = setInterval(() => {
+          if (existsSync(entry.gateFile)) { clearInterval(timer); resolve(); }
+        }, 10);
+      });
+      appendFileSync(planPath + ".evidence.jsonl", JSON.stringify({ botId, threadId: basename(process.cwd()), planKey: entry.key,
+        pid: process.pid, mounts: [], prompt: changedNote.prompt, system: recordedSystem() }) + "\n");
+      return entry.reply;
+    }
+    // A former guest has only the permission callback. Never use an agents identity to script that turn.
+    if (servers.ogb && argv.includes("--restricted")) {
+      const guest = JSON.parse(readFileSync(planPath, "utf8")).guest;
+      const entry = guest?.script.find((line: ScriptEntry) => line.match.every(text => ownTurnText(prompt).includes(text)));
+      if (entry) {
+        const denied = await serverToolCall(servers.ogb, "ask_user", { question: "Guest's question?", choices: ["A", "B"] });
+        const approval = entry.approve && await askPermission(servers.ogb, entry.approve);
+        appendFileSync(planPath + ".evidence.jsonl", JSON.stringify({ botId: guest.botId, planKey: entry.key,
+          restricted: true, mounts: Object.keys(servers), scope: servers.ogb.env.OMB_PERMISSION_TOOL_SCOPE,
+          question: denied.result.content[0].text, approval }) + "\n");
+        return approval ? entry.reply + approval.behavior : entry.reply;
+      }
+    }
     // `${planPath}.gates.json` [{ promptIncludes, gateFile }] holds a delegated reply until its gate exists.
     const gatesPath = `${planPath}.gates.json`;
     const taskText = String((prompt as any)?.message?.content ?? "");
@@ -131,12 +174,8 @@ export async function runRoomHandoffAgent(argv: string[], planPath: string, prom
   }
   const agent = agentEnv(integration);
   const botId = agent.OMB_BOT_ID;
-  const launchNote = splitLaunchNote(prompt);
-  const changedNote = splitChangedNote(launchNote.prompt);
   prompt = changedNote.prompt;
-  volatileNote = launchNote.note ?? changedNote.note ?? volatileNote;
-  const launchSystem = launch?.system ?? readAtLaunch(arg("--append-system-prompt-file"));
-  const system = volatileNote && typeof launchSystem === "string" ? `${launchSystem}\n\n${volatileNote}` : launchSystem;
+  const system = recordedSystem();
   // Claude snapshots the launch-time system prompt; later instructions arrive in the user message.
   const turnContext = `${system}\n${JSON.stringify(prompt)}`;
   const resumed = turnContext.includes("Your downstream room requests have settled.");
@@ -209,7 +248,7 @@ export async function runRoomHandoffAgent(argv: string[], planPath: string, prom
       const captured: Record<string, string> = {};
       for (const step of steps) {
         if (typeof step.delayMs === "number") await new Promise((resolve) => setTimeout(resolve, step.delayMs));
-        const server = step.server ? (launch ? undefined : JSON.parse(readAtLaunch(arg("--mcp-config"))).mcpServers?.[step.server] as AgentsIntegration | undefined) : undefined;
+        const server = step.server ? servers[step.server] : undefined;
         if (step.server && !server) throw new Error(`A scripted ${step.server} step needs that server mounted for the turn`);
         const args = withCaptured(step.arguments, captured);
         const response = server ? await serverToolCall(server, step.tool, args) : await call("tools/call", { name: step.tool ?? "coordinate_bots", arguments: args });
@@ -224,14 +263,13 @@ export async function runRoomHandoffAgent(argv: string[], planPath: string, prom
       }
       // A person's answer, like a test gate, is owned by the parent test's timeout.
       if (plan.gateFile || plan.approve || plan.screenCalls) clearTimeout(timer);
-      const mounted = launch ? {} : JSON.parse(readAtLaunch(arg("--mcp-config"))).mcpServers as Record<string, AgentsIntegration>;
       if (plan.approve) {
-        if (!mounted.ogb) throw new Error("The scripted request needs the mounted approval broker");
-        approval = await askPermission(mounted.ogb, plan.approve);
+        if (!servers.ogb) throw new Error("The scripted request needs the mounted approval broker");
+        approval = await askPermission(servers.ogb, plan.approve);
       }
       if (plan.screenCalls) {
-        if (!mounted.computer?.env?.OMB_CONTROL_URL) throw new Error("Scripted screen calls need a mounted computer");
-        screen = await screenCalls(mounted.computer, plan.screenCalls);
+        if (!servers.computer?.env?.OMB_CONTROL_URL) throw new Error("Scripted screen calls need a mounted computer");
+        screen = await screenCalls(servers.computer, plan.screenCalls);
       }
       if (typeof plan.progress === "string") progress?.(plan.progress);
       // `writeFiles` { name: content }: files the turn writes in its working folder.
@@ -262,6 +300,7 @@ export async function runRoomHandoffAgent(argv: string[], planPath: string, prom
     appendFileSync(`${planPath}.evidence.jsonl`, JSON.stringify({ botId, turnIndex, threadId: agent.OMB_THREAD_ID, pid: process.pid,
       model: argv.includes("--model") ? arg("--model") : undefined,
       permissionMode: argv.includes("--permission-mode") ? arg("--permission-mode") : undefined,
+      mounts: Object.keys(servers),
       restricted: argv.includes("--restricted"), permissionPromptTool: argv.includes("--permission-prompt-tool"),
       snapshotMode: argv.includes("--system-prompt-snapshot") ? arg("--system-prompt-snapshot") : undefined,
       resumed, system, prompt, evidence, ...(entry ? { planKey: entry.key } : {}), ...(approval ? { approval } : {}), ...(screen ? { screen } : {}), ...launch?.evidence }) + "\n");

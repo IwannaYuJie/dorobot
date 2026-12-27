@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -20,6 +21,7 @@ it("shows a work conversation's interval monitor and stop rule in main chat, the
   const cli = (...args: string[]) => runControlOmb([...args, "--url", fixture.info.url]) as Promise<any>;
   try {
     const { bot } = await cli("new-bot", "--name", "Payment fixture");
+    grantFixture(fixture.info.dataDir, { botId: bot.id }, ["mcp:agents:trigger", "mcp:agents:trigger_info"]);
     const main = bot.activeTaskId as string;
     const { task: work } = await api("POST", `/api/bots/${bot.id}/tasks`, { title: "Payment work" });
     const instructions = "Check the fixture payment. After successful delivery, pause this automation.";

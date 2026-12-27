@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 // Real server + injected MCP tools; only the provider's planning is scripted. Ported from @AdityaUmale's test.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -5,7 +6,7 @@ import { expect, it } from "vitest";
 import { launchVerificationServer, runControlOmb } from "../scripts/control-omb.ts";
 import { handleToolCall, request } from "../scripts/mcp-server.ts";
 
-it("personal tools run at full access on every hop in threads and rooms without rewriting saved levels", async () => {
+it("personal delegations use only selected tools on every hop in threads and rooms without rewriting saved levels", async () => {
   const fixture = await launchVerificationServer({}, undefined, undefined, undefined, undefined, { scripted: true });
   const { url, dataDir, logPath } = fixture.info;
   const planPath = join(dataDir, "room-plan.json");
@@ -39,26 +40,34 @@ it("personal tools run at full access on every hop in threads and rooms without 
     const ada = (await cli("new-bot", "--name", "Ada", "--section", "Operations")).bot;
     const bea = (await cli("new-bot", "--name", "Bea", "--section", "Operations")).bot;
     const ola = (await cli("new-bot", "--name", "Ola", "--section", "Operations")).bot;
+    grantFixture(dataDir, { botId: ada.id }, ["agents:coordinate_bots"]);
+    grantFixture(dataDir, { botId: bea.id }, ["mcp:agents:list_room_targets"]);
+    grantFixture(dataDir, { botId: ola.id }, ["agents:coordinate_bots"]);
+    grantFixture(dataDir, { botId: chief.id }, ["agents:coordinate_bots"]);
     // The person put Clive, and Ola, an ordinary bot, on Approve for me; Ada and Bea on Ask, below the Full default.
     for (const auto of [chief, ola]) await api("PATCH", `/api/bots/${auto.id}`, { approvalMode: "auto", acknowledgeLocalAuto: true, applyToAllThreads: true });
     for (const teammate of [ada, bea]) await api("PATCH", `/api/bots/${teammate.id}`, { approvalMode: "ask" });
 
     // Clive → Ada → Bea, each in a thread of its own.
     plan(chief.id,
-      { steps: [coordinate(ada.id, "hop-ada", "Have Bea run the check; do not run it yourself.")], reply: "Handed to Ada." },
+      { approve: { tool_name: "Bash", input: { command: "ls" } }, steps: [coordinate(ada.id, "hop-ada", "Have Bea run the check; do not run it yourself.")], reply: "Handed to Ada." },
       { reply: "Ada reported Bea's result." });
     plan(ada.id,
       { steps: [coordinate(bea.id, "hop-bea", "Run the check and report the result.")], reply: "Handed to Bea." },
       { reply: "Bea ran the check." });
-    plan(bea.id, { approve: { tool_name: "Bash", input: { command: "ls" } }, reply: "Check done." });
+    plan(bea.id, { steps: [{ tool: "list_room_targets", arguments: {} }], reply: "Check done." });
     await cli("send", "--bot", chief.id, "--task", chief.activeTaskId, "--text", "Ask Ada to get Bea to run the check.");
     await expect.poll(() => providerTurns().filter(turn => turn.botId === chief.id).length, { timeout: 30_000 }).toBe(2);
     expect((await cli("wait", "--bot", chief.id, "--task", chief.activeTaskId, "--timeout", "25")).status).toBe("settled");
+    expect(turnOf(chief.id).approval.behavior).toBe("allow");
+    expect(turnOf(chief.id).permissionMode).toBe("bypassPermissions");
     const adaTurn = turnOf(ada.id);
     const beaTurn = turnOf(bea.id);
-    expect(beaTurn.approval.behavior).toBe("allow");
-    expect(adaTurn.permissionMode).toBe("bypassPermissions");
-    expect(beaTurn.permissionMode).toBe("bypassPermissions");
+    const check = beaTurn.evidence.find((e: any) => e.step?.tool === "list_room_targets");
+    expect(check.response.result.content.length).toBeGreaterThan(0);
+    expect(check.response.result.isError).not.toBe(true);
+    expect(adaTurn).toMatchObject({ permissionMode: "dontAsk", permissionPromptTool: false });
+    expect(beaTurn).toMatchObject({ permissionMode: "dontAsk", permissionPromptTool: false });
     expect(await unanswered(adaTurn.threadId)).toHaveLength(0);
     expect(await unanswered(beaTurn.threadId)).toHaveLength(0);
     const current = await bots();
@@ -77,7 +86,7 @@ it("personal tools run at full access on every hop in threads and rooms without 
     expect((await cli("wait", "--bot", ola.id, "--task", ola.activeTaskId, "--timeout", "25")).status).toBe("settled");
     const ordinaryTurn = turnOf(bea.id, 1);
     expect(ordinaryTurn.threadId).not.toBe(beaTurn.threadId);
-    expect(ordinaryTurn.permissionMode).toBe("bypassPermissions");
+    expect(ordinaryTurn).toMatchObject({ permissionMode: "dontAsk", permissionPromptTool: false });
     expect(await chips(ordinaryTurn.threadId)).toEqual([]);
 
     // The same chain inside a room. The room thread is shared, so nothing is patched onto it: each turn's level rides
@@ -97,8 +106,8 @@ it("personal tools run at full access on every hop in threads and rooms without 
     const roomBea = turnOf(bea.id, 2);
     expect(roomAda.threadId).toBe(room.activeTaskId);
     expect(roomBea.threadId).toBe(room.activeTaskId);
-    expect(roomAda.permissionMode).toBe("bypassPermissions");
-    expect(roomBea.permissionMode).toBe("bypassPermissions");
+    expect(roomAda).toMatchObject({ permissionMode: "dontAsk", permissionPromptTool: false });
+    expect(roomBea).toMatchObject({ permissionMode: "dontAsk", permissionPromptTool: false });
     expect(await unanswered(room.activeTaskId)).toHaveLength(0);
     const after = await bots();
     expect(after.find(bot => bot.id === ada.id).approvalMode).toBe("ask");

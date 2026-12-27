@@ -8,21 +8,37 @@ export function lineDiff(before: string, after: string): string[] {
   const n = a.length;
   const m = b.length;
   if (n * m > 160_000) return [...a.map((line) => `-${line}`), ...b.map((line) => `+${line}`)];
-  const lcs: number[][] = Array.from({ length: n + 1 }, () => Array.from({ length: m + 1 }, () => 0));
-  for (let i = n - 1; i >= 0; i--) {
-    for (let j = m - 1; j >= 0; j--) {
-      lcs[i]![j] = a[i] === b[j] ? lcs[i + 1]![j + 1]! + 1 : Math.max(lcs[i + 1]![j]!, lcs[i]![j + 1]!);
+  const out: string[] = [];
+  let prefix = 0;
+  while (prefix < n && prefix < m && a[prefix] === b[prefix]) {
+    out.push(` ${a[prefix]}`);
+    prefix++;
+  }
+  const rn = n - prefix;
+  const rm = m - prefix;
+  if (!rn || !rm) {
+    for (let i = prefix; i < n; i++) out.push(`-${a[i]}`);
+    for (let j = prefix; j < m; j++) out.push(`+${b[j]}`);
+    return out;
+  }
+  const width = rm + 1;
+  const lcs = new Uint16Array((rn + 1) * width);
+  for (let i = rn - 1; i >= 0; i--) {
+    const ai = a[prefix + i];
+    const row = i * width;
+    const nextRow = row + width;
+    for (let j = rm - 1; j >= 0; j--) {
+      lcs[row + j] = ai === b[prefix + j] ? lcs[nextRow + j + 1]! + 1 : Math.max(lcs[nextRow + j]!, lcs[row + j + 1]!);
     }
   }
-  const out: string[] = [];
-  let i = 0;
-  let j = 0;
+  let i = prefix;
+  let j = prefix;
   while (i < n && j < m) {
     if (a[i] === b[j]) {
       out.push(` ${a[i]}`);
       i++;
       j++;
-    } else if (lcs[i + 1]![j]! >= lcs[i]![j + 1]!) {
+    } else if (lcs[(i - prefix + 1) * width + j - prefix]! >= lcs[(i - prefix) * width + j - prefix + 1]!) {
       out.push(`-${a[i]}`);
       i++;
     } else {

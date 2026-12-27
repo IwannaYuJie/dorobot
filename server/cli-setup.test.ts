@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { resetTestDataDir } from "./testing/cleanup.ts";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -76,7 +77,7 @@ function expectLeaseReleased() {
 
 beforeEach(() => {
   // testing/setup.ts assigns a throwaway HOME before this module loads.
-  rmSync(DATA_DIR, { recursive: true, force: true });
+  resetTestDataDir(DATA_DIR);
   mkdirSync(DATA_DIR, { recursive: true });
   for (const name of [...WORKSPACE_CREDENTIAL_ENV, ...PROVIDER_CREDENTIAL_ENV, "OPENAI_COMPAT_MODEL", "OPENAI_COMPAT_PROVIDER"])
     vi.stubEnv(name, undefined);

@@ -3,6 +3,7 @@
 // that refuses a team claim. The engine is the synthetic Claude CLI, so this proves the plumbing, not a model's judgement.
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchCloudSendFixture, type CloudSendFixture, type CloudTeamFixture } from "../scripts/testing/cloud-send-fixture.ts";
@@ -25,6 +26,7 @@ let owner = "", admin = "", ada = "", cleo = "";
 let bot: { id: string; mainThreadId: string };
 const adaKey = personKey({ id: "", email: MEMBER_A.email }), benKey = personKey({ id: "", email: ADMIN.email });
 
+let restoreAccess: (() => void) | undefined;
 beforeAll(async () => {
   broker = await startBrokerFake();
   fx = await launchCloudSendFixture({ onePasswordToken: TOKEN, broker, team: { id: "team-acme-1", name: "Acme", engine: ENGINE } });
@@ -36,10 +38,11 @@ beforeAll(async () => {
   const created = await team.as(owner, "POST", "/api/bots", { name: "Scout", visibility: "everyone" });
   expect(created.status, JSON.stringify(created.body)).toBe(201);
   bot = created.body.bot;
+  restoreAccess = grantFixture(join(team.home, ".openmausbot"), { botId: bot.id }, ["mcp:agents:memory_update"]);
 }, hostTimeout(120_000));
 
 afterAll(async () => {
-  await fx?.close();
+  try { restoreAccess?.(); } finally { await fx?.close(); }
   await broker?.close();
 });
 
@@ -277,7 +280,7 @@ it("a member's upload is hers alone; a team file is everyone's; About you is per
   expect((await fx.onCloud("GET", "/api/me")).status).toBe(404);
 }, hostTimeout(120_000));
 
-it("a person's own connected apps cannot be brought into the team, and the team's connection serves any member's turn", async () => {
+it("a person's own connected apps cannot be brought into the team, and only the owner's Chief main chat mounts the team connection", async () => {
   const refused = await team.as(owner, "POST", "/api/cloud-connections/connected-apps", { share: "share-code-from-a-laptop", apps: ["gmail"] });
   expect(refused.status).toBe(403);
   expect(refused.body.error).toBe("Personal connections never enter Acme. Ask an admin to connect these apps for Acme.");
@@ -301,7 +304,15 @@ it("a person's own connected apps cannot be brought into the team, and the team'
   expect((await team.as(ada, "GET", "/api/config")).body.composio).toEqual({ configured: true, mode: "managed" });
   expect((await team.as(cleo, "GET", "/api/config")).body.composio).toEqual({ configured: true, mode: "managed" });
   const seen = await turn(cleo, await newThread(cleo, "Cleo and Scout"), "Check my mail.");
-  expect(Object.keys(seen.mcpConfig.mcpServers)).toContain("composio");
+  expect(Object.keys(seen.mcpConfig.mcpServers)).not.toContain("composio");
+  const role = (chiefOfStaff: boolean) => team.as(owner, "PATCH", `/api/bots/${bot.id}`, { chiefOfStaff });
+  expect((await role(true)).status).toBe(200);
+  try {
+    const main = await turn(owner, bot.mainThreadId, "Check the team mailbox.");
+    expect(Object.keys(main.mcpConfig.mcpServers)).toContain("composio");
+  } finally {
+    expect((await role(false)).status).toBe(200);
+  }
 }, hostTimeout(120_000));
 
 it("a member cannot save a login from a sign-in card: the team's refusal arrives with its key, and nothing is saved", async () => {

@@ -1,4 +1,4 @@
-import { rmSync } from "node:fs";
+import { resetTestDataDir } from "./testing/cleanup.ts";
 import { beforeEach, describe, expect, it } from "vitest";
 import { failedTurnTool } from "../shared/failed-turn.ts";
 import type { NeedsYouItem } from "../shared/today.ts";
@@ -16,7 +16,7 @@ const HOUR = 3_600_000;
 
 beforeEach(() => {
   closeMessageDb();
-  rmSync(DATA_DIR, { recursive: true, force: true });
+  resetTestDataDir(DATA_DIR);
 });
 
 type Run = ReturnType<NonNullable<TodaySources["routines"]>["listRuns"]>[number];

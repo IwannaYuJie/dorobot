@@ -5,8 +5,10 @@
 // when Bob leaves the team it is deleted, never handed over. The engine is the synthetic Claude CLI.
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { DEFAULT_BOT_NAME } from "../shared/default-bot.ts";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchCloudSendFixture, type CloudSendFixture, type CloudTeamFixture } from "../scripts/testing/cloud-send-fixture.ts";
 import { personKey } from "./person-key.ts";
@@ -66,6 +68,7 @@ async function listen(token: string, headers: Record<string, string> = {}) {
   return { text: () => text, cursor, close: async () => { controller.abort(); await done; } };
 }
 
+let restoreAccess: (() => void) | undefined;
 beforeAll(async () => {
   fx = await launchCloudSendFixture({ onePasswordToken: `ops_fake-team-${randomBytes(8).toString("hex")}`, team: { id: "team-acme-1", name: "Acme", engine: ENGINE } });
   team = fx.team!;
@@ -75,6 +78,7 @@ beforeAll(async () => {
   const created = await team.as(owner, "POST", "/api/bots", { name: "Scout", visibility: "everyone" });
   expect(created.status, JSON.stringify(created.body)).toBe(201);
   bot = created.body.bot;
+  restoreAccess = grantFixture(join(team.home, ".openmausbot"), { botId: bot.id }, ["mcp:agents:memory_update"]);
   // Bob's private chat: his words, his note, his picture and his About you.
   const opened = await team.as(bob, "POST", `/api/bots/${bot.id}/tasks`, { title: "Bob's plans" });
   expect(opened.status, JSON.stringify(opened.body)).toBe(201);
@@ -95,7 +99,7 @@ beforeAll(async () => {
 }, hostTimeout(180_000));
 
 afterAll(async () => {
-  await fx?.close();
+  try { restoreAccess?.(); } finally { await fx?.close(); }
 });
 
 it("Bob reads and writes his own private chat, with its words, its file, his search and his own copy of the bot", async () => {
@@ -119,7 +123,7 @@ it("Bob reads and writes his own private chat, with its words, its file, his sea
   const recolour = await team.as(bob, "PATCH", `/api/bots/${bot.id}`, { color: "blue" });
   expect(recolour.status).toBe(403);
   expect(recolour.body.error).toContain("\"color\"");
-  const mausBot = ((await team.as(bob, "GET", "/api/bots")).body.bots as Array<{ id: string; name: string }>).find((entry) => entry.name === "MausBot")!;
+  const mausBot = ((await team.as(bob, "GET", "/api/bots")).body.bots as Array<{ id: string; name: string }>).find((entry) => entry.name === DEFAULT_BOT_NAME)!;
   expect((await team.as(bob, "PATCH", `/api/bots/${mausBot.id}`, { color: "blue" })).status).toBe(200);
   // The session says which conversations are his.
   expect((await team.as(bob, "GET", "/api/auth/session")).body.openedThreads).toContain(bobThread);
@@ -281,7 +285,7 @@ it("when Bob leaves the team, his private chats and everything only his are dele
   expect(existsSync(layer)).toBe(true);
   expect(existsSync(adminsLayer)).toBe(true);
   for (const file of [bobFile, bobDoc, bobUnsent]) expect(existsSync(dataDir("attachments", file))).toBe(true);
-  const bobsMausBot = ((await team.as(bob, "GET", "/api/bots")).body.bots as Array<{ id: string; threadId: string; name: string }>).find((entry) => entry.name === "MausBot")!;
+  const bobsMausBot = ((await team.as(bob, "GET", "/api/bots")).body.bots as Array<{ id: string; threadId: string; name: string }>).find((entry) => entry.name === DEFAULT_BOT_NAME)!;
   expect(bobsMausBot).toBeDefined();
   const room = (await team.as(owner, "POST", "/api/groups", { name: "Desk", memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "everyone" } } })).body.group as { id: string; threadId: string };
   expect((await team.as(owner, "POST", `/api/groups/${room.id}/messages`, { text: "@Scout hello" })).status).toBe(202);

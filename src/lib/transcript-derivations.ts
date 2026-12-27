@@ -1,6 +1,7 @@
 import type { Message } from "@/state/store";
 import { activeLocale, t } from "@/lib/i18n";
-import { lastNonReceipt } from "@/lib/receipts";
+import { isReceipt } from "@/lib/receipts";
+import { peerLine } from "@/lib/peer-message";
 import { noticeText } from "@/lib/activity-text";
 import type { ServerTextParams } from "../../shared/server-text";
 
@@ -8,7 +9,12 @@ export interface TranscriptLookups {
   editVersions(message: Message): readonly Message[] | undefined;
   replyTarget(message: Message): Message | undefined;
   retryableId: string | undefined;
+  lastBotTextId: string | undefined;
+  lastUserMessage: Message | undefined;
+  lastTypedMessage: Message | undefined;
 }
+
+const isUserText = (message: Message) => message.role === "user" && message.kind === "text" && !peerLine(message);
 
 export function transcriptLookups(all: readonly Message[], branch: readonly Message[]): TranscriptLookups {
   const byId = new Map<string, Message>();
@@ -22,7 +28,20 @@ export function transcriptLookups(all: readonly Message[], branch: readonly Mess
     else forks.set(parent, [message]);
   }
   for (const siblings of forks.values()) siblings.sort((a, b) => a.at - b.at);
-  const retryableId = lastNonReceipt(branch)?.id;
+  let retryableId: string | undefined;
+  let lastBotTextId: string | undefined;
+  let lastUserMessage: Message | undefined;
+  let lastTypedMessage: Message | undefined;
+  for (let i = branch.length - 1; i >= 0; i--) {
+    const message = branch[i]!;
+    if (retryableId === undefined && !isReceipt(message)) retryableId = message.id;
+    if (message.role === "bot" && message.kind === "text") lastBotTextId ??= message.id;
+    if (!lastTypedMessage && isUserText(message)) {
+      lastUserMessage ??= message;
+      if (!message.reaction) lastTypedMessage = message;
+    }
+    if (retryableId !== undefined && lastBotTextId !== undefined && lastTypedMessage) break;
+  }
   return {
     editVersions(message) {
       if (message.role !== "user" || message.kind !== "text") return undefined;
@@ -31,6 +50,9 @@ export function transcriptLookups(all: readonly Message[], branch: readonly Mess
     },
     replyTarget: (message) => (message.replyToId ? byId.get(message.replyToId) : undefined),
     retryableId,
+    lastBotTextId,
+    lastUserMessage,
+    lastTypedMessage,
   };
 }
 

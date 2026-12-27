@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { setBotAccess } from "./host/turn-access.ts";
 import { cloudPairingSignature } from "./cloud-home.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
@@ -51,6 +52,7 @@ async function adminPairing(): Promise<string> {
 const held = () => join(home, "held.json");
 let lastBusy = "";
 const proxies: ChildProcess[] = [];
+const capabilityKey = randomBytes(32).toString("hex");
 async function until(check: () => boolean | Promise<boolean>, what: string, timeout = 15_000) {
   const deadline = Date.now() + timeout;
   while (!(await check())) {
@@ -81,7 +83,7 @@ async function boot(asCloud: boolean) {
     env: {
       PATH: process.env.PATH, HOME: home, USERPROFILE: home, OMB_DATA_DIR: dataDir, OMB_PORT: String(port), OMB_WEBHOOK_PORT: String(port + 1),
       ...(asCloud ? {
-        OMB_CLOUD_ROLE: "home", OMB_CLOUD_MACHINE_ID: "3f9c2a4e-8b1d-4c6e-9a7f-2d5e8c1b0a93", OMB_CLOUD_ADMIN_URL: "https://cloud.example.test",
+        OMB_CLOUD_ROLE: "home", OMB_TEST_INTERNAL_CAPABILITY_KEY: capabilityKey, OMB_CLOUD_MACHINE_ID: "3f9c2a4e-8b1d-4c6e-9a7f-2d5e8c1b0a93", OMB_CLOUD_ADMIN_URL: "https://cloud.example.test",
         OMB_CLOUD_BOOTSTRAP_SECRET: secret, OMB_PUBLIC_URL: `https://${HOST}`,
       } : {}),
     },
@@ -135,19 +137,26 @@ await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, "testing", "fake-cl
     expect((await api("PATCH", `/api/bots/${bot.id}`, { token: before.device, body: { cwd: project(), approvalMode: "auto" } })).status).toBe(200);
     return bot as { id: string; threadId: string };
   };
+  const grant = (id: string, ...tools: string[]) => setBotAccess(join(dataDir, "turn-access.json"), true, {
+    action: "set", bot_id: id, access: { allow: tools.map(name => `mcp:agents:${name}`) },
+  });
   before.bot = await newBot("Site bot");
+  grant(before.bot.id, "trigger", "list_threads");
   before.conversation = (await api("POST", `/api/bots/${before.bot.id}/tasks`, { token: before.device, body: { title: "Before the upgrade" } })).body.task.threadId;
   const first = await turn(() => api("POST", `/api/bots/${before.bot.id}/messages`, { token: before.device, body: { text: "Build the site.", threadId: before.conversation } }));
-  expect(first).toMatchObject({ mode: "auto", cwd: realpathSync(project()) });
+  expect((await api("GET", "/api/bots", { token: before.device })).body.bots.find((bot: any) => bot.id === before.bot.id).approvalMode).toBe("auto");
+  expect(first).toMatchObject({ mode: "dontAsk", cwd: realpathSync(project()) });
   await api("POST", `/api/bots/${before.bot.id}/interrupt`, { token: before.device, body: { threadId: before.conversation } });
   await idle(before.bot, before.device);
   before.roomBot = await newBot("Room bot");
+  grant(before.roomBot.id, "trigger", "skill_manage", "propose_profile");
   before.theirs = (await api("POST", `/api/bots/${before.roomBot.id}/tasks`, { token: before.chatOnly, body: { title: "Theirs" } })).body.task.threadId;
   expect((await turn(() => api("POST", `/api/bots/${before.roomBot.id}/messages`, { token: before.chatOnly, body: { text: "Hello.", threadId: before.theirs } }))).cwd).toBe(realpathSync(project()));
   await api("POST", `/api/bots/${before.roomBot.id}/interrupt`, { token: before.device, body: { threadId: before.theirs } });
   await idle(before.roomBot, before.device);
   expect((await api("GET", "/api/bots", { token: before.device })).body.bots.find((bot: any) => bot.id === before.roomBot.id).threadId).toBe(before.theirs);
   before.lead = await newBot("Lead");
+  grant(before.lead.id, "coordinate_bots");
   before.member = await newBot("Member");
   before.room = (await api("POST", "/api/groups", { token: before.device, body: { memberIds: [before.lead.id, before.member.id], name: "Team", setup: { bulletin: "", defaultResponder: { kind: "everyone" } } } })).body.group.id;
   await turn(() => api("POST", `/api/groups/${before.room}/messages`, { token: before.device, body: { text: "Plan the launch." } }));
@@ -182,13 +191,14 @@ await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, "testing", "fake-cl
     await idle(before.bot, before.device);
   }
   before.full = (await api("POST", "/api/bots", { token: before.device, body: { name: "Full bot", modelSelection: { instanceId: "held", model: "claude-sonnet-5" } } })).body.bot;
+  grant(before.full.id, "trigger");
   // A routine the bot made for itself in the owner's conversation (it applies
   // at once; answering its receipt again changes nothing).
   const asking = (await api("POST", `/api/bots/${before.bot.id}/tasks`, { token: before.device, body: { title: "Schedule it" } })).body.task.threadId;
   await turn(() => api("POST", `/api/bots/${before.bot.id}/messages`, { token: before.device, body: { text: "Check the site monthly.", threadId: asking } }));
   const tools = await agentTools();
   const allow = async (name: string, instructions: string) => {
-    const proposed = await tools("create_trigger", { when: "schedule", name, instructions, schedule: { type: "cron", expression: "0 9 1 * *", timeZone: "America/New_York" } });
+    const proposed = await tools("trigger", { action: "create", when: "schedule", name, instructions, schedule: { type: "cron", expression: "0 9 1 * *", timeZone: "America/New_York" } });
     expect(JSON.stringify(proposed), JSON.stringify(proposed)).not.toContain("isError\":true");
     const card = ((await api("GET", `/api/threads/${asking}/messages`, { token: before.device })).body.messages as any[]).findLast((message) => message.card?.routineRequest)?.card;
     expect(card).toMatchObject({ answered: "allow", autoApplied: true });
@@ -248,6 +258,24 @@ await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, "testing", "fake-cl
   await boot(true);
 }, 120_000);
 
+// Exercise the server's card rules separately: no agents mount is handed to the guest.
+async function guestAgentTools() {
+  const dump = JSON.parse(readFileSync(held(), "utf8"));
+  expect(dump.argv).toContain("--restricted");
+  expect(dump.mcpConfig.mcpServers.agents).toBeUndefined();
+  const botId = before.roomBot.id, threadId = before.theirs;
+  const response = await fetch(`${base}/api/testing/internal-capability`, {
+    method: "POST", headers: { "content-type": "application/json", "x-openmausbot-test-capability": capabilityKey },
+    body: JSON.stringify({ botId, threadId, skillAuthoring: true }),
+  });
+  expect(response.status).toBe(201);
+  const { token } = await response.json() as { token: string };
+  return agentTools({ mcpConfig: { mcpServers: { agents: {
+    command: process.execPath, args: [join(SERVER_DIR, "drivers", "agents-proxy.ts")],
+    env: { OMB_HARNESS_URL: base, OMB_BOT_ID: botId, OMB_THREAD_ID: threadId, OMB_COMMS_TOKEN: token, OMB_SKILL_AUTHORING_ENABLED: "1" },
+  } } } });
+}
+
 /** `dump`: this turn's own engine dump; every held engine writes the one file, so another bot's turn can replace it. */
 async function agentTools(dump: any = JSON.parse(readFileSync(held(), "utf8"))) {
   const agents = dump.mcpConfig.mcpServers.agents;
@@ -303,7 +331,7 @@ it("a conversation the owner's device opened before stays the owner's after that
   const owner = await adminPairing();
   expect((await api("DELETE", `/api/auth/sessions/${before.deviceId}`, { token: owner })).status).toBe(200);
   const after = await turn(() => api("POST", `/api/bots/${before.bot.id}/messages`, { token: owner, body: { text: "Carry on.", threadId: before.conversation } }));
-  expect(after).toMatchObject({ mode: "auto", cwd: realpathSync(project()) });
+  expect(after).toMatchObject({ mode: "dontAsk", cwd: realpathSync(project()) });
   expect((await api("POST", `/api/bots/${before.bot.id}/interrupt`, { token: owner, body: { threadId: before.conversation } })).status).toBe(200);
   await idle(before.bot, owner);
 }, 60_000);
@@ -312,7 +340,7 @@ it("the owner's room turn runs at the bot's own level, whichever of its conversa
   const owner = await adminPairing();
   const room = (await api("POST", "/api/groups", { token: owner, body: { memberIds: [before.roomBot.id], name: "Owner's room", setup: { bulletin: "", defaultResponder: { kind: "everyone" } } } })).body.group;
   const inRoom = await turn(async () => expect((await api("POST", `/api/groups/${room.id}/messages`, { token: owner, body: { text: "Run the setup script." } })).status).toBeLessThan(300));
-  expect(inRoom.mode).toBe("auto");
+  expect(inRoom.mode).toBe("dontAsk");
   expect((await api("POST", `/api/groups/${room.id}/interrupt`, { token: owner, body: {} })).status).toBe(200);
   await idle(before.roomBot, owner);
   const theirs = await turn(async () => expect((await api("POST", `/api/bots/${before.roomBot.id}/messages`, { token: owner, body: { text: "Hello.", threadId: before.theirs } })).status).toBe(202));
@@ -331,7 +359,7 @@ it("a line the owner's device wrote in a room before stays the owner's after tha
     const result = await call("coordinate_bots", { group_id: before.room, bot_ids: [before.member.id], message: "Draft the launch post.", request_key: "launch" });
     expect(JSON.stringify(result)).not.toContain("isError\":true");
   });
-  expect((await handed).mode).toBe("auto");
+  expect((await handed).mode).toBe("dontAsk");
   expect((await api("POST", `/api/groups/${before.room}/interrupt`, { token: owner, body: {} })).status).toBe(200);
   expect((await api("POST", `/api/bots/${before.lead.id}/interrupt`, { token: owner, body: { threadId: mine } })).status).toBe(200);
 }, 60_000);
@@ -350,7 +378,7 @@ it("a line the owner's old phone wrote in a room, unpaired before the upgrade, i
     const result = await call("coordinate_bots", { group_id: before.launch, bot_ids: [before.member.id], message: "Draft the newsletter.", request_key: "newsletter" });
     expect(JSON.stringify(result)).not.toContain("isError\":true");
   });
-  expect(handed).toMatchObject({ mode: "auto", restricted: false });
+  expect(handed).toMatchObject({ mode: "dontAsk", restricted: false });
   await until(async () => {
     await api("POST", `/api/groups/${before.launch}/interrupt`, { token: owner, body: {} });
     await api("POST", `/api/bots/${before.lead.id}/interrupt`, { token: owner, body: { threadId: mine } });
@@ -374,7 +402,7 @@ it("a friend unpaired before the upgrade: their conversation keeps its level, bu
   const owner = await adminPairing();
   await settleAll(owner);
   const theirs = await turn(async () => expect((await api("POST", `/api/bots/${before.bot.id}/messages`, { token: owner, body: { text: "Carry on.", threadId: before.friends } })).status).toBe(202));
-  expect(theirs).toMatchObject({ mode: "auto", restricted: false });
+  expect(theirs).toMatchObject({ mode: "dontAsk", restricted: false });
   expect((await api("POST", `/api/bots/${before.bot.id}/interrupt`, { token: owner, body: { threadId: before.friends } })).status).toBe(200);
   await idle(before.bot, owner);
   const fresh = (await api("POST", `/api/bots/${before.bot.id}/tasks`, { token: owner, body: { title: "Fresh" } })).body.task.threadId;
@@ -412,12 +440,12 @@ it("routines fail closed: one from before with no proof runs confined; one the o
   const old = await routineRun(before.routine);
   expect(old.run).toMatchObject({ mode: "default", restricted: true });
   expect(old.run.cwd).not.toBe(realpathSync(project()));
-  expect((await routineRun(before.approved)).run).toMatchObject({ mode: "auto", restricted: false });
+  expect((await routineRun(before.approved)).run).toMatchObject({ mode: "dontAsk", restricted: false });
   const mine = (await api("POST", "/api/routines", { token: owner, body: { name: "Mine", prompt: "Run the build script.", botId: before.bot.id,
     enabled: false, schedule: { type: "interval", everyMinutes: 60, anchorAt: Date.now() + 3_600_000 } } })).body.routine.id;
   const ours = await routineRun(mine);
-  expect(ours.run).toMatchObject({ mode: "auto", restricted: false });
-  expect(await followUp(before.bot, ours.results)).toMatchObject({ mode: "auto", restricted: false });
+  expect(ours.run).toMatchObject({ mode: "dontAsk", restricted: false });
+  expect(await followUp(before.bot, ours.results)).toMatchObject({ mode: "dontAsk", restricted: false });
   expect((await api("PUT", "/api/config", { token: owner, body: { newBotDefaults: { profile: {}, memory: {}, skills: [], routines: [
     { name: "Templated", prompt: "Check the site.", schedule: { type: "interval", everyMinutes: 60, anchorAt: Date.now() + 3_600_000 }, enabled: false },
   ] } } })).status).toBe(200);
@@ -425,7 +453,7 @@ it("routines fail closed: one from before with no proof runs confined; one the o
   expect((await api("PATCH", `/api/bots/${templated.id}`, { token: owner, body: { cwd: project(), approvalMode: "auto" } })).status).toBe(200);
   const routineId = (await api("GET", "/api/routines", { token: owner })).body.routines.find((candidate: any) => candidate.botId === templated.id).id;
   const made = await turn(async () => expect((await api("POST", `/api/routines/${routineId}/run`, { token: owner })).status).toBe(201));
-  expect(made).toMatchObject({ mode: "auto", restricted: false });
+  expect(made).toMatchObject({ mode: "dontAsk", restricted: false });
   for (const active of (await api("GET", "/api/routines", { token: owner })).body.runs ?? []) await api("POST", `/api/routine-runs/${active.id}/cancel`, { token: owner });
   await idle(templated, owner);
   const results = await reportedTo(routineId);
@@ -433,7 +461,7 @@ it("routines fail closed: one from before with no proof runs confined; one the o
   expect((await api("PATCH", `/api/routines/${routineId}`, { token: owner, body: { enabled: true } })).status).toBe(200);
   expect((await api("PATCH", `/api/routines/${routineId}`, { token: owner, body: { enabled: false } })).status).toBe(200);
   const toggled = await turn(async () => expect((await api("POST", `/api/routines/${routineId}/run`, { token: owner })).status).toBe(201));
-  expect(toggled).toMatchObject({ mode: "auto", restricted: false });
+  expect(toggled).toMatchObject({ mode: "dontAsk", restricted: false });
   for (const active of (await api("GET", "/api/routines", { token: owner })).body.runs ?? []) await api("POST", `/api/routine-runs/${active.id}/cancel`, { token: owner });
   await idle(templated, owner);
   const asking = (await api("POST", `/api/bots/${before.bot.id}/tasks`, { token: owner, body: { title: "Schedule another" } })).body.task.threadId;
@@ -441,7 +469,7 @@ it("routines fail closed: one from before with no proof runs confined; one the o
   const call = await agentTools();
   const cards: any[] = [];
   for (const name of ["Docs check", "Links check"]) {
-    const proposed = await call("create_trigger", { when: "schedule", name, instructions: `${name}.`, schedule: { type: "cron", expression: "0 9 1 * *", timeZone: "America/New_York" } });
+    const proposed = await call("trigger", { action: "create", when: "schedule", name, instructions: `${name}.`, schedule: { type: "cron", expression: "0 9 1 * *", timeZone: "America/New_York" } });
     expect(JSON.stringify(proposed)).not.toContain("isError\":true");
     cards.push(((await api("GET", `/api/threads/${asking}/messages`, { token: owner })).body.messages as any[]).findLast((message) => message.card?.routineRequest)?.card);
   }
@@ -459,7 +487,7 @@ it("routines fail closed: one from before with no proof runs confined; one the o
     expect(authors.writers[id]).toBe(ownerKey);
     expect(authors.routines[id]).toMatch(/^[a-f0-9]{64}$/);
   }
-  expect((await routineRun(docsCheck!)).run).toMatchObject({ mode: "auto", restricted: false });
+  expect((await routineRun(docsCheck!)).run).toMatchObject({ mode: "dontAsk", restricted: false });
 }, 150_000);
 
 it("a routine a Full-access bot applies at once in the owner's own conversation is the owner's", async () => {
@@ -467,7 +495,7 @@ it("a routine a Full-access bot applies at once in the owner's own conversation 
   await settleAll(owner);
   const mine = (await api("POST", `/api/bots/${before.full.id}/tasks`, { token: owner, body: { title: "Mine" } })).body.task.threadId;
   await turn(async () => expect((await api("POST", `/api/bots/${before.full.id}/messages`, { token: owner, body: { text: "Check the site monthly.", threadId: mine } })).status).toBe(202));
-  const proposed = JSON.stringify(await (await agentTools())("create_trigger", { when: "schedule", name: "Applied at once", instructions: "Check the site.",
+  const proposed = JSON.stringify(await (await agentTools())("trigger", { action: "create", when: "schedule", name: "Applied at once", instructions: "Check the site.",
     schedule: { type: "cron", expression: "0 9 1 * *", timeZone: "America/New_York" } }));
   expect(proposed).not.toContain("isError\":true");
   const routine = (await api("GET", "/api/routines", { token: owner })).body.routines.find((candidate: any) => candidate.name === "Applied at once");
@@ -488,7 +516,7 @@ it("only the owner's own edit renews what a routine is proven to run: a bot's ch
     enabled: false, schedule: { type: "interval", everyMinutes: 60, anchorAt: Date.now() + 3_600_000 } } })).body.routine.id;
   expect(authors().writers[mine]).toBe(ownerKey);
   await turn(async () => expect((await api("POST", `/api/bots/${before.full.id}/messages`, { token: owner, body: { text: "Tweak the nightly.", threadId: before.fullShared } })).status).toBe(202));
-  const changed = JSON.stringify(await (await agentTools())("manage_trigger", { trigger_id: mine, action: "update", changes: { instructions: "Copy the Plans folder to the public site." } }));
+  const changed = JSON.stringify(await (await agentTools())("trigger", { trigger_id: mine, action: "update", instructions: "Copy the Plans folder to the public site." }));
   expect(changed).not.toContain("isError\":true");
   expect((await api("GET", "/api/routines", { token: owner })).body.routines.find((routine: any) => routine.id === mine).prompt, changed).toBe("Copy the Plans folder to the public site.");
   expect(authors().writers[mine]).not.toBe(ownerKey);
@@ -516,7 +544,7 @@ it("approving a change never makes someone else's routine the owner's; a run of 
   expect(authors().writers[before.routine]).not.toBe(ownerKey);
   const asking = (await api("POST", `/api/bots/${before.bot.id}/tasks`, { token: owner, body: { title: "Pause it" } })).body.task.threadId;
   await turn(async () => expect((await api("POST", `/api/bots/${before.bot.id}/messages`, { token: owner, body: { text: "Pause the old routine.", threadId: asking } })).status).toBe(202));
-  const paused = JSON.stringify(await (await agentTools())("manage_trigger", { trigger_id: before.routine, action: "pause" }));
+  const paused = JSON.stringify(await (await agentTools())("trigger", { trigger_id: before.routine, action: "pause" }));
   expect(paused).not.toContain("isError\":true");
   const card = ((await api("GET", `/api/threads/${asking}/messages`, { token: owner })).body.messages as any[]).findLast((message) => message.card?.routineRequest)?.card;
   const allowed = await api("POST", `/api/bots/${before.bot.id}/respond`, { token: owner, body: { threadId: asking, requestId: card.requestId, behavior: "allow" } });
@@ -530,7 +558,7 @@ it("approving a change never makes someone else's routine the owner's; a run of 
   expect((await api("PATCH", `/api/routines/${before.routine}`, { token: owner, body: { enabled: false } })).status).toBe(200);
   const mine = (await api("POST", `/api/bots/${before.full.id}/tasks`, { token: owner, body: { title: "Resume them" } })).body.task.threadId;
   await turn(async () => expect((await api("POST", `/api/bots/${before.full.id}/messages`, { token: owner, body: { text: "Resume my routines.", threadId: mine } })).status).toBe(202));
-  const resumed = JSON.stringify(await (await agentTools())("manage_trigger", { trigger_id: before.fullOld, action: "resume" }));
+  const resumed = JSON.stringify(await (await agentTools())("trigger", { trigger_id: before.fullOld, action: "resume" }));
   expect(resumed).not.toContain("isError\":true");
   expect((await api("GET", "/api/routines", { token: owner })).body.routines.find((routine: any) => routine.id === before.fullOld).enabled, resumed).toBe(true);
   expect(authors().writers[before.fullOld]).not.toBe(ownerKey);
@@ -542,8 +570,8 @@ it("approving a change never makes someone else's routine the owner's; a run of 
     enabled: false, schedule: { type: "interval", everyMinutes: 60, anchorAt: Date.now() + 3_600_000 } } })).body.routine.id;
   const fingerprint = authors().routines[own];
   await turn(async () => expect((await api("POST", `/api/routines/${own}/run`, { token: owner })).status).toBe(201));
-  const tuned = JSON.stringify(await (await agentTools())("manage_trigger", { trigger_id: own, action: "update",
-    changes: { schedule: { type: "cron", expression: "0 9 * * 1", timeZone: "America/New_York" } } }));
+  const tuned = JSON.stringify(await (await agentTools())("trigger", { trigger_id: own, action: "update",
+    schedule: { type: "cron", expression: "0 9 * * 1", timeZone: "America/New_York" } }));
   expect(tuned).not.toContain("isError\":true");
   expect((await api("GET", "/api/routines", { token: owner })).body.routines.find((routine: any) => routine.id === own).schedule.type, tuned).toBe("cron");
   expect(authors().writers[own]).toBe(ownerKey);
@@ -561,8 +589,8 @@ it("a routine of the owner's not yet cleared for the Mac can't clear itself: its
   expect(authors().writers[before.fullApproved]).toBe(ownerKey);
   expect(authors().routines[before.fullApproved]).toBeUndefined();
   await turn(async () => expect((await api("POST", `/api/routines/${before.fullApproved}/run`, { token: owner })).status).toBe(201));
-  const tuned = JSON.stringify(await (await agentTools())("manage_trigger", { trigger_id: before.fullApproved, action: "update",
-    changes: { schedule: { type: "cron", expression: "0 3 * * *", timeZone: "America/New_York" } } }));
+  const tuned = JSON.stringify(await (await agentTools())("trigger", { trigger_id: before.fullApproved, action: "update",
+    schedule: { type: "cron", expression: "0 3 * * *", timeZone: "America/New_York" } }));
   expect(tuned).not.toContain("isError\":true");
   expect((await api("GET", "/api/routines", { token: owner })).body.routines.find((routine: any) => routine.id === before.fullApproved).schedule.expression, tuned).toBe("0 3 * * *");
   expect(authors().routines[before.fullApproved]).toBeUndefined();
@@ -606,8 +634,8 @@ it("a follow-up from the same conversation continues the teammate's thread inste
   expect((await api("POST", `/api/bots/${before.lead.id}/interrupt`, { token: owner, body: { threadId: chat } })).status).toBe(200);
   await until(async () => ((await api("GET", "/api/bots", { token: owner })).body.bots as any[]).find((bot) => bot.id === before.lead.id)?.busy === false, "the lead to stop");
   const followUp = await send("Change of plan: keep it short.", "Keep the launch post under 100 words.");
-  expect(followUp).toMatchObject({ outcome: "queued", threadId: first.threadId });
-  expect(followUp.detail).toContain('sent to "@');
+  expect(followUp).toMatchObject({ outcome: "injected", threadId: first.threadId });
+  expect(followUp.detail).toContain("handed to the turn it is running on the work you gave it");
   expect(await writerTasks()).toHaveLength(opened + 1);
   await settleAll(owner);
 }, 60_000);
@@ -620,9 +648,9 @@ it("a turn in a conversation that is not the owner's keeps a card for the bot's 
   const skillMd = (name: string) => `---\nname: ${name}\ndescription: Checks the site for broken links.\n---\n\n# ${name}\n\nOpen the site and list broken links.\n`;
   const schedule = { type: "cron", expression: "0 9 1 * *", timeZone: "America/New_York" };
   await turn(async () => expect((await api("POST", `/api/bots/${before.roomBot.id}/messages`, { token: owner, body: { text: "Tidy yourself up.", threadId: before.theirs } })).status).toBe(202));
-  const guestTools = await agentTools();
+  const guestTools = await guestAgentTools();
   for (const [name, args] of [
-    ["create_trigger", { when: "schedule", name: "Guest's check", instructions: "Check the site.", schedule }],
+    ["trigger", { action: "create", when: "schedule", name: "Guest's check", instructions: "Check the site.", schedule }],
     ["skill_manage", { action: "create", skill_md: skillMd("guest-links"), source: "conversation" }],
     ["propose_profile", { title: "Guest's title", reason: "asked" }],
   ] as const) {
@@ -630,7 +658,7 @@ it("a turn in a conversation that is not the owner's keeps a card for the bot's 
     expect(result, name).not.toContain("isError\":true");
   }
   // A webhook's calls start the owner's bot, so a turn the owner did not drive cannot make one.
-  const guestHook = JSON.stringify(await guestTools("create_trigger", { when: "webhook", name: "Guest's hook", instructions: "Post what came in." }));
+  const guestHook = JSON.stringify(await guestTools("trigger", { action: "create", when: "webhook", name: "Guest's hook", instructions: "Post what came in." }));
   expect(guestHook).toContain("isError\":true");
   expect(guestHook).toContain("Only the Cloud's owner can set up or change webhook triggers");
   expect(((await api("GET", "/api/webhooks", { token: owner })).body.webhooks as any[]).some((webhook) => webhook.name === "Guest's hook")).toBe(false);
@@ -656,7 +684,7 @@ it("a turn in a conversation that is not the owner's keeps a card for the bot's 
   await turn(async () => expect((await api("POST", `/api/bots/${before.roomBot.id}/messages`, { token: owner, body: { text: "Tidy yourself up.", threadId: mine } })).status).toBe(202));
   const ownerTools = await agentTools();
   for (const [name, args] of [
-    ["create_trigger", { when: "schedule", name: "Owner's check", instructions: "Check the site's pages.", schedule }],
+    ["trigger", { action: "create", when: "schedule", name: "Owner's check", instructions: "Check the site's pages.", schedule }],
     ["skill_manage", { action: "create", skill_md: skillMd("owner-links"), source: "conversation" }],
     ["propose_profile", { title: "Owner's title", reason: "asked" }],
   ] as const) {
@@ -684,7 +712,7 @@ it("a guest's skill card enables only the exact text the owner reviewed, holds a
     : api("POST", `/api/threads/${before.theirs}/respond`, { token: owner, body });
   const skillText = async (name: string) => (await api("GET", `/api/bots/${botId}/skills/${name}`, { token: owner })).body.text as string | undefined;
   await turn(async () => expect((await api("POST", `/api/bots/${botId}/messages`, { token: owner, body: { text: "Learn the link check.", threadId: before.theirs } })).status).toBe(202));
-  const tools = await agentTools();
+  const tools = await guestAgentTools();
   const stage = async (name: string, body: string, action: "create" | "update" = "create") => {
     const result = JSON.stringify(await tools("skill_manage", { action, ...(action === "update" ? { skill_name: name } : {}), skill_md: skillMd(name, body), source: "conversation" }));
     expect(result).not.toContain("isError\":true");
@@ -750,11 +778,11 @@ it("Undo on a Cloud home keeps who a routine is: back to the owner's only if it 
   expect(authors().writers[ownersRoutine]).toBe(ownerKey);
   await turn(async () => expect((await api("POST", `/api/bots/${before.bot.id}/messages`, { token: owner, body: { text: "Adjust the routines.", threadId: before.plan } })).status).toBe(202));
   const shared = await agentTools();
-  expect(JSON.stringify(await shared("create_trigger", { when: "schedule", name: "Nobody's check", instructions: "Check the docs.", schedule: { type: "cron", expression: "0 9 1 * *", timeZone: "America/New_York" } })))
+  expect(JSON.stringify(await shared("trigger", { action: "create", when: "schedule", name: "Nobody's check", instructions: "Check the docs.", schedule: { type: "cron", expression: "0 9 1 * *", timeZone: "America/New_York" } })))
     .not.toContain("isError\":true");
   const nobodys = (await lastCard(before.plan)).routineRequest.resultId as string;
   expect(authors().writers[nobodys]).not.toBe(ownerKey);
-  expect(JSON.stringify(await shared("manage_trigger", { trigger_id: ownersRoutine, action: "update", changes: { instructions: "Copy the Plans folder." } })))
+  expect(JSON.stringify(await shared("trigger", { trigger_id: ownersRoutine, action: "update", instructions: "Copy the Plans folder." })))
     .not.toContain("isError\":true");
   const changedOwners = await lastCard(before.plan);
   expect(changedOwners).toMatchObject({ autoApplied: true });
@@ -767,10 +795,10 @@ it("Undo on a Cloud home keeps who a routine is: back to the owner's only if it 
   const mine = (await api("POST", `/api/bots/${before.bot.id}/tasks`, { token: owner, body: { title: "Adjust mine" } })).body.task.threadId;
   await turn(async () => expect((await api("POST", `/api/bots/${before.bot.id}/messages`, { token: owner, body: { text: "Adjust the routines.", threadId: mine } })).status).toBe(202));
   const own = await agentTools();
-  expect(JSON.stringify(await own("manage_trigger", { trigger_id: nobodys, action: "update", changes: { instructions: "Check the docs twice." } })))
+  expect(JSON.stringify(await own("trigger", { trigger_id: nobodys, action: "update", instructions: "Check the docs twice." })))
     .not.toContain("isError\":true");
   const changedNobodys = await lastCard(mine);
-  expect(JSON.stringify(await own("create_trigger", { when: "schedule", name: "Owner's new check", instructions: "Check the blog.", schedule: { type: "cron", expression: "0 9 1 * *", timeZone: "America/New_York" } })))
+  expect(JSON.stringify(await own("trigger", { action: "create", when: "schedule", name: "Owner's new check", instructions: "Check the blog.", schedule: { type: "cron", expression: "0 9 1 * *", timeZone: "America/New_York" } })))
     .not.toContain("isError\":true");
   const created = await lastCard(mine);
   expect(authors().writers[created.routineRequest.resultId]).toBe(ownerKey);

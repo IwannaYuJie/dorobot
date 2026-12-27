@@ -152,7 +152,7 @@ const ACCEPT_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 function connected(): Promise<Socket> {
   return new Promise((resolve, reject) => {
     const socket = connect(t.relay.port, "127.0.0.1");
-    socket.on("error", () => {});
+    socket.on("error", reject);
     // A paused socket never reads the server's FIN, so it would never emit close.
     socket.resume();
     socket.once("connect", () => resolve(socket));
@@ -163,7 +163,10 @@ function connected(): Promise<Socket> {
 /** Runs `make` `count` times, `batch` at a time: macOS caps a listener's accept queue at kern.ipc.somaxconn (128). */
 async function inBatches<T>(count: number, make: () => Promise<T>, batch = 50): Promise<T[]> {
   const out: T[] = [];
-  for (let start = 0; start < count; start += batch) out.push(...(await Promise.all(Array.from({ length: Math.min(batch, count - start) }, make))));
+  for (let start = 0; start < count; start += batch) {
+    out.push(...(await Promise.all(Array.from({ length: Math.min(batch, count - start) }, make))));
+    if (process.platform === "darwin") await sleep(5);
+  }
   return out;
 }
 

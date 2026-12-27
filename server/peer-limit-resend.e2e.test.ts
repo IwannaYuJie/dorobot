@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 // A teammate's hand-off whose AI meets its usage limit before any tool call or file (reply text alone does not count) goes once to the bot's backup AI.
 import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, writeFileSync } from "node:fs";
@@ -50,7 +51,7 @@ async function withHandoffFixture(helperPlan: Record<string, unknown>, check: (f
     const configPath = join(dataDir, "config.json");
     const config = JSON.parse(readFileSync(configPath, "utf8"));
     config.instances.helper = { ...config.instances.claude, displayName: "Helper Claude" };
-    config.instances.codex.environment = { FAKE_CODEX_DUMP: codexDump, FAKE_CODEX_DUMP_TURNS_ONLY: "1" };
+    config.instances.codex.environment = { ...config.instances.codex.environment, FAKE_CODEX_DUMP: codexDump, FAKE_CODEX_DUMP_TURNS_ONLY: "1" };
     writeFileSync(configPath, JSON.stringify(config));
     const log = openSync(logPath, "a", 0o600);
     server = spawn(process.execPath, ["--experimental-strip-types", fileURLToPath(new URL("./index.ts", import.meta.url))], {
@@ -70,6 +71,7 @@ async function withHandoffFixture(helperPlan: Record<string, unknown>, check: (f
     await api("PATCH", `/api/bots/${bots.find((bot) => bot.chiefOfStaff)!.id}`, { chiefOfStaff: false });
     const { bot: chief } = await control("new-bot", "--name", "Limit Chief", "--section", "Leadership");
     const { bot: specialist } = await control("new-bot", "--name", "Limit specialist", "--section", "Engineering");
+    grantFixture(dataDir, { botId: specialist.id }, ["mcp:agents:list_room_targets"]);
     await api("PATCH", `/api/bots/${chief.id}`, { chiefOfStaff: true, managedSections: ["Engineering"], acknowledgePeerScope: true });
     const own = (await api("GET", "/api/bots")).bots.find((entry: any) => entry.id === specialist.id).modelSelection;
     await api("PATCH", `/api/bots/${specialist.id}/tasks/${specialist.activeTaskId}`, { modelSelection: { ...own, instanceId: "helper" }, updateBotDefault: true });

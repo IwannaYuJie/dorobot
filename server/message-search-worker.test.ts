@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { resetTestDataDir } from "./testing/cleanup.ts";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { DATA_DIR } from "./config.ts";
@@ -8,7 +9,7 @@ import { MessageSearchWorker } from "./message-search-worker.ts";
 beforeEach(async () => {
   await closeMessageSearch();
   closeMessageDb();
-  rmSync(DATA_DIR, { recursive: true, force: true });
+  resetTestDataDir(DATA_DIR);
   mkdirSync(DATA_DIR, { recursive: true });
   insertMessage("a", { id: "m1", at: 1, role: "user", kind: "text", text: "Literal 10%_\\ path. Hello 世界. " + "long ".repeat(100) + "needle" });
   insertMessage("b", { id: "m2", at: 2, role: "bot", kind: "activity", tool: { name: "Run HELLO migration", ok: true } });
@@ -43,7 +44,7 @@ it("interrupts pending scans before maintenance and reopens against the new data
   await closeMessageSearch();
   await pending;
   closeMessageDb();
-  rmSync(DATA_DIR, { recursive: true, force: true });
+  resetTestDataDir(DATA_DIR);
   mkdirSync(DATA_DIR, { recursive: true });
   insertMessage("replacement", { id: "m", at: 1, role: "user", kind: "text", text: "hello replacement" });
   expect(await searchMessagesAsync("hello")).toMatchObject([{ threadId: "replacement" }]);

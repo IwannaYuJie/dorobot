@@ -582,7 +582,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         active.delete(threadId);
         const end = endTurn(current, ok, stopReason, support.displayName);
         if (end.error) emit({ ...base(threadId, current.turnId), type: "runtime.error", ...end.error });
-        emit({ ...base(threadId, current.turnId), type: "turn.completed", ok: end.ok, stopReason: end.stopReason, cost: null, ...(usage ? { usage } : {}) });
+        emit({ ...base(threadId, current.turnId), type: "turn.completed", ok: end.ok, stopReason: end.stopReason, cost: null, ...(current.denials && { denials: current.denials }), ...(usage ? { usage } : {}) });
         if (session.child.exitCode === null && !session.closing && !session.dead) {
           armIdle(threadId);
           recycleWhenIdle(session.host);
@@ -842,8 +842,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             case "tool_call": {
               current.flushAssistantText();
               trackRunningTool(current, u, "pending");
-              // ACP can send a tool_call already marked completed or failed (e.g. on a denied permission) with no
-              // tool_call_update after it.
+              // ACP can send a finished tool_call without any tool_call_update.
               const itemId = (typeof u.toolCallId === "string" && u.toolCallId) ? u.toolCallId
                 : finished ? `acp-tool-unkeyed-${++unkeyedToolSeq}` : nextUnkeyedToolId(current);
               emit({
@@ -1717,7 +1716,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             if (!finish) return "unavailable";
             return finish(decision.behavior, "user", decision.message, decision.always === true);
           },
-          clearTemporaryTools: (threadId) => { sessionAllows.delete(threadId); closeSession(threadId, "reset"); },
+          ...(support.toolScopeSessionParams ? { clearTemporaryTools: (threadId) => { sessionAllows.delete(threadId); closeSession(threadId, "reset"); } } : {}),
           hasSession: (threadId) => active.has(threadId),
           enginePid: (threadId) => (active.has(threadId) ? sessions.get(threadId)?.child.pid : undefined),
           stopAll: async () => {

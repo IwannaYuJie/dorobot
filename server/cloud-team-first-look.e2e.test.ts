@@ -19,7 +19,7 @@ afterAll(async () => {
   await fx?.close();
 });
 
-it("the first list a new member asks for shows their own MausBot with its main chat and its hello", async () => {
+it("the first list a new member asks for shows their own MausBot with its empty main chat and no starter message", async () => {
   const mira = (await team.pair({ email: "mira@acme.test", role: "member" })).token!;
   const first = await team.as(mira, "GET", "/api/bots?messages=20");
   expect(first.status).toBe(200);
@@ -27,6 +27,8 @@ it("the first list a new member asks for shows their own MausBot with its main c
   expect(own, "their own MausBot is in the first list").toBeDefined();
   expect(own!.threadId).toBeTruthy();
   expect(own!.tasks?.map((task) => task.threadId)).toContain(own!.threadId);
-  expect(own!.messages?.length, "its hello is there").toBeGreaterThan(0);
-  expect((await team.as(mira, "GET", `/api/threads/${own!.threadId}/messages?limit=5`)).status).toBe(200);
+  expect(own!.messages).toEqual([]);
+  const page = await team.as(mira, "GET", `/api/threads/${own!.threadId}/messages?limit=5`);
+  expect(page.status).toBe(200);
+  expect(page.body.messages).toEqual([]);
 }, hostTimeout(60_000));

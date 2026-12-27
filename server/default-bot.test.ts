@@ -1,3 +1,4 @@
+import { resetTestDataDir } from "./testing/cleanup.ts";
 import { canManage, canReach } from "./peer-roster.ts";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -29,7 +30,7 @@ function seededBefore(store: Store): BotRecord {
 }
 
 describe("DoroBot, every person's helper", () => {
-  beforeEach(() => rmSync(DATA_DIR, { recursive: true, force: true }));
+  beforeEach(() => resetTestDataDir(DATA_DIR));
   afterEach(() => readTeamRolesWith(() => null));
 
   it("gives a fresh install one DoroBot, its Chief, in chrome, without a setup message", () => {

@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { builtinModules, isBuiltin } from "node:module";
 import { fileURLToPath } from "node:url";
 import type { Connect, Plugin } from "vite";
 import { configDefaults, defineConfig } from "vitest/config";
@@ -44,7 +45,14 @@ const include = [
 ];
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), railPage()],
+  plugins: [
+    react(), tailwindcss(), railPage(),
+    // Node 22 supports node:sqlite but omits it from the builtinModules list Vitest uses for DOM tests.
+    Boolean(process.env.VITEST) && isBuiltin("node:sqlite") && !builtinModules.includes("node:sqlite") && {
+      name: "vitest-node-sqlite", enforce: "pre",
+      resolveId(id) { if (id === "node:sqlite") return { id, external: true }; },
+    },
+  ],
   build: {
     rollupOptions: { input: { index: page("./index.html"), rail: page("./rail.html") } },
   },

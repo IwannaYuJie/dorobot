@@ -481,7 +481,7 @@ let pendingPermissionId: number | null = null;
 let onPermissionAnswered: ((allowed: boolean) => void) | null = null;
 let lastPermissionCancelled = false;
 let pendingAskQuestionId: number | null = null;
-let onAskQuestionAnswered: (() => void) | null = null;
+let onAskQuestionAnswered: ((answer: any) => void) | null = null;
 
 let hangingPromptId: unknown = null;
 let streamingPromptId: unknown = null;
@@ -656,7 +656,7 @@ function driveMcp(entry: McpEntry, calls: Array<{ name: string | (() => string);
 }
 
 function playTurn() {
-  out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "hello from fake acp" } } } });
+  if (!process.env.FAKE_ACP_TOOL_ONLY) out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "hello from fake acp" } } } });
   out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "tool_call", toolCallId: "tc-1", title: "run", rawInput: { path: "/fixture/readme.md", password: "acp-input-secret" } } } });
   out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "tool_call_update", toolCallId: "tc-1", status: "completed", rawOutput: { text: "fixture file content", api_key: "acp-output-secret" } } } });
 }
@@ -774,7 +774,7 @@ function handle(msg: any) {
       writeFileSync(partial, JSON.stringify(msg.error !== undefined ? { error: msg.error } : { result: msg.result }));
       renameSync(partial, process.env.FAKE_ACP_ASK_ANSWER);
     }
-    onAskQuestionAnswered?.();
+    onAskQuestionAnswered?.(msg.result);
     return;
   }
   if (msg.id !== undefined && (msg.result !== undefined || msg.error !== undefined) && msg.id === pendingPermissionId) {
@@ -1234,6 +1234,31 @@ function handle(msg: any) {
         return;
       }
       const promptText = String(msg.params?.prompt?.[0]?.text ?? "");
+      const questionPlan = process.env.FAKE_ACP_QUESTION_PLAN;
+      if (questionPlan && mode === "ask-question") {
+        const botId = process.env.FAKE_ACP_QUESTION_BOT!;
+        const entries = JSON.parse(readFileSync(questionPlan, "utf8"))[botId].script;
+        const current = promptText.split("[Now reply to the user's latest message:]").at(-1)!;
+        const entry = entries.find((item: { match: string[] }) => item.match.every(marker => current.includes(marker)));
+        if (!entry) throw new Error("No matching ACP question turn");
+        appendFileSync(questionPlan + ".evidence.jsonl", JSON.stringify({ botId, planKey: entry.key, prompt: promptText }) + "\n");
+        const reply = (text: string) => {
+          out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text } } } });
+          complete();
+        };
+        if (!entry.question) return reply(entry.reply);
+        const { question, choices } = entry;
+        pendingAskQuestionId = 9300;
+        onAskQuestionAnswered = answer => {
+          const text = answer?.annotations?.[question]?.notes ?? answer?.answers?.[question]?.join(", ");
+          reply(entry.reply.replace("{{answer}}", text));
+        };
+        out({ jsonrpc: "2.0", id: pendingAskQuestionId, method: "_x.ai/ask_user_question", params: {
+          sessionId: msg.params.sessionId, toolCallId: entry.key, mode: "default",
+          questions: [{ question, options: choices.map((label: string) => ({ label, description: "" })) }],
+        } });
+        return;
+      }
       // A hand-off result wake is synthesized: the mode's usual flow would loop on an unprompted turn.
       const runtimeReport = /\[From @[^\]\n·]* \(bot\) · report on assignment [^\]\n·]*?: ([a-z_]+)/.exec(promptText);
       const wokeFromDelegation = promptText.includes("[A delegated task just completed]")
@@ -1505,17 +1530,24 @@ function handle(msg: any) {
         return;
       }
       if (mode === "permission") {
-        pendingPermissionId = 9001;
-        onPermissionAnswered = () => {
-          out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "handled the permission decision" } } } });
+        const plan = process.env.FAKE_ACP_PERMISSION_PLAN;
+        const entries = plan ? JSON.parse(readFileSync(plan, "utf8"))[process.env.FAKE_ACP_PERMISSION_BOT!].script : [];
+        const entry = entries.find((step: { match: string[] }) => step.match.every(marker => promptText.includes(marker)));
+        const reply = (text: string, behavior?: string) => {
+          if (plan) appendFileSync(plan + ".evidence.jsonl", JSON.stringify({ botId: process.env.FAKE_ACP_PERMISSION_BOT,
+            planKey: entry?.key, unplanned: !entry, approval: behavior ? { behavior } : undefined }) + "\n");
+          out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text } } } });
           complete();
         };
+        if (plan && !entry?.approve) return reply(entry?.reply ?? "Unplanned permission turn");
+        pendingPermissionId = 9001;
+        onPermissionAnswered = allowed => reply(entry ? (allowed ? entry.reply : entry.replyIfDenied) : "handled the permission decision", allowed ? "allow" : "deny");
         out({
           jsonrpc: "2.0",
           id: pendingPermissionId,
           method: "session/request_permission",
           params: {
-            toolCall: process.env.FAKE_ACP_PERMISSION_TOOL_CALL
+            toolCall: entry ? { kind: "execute", rawInput: entry.approve.input, title: entry.approve.input.command } : process.env.FAKE_ACP_PERMISSION_TOOL_CALL
               ? JSON.parse(process.env.FAKE_ACP_PERMISSION_TOOL_CALL)
               : { kind: "execute", rawInput: { command: "echo hi" }, title: "echo hi" },
             options: process.env.FAKE_ACP_PERMISSION_OPTIONS ? JSON.parse(process.env.FAKE_ACP_PERMISSION_OPTIONS) : [

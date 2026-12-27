@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -46,13 +47,14 @@ it("stamps askedAt where a person writes, never for a routine, a webhook, start_
     await api("PUT", "/api/config", { threads: { maxConcurrentPerBot: 1 } });
     const { bot } = await cli("new-bot", "--name", "Asker");
     const { bot: teammate } = await cli("new-bot", "--name", "Teammate");
+    grantFixture(dataDir, { botId: bot.id }, ["mcp:agents:start_thread"]);
+    grantFixture(dataDir, { botId: teammate.id }, ["agents:coordinate_bots"]);
     writeFileSync(join(dataDir, "room-plan.json"), JSON.stringify({
       [bot.id]: { turns: [
         { steps: [{ tool: "start_thread", arguments: { title: "Side job", message: "Check the side job." } }], reply: "Opened a side job." },
         { reply: "Side job checked." },
-        { reply: "Relayed line handled." },
         { reply: "Routine report." },
-        { reply: "Webhook handled." },
+        { reply: "Explicit webhook handled." },
         { reply: "Hand-off done." },
       ] },
       [teammate.id]: { turns: [
@@ -72,7 +74,8 @@ it("stamps askedAt where a person writes, never for a routine, a webhook, start_
     await api("POST", `/api/bots/${bot.id}/messages/guarded`, {
       threadId: relayed.threadId, sendId: randomUUID(), text: "Sent from Slack.", expectedActiveLeafId: null,
     }, 202);
-    await replied(bot.id, relayed.threadId, "Relayed line handled.");
+    await expect.poll(() => said(relayed.threadId), { timeout: 20_000 }).toContainEqual(expect.stringContaining("Handled without teammate tools:"));
+    await idle(bot.id);
     expect(await said(relayed.threadId)).toContain("relayed: Sent from Slack.");
 
     const { routine } = await api("POST", "/api/routines", {
@@ -88,7 +91,20 @@ it("stamps askedAt where a person writes, never for a routine, a webhook, start_
     const delivered = await fetch(hook.credential.url, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
     expect(delivered.status).toBe(202);
     const webhookThread = await finished((candidate) => candidate.webhookId === hook.webhook.id);
-    await replied(bot.id, webhookThread, "Webhook handled.");
+    await expect.poll(() => said(webhookThread), { timeout: 20_000 }).toContainEqual(expect.stringContaining("Handled without teammate tools:"));
+    await idle(bot.id);
+
+    grantFixture(dataDir, { routineId: hook.webhook.id }, ["mcp:agents:list_room_targets"]);
+    const selected = await fetch(hook.credential.url, { method: "POST", headers: { "content-type": "application/json", "idempotency-key": randomUUID() }, body: "{}" });
+    expect(selected.status).toBe(202);
+    const { runId } = await selected.json() as { runId: string };
+    const selectedThread = await finished((candidate) => candidate.id === runId && candidate.webhookId === hook.webhook.id);
+    await replied(bot.id, selectedThread, "Explicit webhook handled.");
+    const turns = readFileSync(join(dataDir, "room-plan.json.evidence.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+    expect(turns.some(turn => turn.threadId === webhookThread)).toBe(false);
+    const scoped = turns.find(turn => turn.threadId === selectedThread);
+    expect(scoped.evidence[0].result.tools.map((tool: any) => tool.name)).toEqual(["list_room_targets"]);
+    expect(JSON.parse(scoped.evidence[1].result.content[0].text).rooms).toEqual([]);
 
     await cli("send", "--bot", teammate.id, "--task", teammate.activeTaskId, "--text", "Hand this to Asker.");
     const handoff = await thread(bot.id, "Take this over.");
@@ -115,6 +131,8 @@ it("moves no main thread for a teammate's work or results or a team incident; re
     const asker = (await cli("new-bot", "--name", "Asker", "--section", "Ops")).bot;
     const teammate = (await cli("new-bot", "--name", "Teammate", "--section", "Ops")).bot;
     const chief = (await cli("new-bot", "--name", "Chief", "--section", "Ops")).bot;
+    grantFixture(dataDir, { botId: asker.id }, ["mcp:agents:start_thread", "agents:coordinate_bots"]);
+    grantFixture(dataDir, { botId: teammate.id }, ["mcp:agents:list_room_targets"]);
     await api("PATCH", `/api/bots/${chief.id}`, { chiefOfStaff: true });
     writeFileSync(join(dataDir, "room-plan.json"), JSON.stringify({
       [asker.id]: { script: [
@@ -125,9 +143,9 @@ it("moves no main thread for a teammate's work or results or a team incident; re
       ] },
       [teammate.id]: { script: [
         { key: "books", match: ["BOOKS: check the books."], reply: "The books balance." },
-        { key: "crash", match: ["Reconcile the invoices."], fail: true },
+        // A signed-out failure is reported immediately. An ordinary crash gets one automatic retry.
+        { key: "signed-out", match: ["Reconcile the invoices."], failWith: "Not logged in · Please run /login" },
       ] },
-      [chief.id]: { script: [{ key: "incident", match: ["incident report"], reply: "Incident noted." }] },
     }));
 
     await cli("send", "--bot", asker.id, "--task", asker.activeTaskId, "--text", "Open a side job that asks Teammate.");
@@ -139,7 +157,9 @@ it("moves no main thread for a teammate's work or results or a team incident; re
 
     await cli("send", "--bot", teammate.id, "--task", teammate.activeTaskId, "--text", "Reconcile the invoices.");
     const incidents = await thread(chief.id, "Problems to look at");
-    await replied(chief.id, incidents.threadId, "Incident noted.");
+    await expect.poll(() => said(incidents.threadId), { timeout: 20_000 }).toContainEqual(expect.stringMatching(/^Handled without teammate tools:[\s\S]*incident report/));
+    await idle(chief.id);
+    expect(await said(teammate.activeTaskId)).not.toContainEqual(expect.stringContaining("requested by DoroBot, automatically"));
 
     expect(Object.keys(stamps(asker.id))).toEqual([asker.activeTaskId]);
     expect(Object.keys(stamps(teammate.id))).toEqual([teammate.activeTaskId]);
@@ -160,6 +180,8 @@ it("marks a job's review answer and a webhook post unread where they land", asyn
     const asker = (await cli("new-bot", "--name", "Asker", "--section", "Ops")).bot;
     const teammate = (await cli("new-bot", "--name", "Teammate", "--section", "Ops")).bot;
     const gate = join(dataDir, "review.gate");
+    grantFixture(dataDir, { botId: asker.id }, ["agents:coordinate_bots"]);
+    grantFixture(dataDir, { botId: teammate.id }, ["mcp:agents:list_room_targets"]);
     writeFileSync(join(dataDir, "room-plan.json"), JSON.stringify({
       [asker.id]: { script: [
         { key: "ask", match: ["Ask Teammate to check the books."], steps: [{ arguments: { bot_ids: [teammate.id], message: "BOOKS: check the books." } }], reply: "Asked Teammate." },

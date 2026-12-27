@@ -24,6 +24,16 @@ function turnWith(text: string, state: { stopped?: boolean; replied?: string } =
   return { current: current as unknown as AcpTurn, replies };
 }
 
+it.each([false, true])("distinguishes ACP cancellation after denial from a person stopping (stopped=%s)", stopped => {
+  const { current } = turnWith("", { stopped });
+  current.turn = { threadId: "test", text: "test" };
+  current.denials = ["execute"];
+  current.state.producedItem = true;
+  expect(endTurn(current, true, "cancelled", "ACP")).toMatchObject(stopped
+    ? { ok: true, stopReason: "cancelled" }
+    : { ok: false, stopReason: "tool_error" });
+});
+
 describe("endTurn on a reply that is a provider's error body", () => {
   it("keeps an empty reply's existing notice key and provider", () => {
     const { current } = turnWith("");

@@ -1,3 +1,5 @@
+import { questionEngine } from "./testing/question-engine.ts";
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 // The small team fixes, end to end on a Team Cloud with the synthetic Claude CLI playing scripted plans through the real
 // agents tools: a bot that cannot reach a bot shared with other people is told who looks after it; a lent computer is
 // refused in the team's one honest line; a personal place takes the person's team as a place its bots can name; a rule
@@ -21,7 +23,7 @@ import { stagedWorkspaceData, stageWorkspaceBackup } from "./workspace-backup.ts
 
 const ADA = { email: "ada@acme.test", role: "owner" as const };
 const MIRA = { email: "mira@acme.test", role: "member" as const };
-const ENGINE = `process.env.FAKE_CLAUDE_ROOM_PLAN = process.env.FAKE_CLAUDE_FIXTURE_DIR + "/plan.json";`;
+const ENGINE = `process.env.FAKE_CLAUDE_ROOM_PLAN = process.env.FAKE_CLAUDE_FIXTURE_DIR + "/room-plan.json";`;
 const TEAM_LINE = "Acme's bots never use anyone's own computer; they use Acme's cloud computer.";
 const SECRET = "Zebrafinch42";
 const SHARED = "Okapi77";
@@ -40,7 +42,7 @@ let ada = "", mira = "";
 let support: Bot, sales: Bot;
 let mirasChat = "";
 
-const planPath = () => join(team.home, "plan.json");
+const planPath = () => join(team.home, "room-plan.json");
 const turns = (): Turn[] => existsSync(`${planPath()}.evidence.jsonl`)
   ? readFileSync(`${planPath()}.evidence.jsonl`, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line) as Turn) : [];
 const plan = (value: Record<string, unknown>) => writeFileSync(planPath(), JSON.stringify(value));
@@ -99,6 +101,7 @@ beforeAll(async () => {
   expect((await team.as(ada, "PUT", "/api/me", { name: "Ada" })).status).toBe(200);
   expect((await team.as(mira, "PUT", "/api/me", { name: "Mira" })).status).toBe(200);
   support = await create({ name: "Support", title: "Support", section: "Support", reportsTo: ADA.email });
+  grantFixture(join(team.home, ".openmausbot"), { botId: support.id }, ["agents:coordinate_bots", "mcp:agents:memory_update", "mcp:orders:lookup_order"]);
   sales = await create({ name: "Sales", title: "Sales", section: "Sales", reportsTo: ADA.email });
   // Sales is shared with nobody but Ada: "Only people added", with no one added.
   const shared = await team.as(ada, "PUT", `/api/bots/${sales.id}/access`, { everyone: "none", people: {} });
@@ -156,16 +159,45 @@ it("a lent computer: a team's bot hears the team's one line, not a personal Clou
 
   const environment = await fetch(`${team.base}/.well-known/openmausbot/environment`, { headers: fx.edge });
   const environmentId = ((await environment.json()) as { environmentId: string }).environmentId;
+  const deviceId = randomUUID();
   const lent = await team.as(ada, "POST", "/api/shared-computers/connect",
-    { id: randomUUID(), name: "Ada's Mac", environmentId, folders: [], terminal: true, computer: true, platform: "darwin" },
+    { id: deviceId, name: "Ada's Mac", environmentId, folders: [], terminal: true, computer: true, platform: "darwin" },
     { "x-omb-computer-secret": createHash("sha256").update("ada-mac").digest("hex") });
   expect(lent.status, JSON.stringify(lent.body)).toBe(200);
   const used = await fetch(`${team.base}/api/internal/shared-computers`, { method: "POST", headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
     body: JSON.stringify({ action: "list_files", computer_id: randomUUID(), path: "/" }) });
   const answer = await used.text();
   expect(used.status, answer).toBe(403);
-  expect(answer).toContain(TEAM_LINE);
+  expect(answer).toContain("Computer outside turn access");
   expect(answer).not.toMatch(/conversations you start|your Mac/);
+  const chief = await create({ name: "Team lead", title: "Team lead", section: "Support" });
+  expect((await team.as(ada, "PATCH", `/api/bots/${chief.id}`, { chiefOfStaff: true, acknowledgePeerScope: true })).status).toBe(200);
+  const gateFile = join(team.home, "team-check");
+  const readyFile = join(team.home, "team-ready");
+  const previous = readFileSync(planPath(), "utf8");
+  plan({ [chief.id]: { gateFile, readyFile, reply: "Checked" } });
+  try {
+    expect((await team.as(ada, "POST", `/api/bots/${chief.id}/messages`, { text: "Check the team computer", threadId: chief.threadId })).status).toBe(202);
+    await expect.poll(() => existsSync(readyFile), { timeout: 20_000 }).toBe(true);
+    const direct = await team.capability(chief.id, chief.threadId);
+    const visible = await fetch(`${team.base}/api/internal/shared-computers`, { headers: { authorization: `Bearer ${direct}` } });
+    expect(visible.status).toBe(200);
+    const view = await visible.json() as { computers: { id: string }[]; unavailable?: string; say?: string };
+    expect(view.computers).toEqual([]);
+    expect(view.computers.map(d => d.id)).not.toContain(deviceId);
+    expect(view.say).toBe(TEAM_LINE);
+    expect(view.unavailable).toBe(TEAM_LINE);
+    const denied = await fetch(`${team.base}/api/internal/shared-computers`, { method: "POST", headers: { authorization: `Bearer ${direct}`, "content-type": "application/json" },
+      body: JSON.stringify({ action: "list_files", computer_id: randomUUID(), path: "/" }) });
+    const refusal = await denied.text();
+    expect(denied.status, refusal).toBe(403);
+    expect(refusal).toContain(TEAM_LINE);
+    expect(refusal).not.toMatch(/conversations you start|your Mac/);
+  } finally {
+    writeFileSync(gateFile, "done");
+    writeFileSync(planPath(), previous);
+    await expect.poll(settled, { timeout: 20_000 }).toBe(true);
+  }
 }, hostTimeout(60_000));
 
 it("a personal place takes the person's team as a place whose bots it can name; a team's place takes no such word", async () => {
@@ -226,7 +258,9 @@ it("the Owner's export carries the team's chats and nothing of a member's alone,
 
 it("a question left for a day is said in the person's own inbox chat, once the clock says so, and only there", async () => {
   const reporter = await create({ name: "Reporter", title: "Reports", section: "Support", reportsTo: MIRA.email });
-  expect((await team.as(ada, "PATCH", `/api/bots/${reporter.id}`, { approvalMode: "ask" })).status).toBe(200);
+  const modelSelection = questionEngine(team.home, reporter.id, "permission");
+  await team.relaunch();
+  expect((await team.as(ada, "PATCH", `/api/bots/${reporter.id}`, { modelSelection, approvalMode: "ask", applyToAllThreads: true })).status).toBe(200);
   const bots = async () => (await team.as(mira, "GET", "/api/bots")).body.bots as Array<Bot & { defaultBot?: unknown; tasks?: Array<{ threadId: string; inbox?: true; openAsks?: number }> }>;
   // A User's own MausBot: no crown and no Chief's powers.
   const own = (await bots()).find((bot) => bot.defaultBot) as Bot & { chiefOfStaff?: boolean };
@@ -234,8 +268,8 @@ it("a question left for a day is said in the person's own inbox chat, once the c
   expect(own.chiefOfStaff).toBeFalsy();
   const saidLine = "Reporter still waits on your answer about the build, since yesterday.";
   plan({
-    [reporter.id]: { turns: [{ approve: { tool_name: "Bash", input: { command: "rm -rf build" } }, reply: "Cleaned." }] },
-    [own.id]: { turns: [{ reply: "Morning." }, { reply: saidLine }] },
+    [reporter.id]: { script: [{ key: "report", match: ["Clean the build"], approve: { input: { command: "echo fixture-build" } }, reply: "Cleaned.", replyIfDenied: "Not cleaned." }] },
+    [own.id]: { unmounted: true, turns: [{ reply: "Morning." }, { reply: saidLine }] },
   });
   const asked = await team.as(ada, "POST", `/api/bots/${reporter.id}/messages`, { text: "Clean the build", threadId: reporter.threadId });
   expect(asked.status, JSON.stringify(asked.body)).toBe(202);

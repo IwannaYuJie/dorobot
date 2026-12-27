@@ -1,5 +1,6 @@
 // Automatic capture spends as few background calls as it can: one call reads a bot's chats that went
 // quiet together, calls run one at a time, and an exchange too short to hold a fact costs none.
+import { resetTestDataDir } from "./testing/cleanup.ts";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -166,7 +167,7 @@ describe("capture calls", () => {
 
   beforeEach(() => {
     closeMessageDb();
-    rmSync(DATA_DIR, { recursive: true, force: true });
+    resetTestDataDir(DATA_DIR);
     rmSync(WORKSPACES_DIR, { recursive: true, force: true });
     bots = [LEAD, HELPER];
     captures = [];

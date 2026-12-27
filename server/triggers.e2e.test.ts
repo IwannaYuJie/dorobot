@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -27,6 +28,7 @@ it("sets up schedule and webhook triggers from chat at Ask, with no confirmation
   const cli = (...args: string[]) => runControlOmb([...args, "--url", fixture.info.url]) as Promise<any>;
   try {
     const { bot } = await cli("new-bot", "--name", "Trigger fixture");
+    grantFixture(fixture.info.dataDir, { botId: bot.id }, ["mcp:agents:trigger", "mcp:agents:trigger_info", "mcp:agents:list_triggers", "mcp:agents:create_trigger", "mcp:agents:manage_trigger"]);
     // At Ask: before Triggers v2 a bot's own routine applied here but a teammate's or a 21st waited on a card.
     await api("PATCH", `/api/bots/${bot.id}`, { approvalMode: "ask" });
     const threadId = bot.activeTaskId as string;
@@ -84,7 +86,7 @@ it("sets up schedule and webhook triggers from chat at Ask, with no confirmation
     // 3. The person's Copy address is the bot's address, not a new one; the real receiver accepts it and dedupes a retry.
     const { credential } = await api("GET", `/api/webhooks/${webhookId}/address`);
     expect(credential.url).toBe(botAddress);
-    writeFileSync(planPath, JSON.stringify({ [bot.id]: { steps: [], reply: "Drafted the follow-up." } }));
+    writeFileSync(planPath, JSON.stringify({ [bot.id]: { unmounted: true, steps: [], reply: "Drafted the follow-up." } }));
     const call = (key: string) => fetch(credential.url, { method: "POST", headers: { "content-type": "application/json", "idempotency-key": key }, body: JSON.stringify({ lead: "Ada", email: "ada@example.com" }) });
     const first = await call("lead-1");
     expect(first.status).toBe(202);
@@ -93,6 +95,8 @@ it("sets up schedule and webhook triggers from chat at Ask, with no confirmation
     const retry = await (await call("lead-1")).json() as any;
     expect(retry).toMatchObject({ duplicate: true, runId: accepted.runId });
     await expect.poll(async () => (await api("GET", "/api/routines")).runs.find((run: any) => run.id === accepted.runId)?.status, { timeout: 20_000 }).toBe("completed");
+
+    expect(turns().at(-1)).toMatchObject({ botId: bot.id, mounts: [] });
 
     // 4. A schedule's run reports in the conversation that made it, a webhook's in a chat of its own, each as the bot's own line, never as a card per run.
     const { run } = await api("POST", `/api/routines/${routineId}/run`, undefined, 201);

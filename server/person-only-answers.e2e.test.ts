@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 // Which of the person's own accounts to use is theirs to say, end to end on the scripted engine at Full access. Modelled on
 // a real run: the mail bot asked which email account to connect, and the teammate that asked it answered for the person
 // ("Gmail, with their address"), which the mail bot then treated as confirmed. Now the question waits on the person, the
@@ -17,6 +18,8 @@ it("keeps a question about which of the person's accounts to use for the person,
   try {
     const rules = (await cli("new-bot", "--name", "Rules")).bot;
     const mail = (await cli("new-bot", "--name", "Mail")).bot;
+    grantFixture(session.info.dataDir, { botId: rules.id }, ["agents:coordinate_bots"]);
+    grantFixture(session.info.dataDir, { botId: mail.id }, ["mcp:agents:list_room_targets"]);
     for (const bot of [rules, mail]) await api(`/api/bots/${bot.id}`, { approvalMode: "full" }, "PATCH");
     const planPath = join(session.info.dataDir, "room-plan.json");
     writeFileSync(planPath, JSON.stringify({

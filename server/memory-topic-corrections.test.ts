@@ -1,4 +1,4 @@
-import { rmSync } from "node:fs";
+import { resetTestDataDir } from "./testing/cleanup.ts";
 import { beforeEach, expect, it } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import { closeMessageDb } from "./message-db.ts";
@@ -6,7 +6,7 @@ import { createMemoryUpkeep } from "./memory-upkeep.ts";
 import { writeMemoryTopic, readMemoryTopic, ensureWorkspace } from "./workspace.ts";
 import { memoryPassages, selectMemoryPassages, type RecallPassage } from "./recall.ts";
 import { TIDY_MARKER } from "./memory-tidy.ts";
-beforeEach(() => { closeMessageDb(); rmSync(DATA_DIR, { recursive: true, force: true }); });
+beforeEach(() => { closeMessageDb(); resetTestDataDir(DATA_DIR); });
 const bot = { id: "learning", name: "Editor" };
 
 it("reconciles a correction in a two-entry project topic, retaining the old version in the file", async () => {

@@ -1,4 +1,5 @@
-import { mkdirSync, rmSync } from "node:fs";
+import { resetTestDataDir } from "./testing/cleanup.ts";
+import { mkdirSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { DATA_DIR } from "./config.ts";
@@ -7,7 +8,7 @@ import { closeMessageDb, closeMessageSearch, insertMessage, searchMessages, sear
 beforeEach(async () => {
   await closeMessageSearch();
   closeMessageDb();
-  rmSync(DATA_DIR, { recursive: true, force: true });
+  resetTestDataDir(DATA_DIR);
   mkdirSync(DATA_DIR, { recursive: true });
 });
 afterEach(async () => { await closeMessageSearch(); closeMessageDb(); });

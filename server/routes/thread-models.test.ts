@@ -1,4 +1,4 @@
-import { rmSync } from "node:fs";
+import { resetTestDataDir } from "../testing/cleanup.ts";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -17,7 +17,7 @@ const opus: ModelSelection = { instanceId: "claude", model: "claude-opus-5" };
 const codex: ModelSelection = { instanceId: "codex", model: "gpt-5-codex" };
 const servers: Server[] = [];
 
-beforeEach(() => rmSync(DATA_DIR, { recursive: true, force: true }));
+beforeEach(() => resetTestDataDir(DATA_DIR));
 afterEach(async () => {
   await Promise.all(servers.splice(0).map((server) => new Promise((done) => server.close(done))));
 });

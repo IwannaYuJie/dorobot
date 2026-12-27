@@ -1,6 +1,7 @@
 // A stop the person made is remembered, end to end on the scripted engine. The person stops a teammate working on their
 // request; the bot that asked hears it stopped and tries to hand the same work back: refused, until the person asks
 // again. Then it goes through as usual.
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -18,6 +19,8 @@ it("keeps a teammate the person stopped from getting the same request back, unti
   try {
     const post = (await cli("new-bot", "--name", "Post")).bot;
     const research = (await cli("new-bot", "--name", "Research")).bot;
+    grantFixture(session.info.dataDir, { botId: post.id }, ["agents:coordinate_bots"]);
+    grantFixture(session.info.dataDir, { botId: research.id }, ["mcp:agents:list_room_targets"]);
     const planPath = join(session.info.dataDir, "room-plan.json");
     const started = join(session.info.dataDir, "research-started");
     const again = (expectError: boolean) => ({ arguments: { bot_ids: [research.id], message: "R1-AGAIN: please still look up the mail host" }, expectError });

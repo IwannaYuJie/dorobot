@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 // A turn parked on a card follows the card the bot replaced it with, and a card has one waiting turn. Real server and
 // agents tools on the fake engine; nothing here reaches the user's data or port 8799.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -28,6 +29,8 @@ async function fixture(server: RestartableServer) {
   };
   const bot = (await api("/api/bots", { name: "Postie" })).bot;
   const chief = (await api("/api/bots", { name: "Clive" })).bot;
+  grantFixture(dataDir, { botId: chief.id }, ["agents:coordinate_bots"]);
+  grantFixture(dataDir, { botId: bot.id }, ["mcp:agents:request_credential"]);
   const owner = async (botId = bot.id) => (await api("/api/bots?messages=0")).bots.find((one: any) => one.id === botId);
   const task = async (threadId: string) => (await owner()).tasks.find((row: any) => row.threadId === threadId);
   const messages = async (threadId: string) => (await api(`/api/threads/${threadId}/messages`)).messages as any[];

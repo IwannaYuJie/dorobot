@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
@@ -147,9 +148,12 @@ async function scenario(test: (f: any) => Promise<void>, options: { env?: Record
     const cli = (...args: string[]) => runControlOmb([...args, "--url", url]) as Promise<any>;
     const bot = async (name: string, section: string) => (await cli("new-bot", "--name", name, "--section", section)).bot;
     const clive = await bot("Clive", "Leadership");
+    const chief = (await api("GET", "/api/bots?messages=0")).body.bots.find((item: any) => item.chiefOfStaff);
     const planPath = join(dataDir, "room-plan.json");
     const plan: Record<string, { script: unknown[] }> = { [clive.id]: { script: [] } };
+    Object.assign(plan, { [chief.id]: { unmounted: true, reply: "Noted" } });
     const script = (botId: string, ...entries: unknown[]) => {
+      grantFixture(dataDir, { botId }, ["mcp:agents:list_room_targets", "agents:coordinate_bots", "mcp:agents:request_credential", "mcp:agents:request_sign_in"]);
       (plan[botId] ??= { script: [] }).script.push(...entries);
       writeFileSync(planPath, JSON.stringify(plan));
     };
@@ -229,6 +233,7 @@ it("T1 records a person's turn as a root that runs and completes", () => scenari
   await f.final(job, "T1-FINAL");
   await expect.poll(() => f.roots()[0]?.status, { timeout: 15_000 }).toBe("completed");
   const root = f.roots()[0];
+  expect(f.turn("C0").mounts).not.toContain("composio");
   expect(root).toMatchObject({ id: running.id, status: "completed", outcome: "done", executions: 1, restarts: 0, result: "T1-FINAL: the total is 42." });
   expect(f.roots()).toHaveLength(1);
   expect(f.eventsOf(root.id)).toEqual(expect.arrayContaining(["enqueued", "started", "settled"]));
@@ -292,6 +297,9 @@ it("T3 parks the root on connector cards and runs it again once when both connec
   const composio = await composioStub();
   try {
     await scenario(async (f) => {
+      expect((await f.api("PATCH", `/api/bots/${f.clive.id}`, {
+        chiefOfStaff: true, acknowledgePeerScope: true, singleWindowMode: true, pinnedMainThreadId: f.clive.activeTaskId,
+      })).status).toBe(200);
       expect((await f.api("PUT", "/api/config", { composio: { apiKey: "ak_good" } })).status).toBe(200);
       f.script(f.clive.id,
         { key: "C1", match: [CONNECTED, "Gmail", "Slack"], reply: "T3-DONE: mail and chat are wired." },
@@ -370,6 +378,7 @@ it("T6 continues a person's step-capped turn in place on the same root", async (
   try {
     await scenario(async (f) => {
       const eli = (await f.cli("new-bot", "--name", "Eli", "--section", "Engineering")).bot;
+      grantFixture(f.dataDir, { botId: eli.id }, ["mcp:agents:list_bots"]);
       const compat = { key: "synthetic-fixture-key", url: model.url, model: "loop-model" };
       expect((await f.api("PATCH", "/api/config", { openaiCompat: compat })).status).toBe(200);
       await f.cli("set-model", "--bot", eli.id, "--instance", "openaiCompat", "--model", "loop-model");
@@ -469,13 +478,15 @@ itHost("T7 queues a root on the computer seat at the wait ceiling and continues 
     }, Boolean);
 
     const { bot: holder } = await apiOk("POST", "/api/bots", { name: "Seat Holder", settings: { approvalMode: "ask" } });
-    const { task: held } = await apiOk("POST", `/api/bots/${holder.id}/tasks`, {});
+    await apiOk("PATCH", `/api/bots/${holder.id}`, { chiefOfStaff: true, acknowledgePeerScope: true });
+    const held = holder;
     await apiOk("POST", `/api/bots/${holder.id}/messages`, { text: "Hold the screen slowly.", threadId: held.threadId });
     await until(() => taskOf(holder.id, held.threadId), (task) => task?.busy === true);
     expect(roots().find(row => row.assignee.botId === holder.id)?.level).toBe("full");
     expect(await gate(await dumpFor(holder.id))).toEqual({ held: false, helpOpen: false });
     const { bot: waiter } = await apiOk("POST", "/api/bots", { name: "Seat Waiter", settings: { approvalMode: "ask" } });
-    const { task: wait } = await apiOk("POST", `/api/bots/${waiter.id}/tasks`, {});
+    await apiOk("PATCH", `/api/bots/${waiter.id}`, { chiefOfStaff: true, acknowledgePeerScope: true });
+    const wait = waiter;
     await apiOk("POST", `/api/bots/${waiter.id}/messages`, { text: "T7-JOB: use the screen too.", threadId: wait.threadId });
     await until(() => taskOf(waiter.id, wait.threadId), (task) => task?.busy === true);
     const contested = await gate(await dumpFor(waiter.id));
@@ -489,7 +500,8 @@ itHost("T7 queues a root on the computer seat at the wait ceiling and continues 
     expect(parkedChip, JSON.stringify(chat.map(chipText))).toBeDefined();
     expect(chipText(parkedChip)).toContain("Seat Holder");
     const { bot: second } = await apiOk("POST", "/api/bots", { name: "Seat Second", settings: { approvalMode: "ask" } });
-    const { task: wait2 } = await apiOk("POST", `/api/bots/${second.id}/tasks`, {});
+    await apiOk("PATCH", `/api/bots/${second.id}`, { chiefOfStaff: true, acknowledgePeerScope: true });
+    const wait2 = second;
     await apiOk("POST", `/api/bots/${second.id}/messages`, { text: "T7-JOB-2: use the screen as well.", threadId: wait2.threadId });
     await until(() => taskOf(second.id, wait2.threadId), (task) => task?.busy === true);
     expect((await gate(await dumpFor(second.id))).held).toBe(true);
@@ -505,7 +517,7 @@ itHost("T7 queues a root on the computer seat at the wait ceiling and continues 
     expect(continued).toMatchObject({ status: "completed", outcome: "done", executions: 2 });
     expect(eventsOf(root.id)).toEqual(expect.arrayContaining(["started", "continued", "started", "settled"]));
     const continued2 = await until(() => roots().find((row) => row.id === root2.id), (row) => row?.status === "completed", 45_000);
-    expect(continued2).toMatchObject({ status: "completed", outcome: "done" });
+    expect(continued2).toMatchObject({ status: "completed", outcome: "done", executions: 2 });
     const events = readRuntimeDb(data).events;
     const secondStart = (id: string) => events.findIndex((event, index) => event.assignmentId === id && event.kind === "started"
       && events.slice(0, index).some((prior) => prior.assignmentId === id && prior.kind === "started"));
@@ -570,6 +582,9 @@ it("T8 Stop while parked on connector cards cancels the root and stops the cards
   const composio = await composioStub();
   try {
     await scenario(async (f) => {
+      expect((await f.api("PATCH", `/api/bots/${f.clive.id}`, {
+        chiefOfStaff: true, acknowledgePeerScope: true, singleWindowMode: true, pinnedMainThreadId: f.clive.activeTaskId,
+      })).status).toBe(200);
       expect((await f.api("PUT", "/api/config", { composio: { apiKey: "ak_good" } })).status).toBe(200);
       f.script(f.clive.id, { key: "C0", match: ["T8C-JOB"], readyFile: f.ready("c0"), gateFile: f.gate("c0"), reply: "T8C-ASKED: connect the apps." });
       const job = f.clive.activeTaskId;
@@ -790,7 +805,11 @@ const stallOverCards = async (f: StallFixture, job: string, ids: string[]) => {
     .toEqual(["error: no activity for 20 minutes — the turn was stopped"]);
   const cards = (await f.messages(job)).filter((message) => ids.includes(message.id));
   expect(cards.map((message) => (message.secret ?? message.connector ?? message.signIn)?.stopped)).toEqual(ids.map(() => true));
-  // The main Chief got Clive's department when it was made, so it also hears of the stall, in a run of its own.
+  const source = (await f.api("GET", "/api/bots?messages=0")).body.bots.find(bot => bot.id === f.clive.id)!;
+  if (source.chiefOfStaff) {
+    expect(f.roots()).toHaveLength(1);
+    return;
+  }
   const chief = (await f.api("GET", "/api/bots?messages=0")).body.bots.find((bot) => bot.chiefOfStaff)!;
   expect(chief.managedSections).toEqual(["Leadership"]);
   await expect.poll(() => f.roots().filter((row) => row.assignee.botId === chief.id).map((row) => row.status), { timeout: 30_000 })
@@ -828,6 +847,9 @@ it("T12 a turn the watchdog stops after it posted connector cards fails as stall
   const composio = await composioStub();
   try {
     await scenario(async (f) => {
+      expect((await f.api("PATCH", `/api/bots/${f.clive.id}`, {
+        chiefOfStaff: true, acknowledgePeerScope: true, singleWindowMode: true, pinnedMainThreadId: f.clive.activeTaskId,
+      })).status).toBe(200);
       expect((await f.api("PUT", "/api/config", { composio: { apiKey: "ak_good" } })).status).toBe(200);
       f.script(f.clive.id, { key: "C0", match: ["T12C-JOB"], readyFile: f.ready("c0"), gateFile: f.gate("c0"), reply: "T12C-LATE: never shown." });
       const job = f.clive.activeTaskId;
@@ -842,6 +864,7 @@ it("T12 a turn the watchdog stops after it posted connector cards fails as stall
       expect((await f.api("GET", `/api/bots/${f.clive.id}/connector-cards/${gmail}/status?threadId=${job}`)).body).toMatchObject({ connected: true });
       expect((await f.api("GET", `/api/bots/${f.clive.id}/connector-cards/${slack}/status?threadId=${job}`)).body).toMatchObject({ connected: true });
       await answerStartsNothing(f, job);
+      expect(f.roots()).toHaveLength(2);
       const cards = (await f.messages(job)).filter((message: { kind: string }) => message.kind === "connector").map((message: { connector: CardState }) => message.connector);
       expect(cards.map((connector: CardState) => [connector.status, connector.stopped, connector.resumed])).toEqual([["connected", true, undefined], ["connected", true, undefined]]);
     }, { env: composio.env, fake: STALL_CLOCK });

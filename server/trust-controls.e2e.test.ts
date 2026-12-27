@@ -305,75 +305,99 @@ it("holds sends under Ask every time at Full access and revises the same Gmail d
   expect((await cards(b.threadId)).filter(row => row.card?.outboundRequest)).toHaveLength(cardCount);
 });
 
-it("retains Gmail draft limits through delegated work and the requester's resumed turn", async () => {
-  const b = draftBot;
+type MailBot = { id: string; threadId: string; chiefOfStaff?: boolean };
+const gmailPlan = () => join(fixture.info.dataDir, "gmail-plan.json");
+const gmailTurns = () => {
+  const path = gmailPlan() + ".evidence.jsonl";
+  return existsSync(path) ? readFileSync(path, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
+};
+const gmailModel = { instanceId: "gmailFixture", model: "claude-sonnet-5" };
+
+async function asMailChief(b: MailBot, run: () => Promise<void>) {
+  const previous = (await api("GET", "/api/bots")).body.bots.find((bot: MailBot) => bot.id === b.id);
+  try {
+    expect((await api("PATCH", `/api/bots/${b.id}`, {
+      chiefOfStaff: true, acknowledgePeerScope: true, modelSelection: gmailModel, threadId: b.threadId,
+    })).status).toBe(200);
+    await run();
+  } finally {
+    expect((await api("PATCH", `/api/bots/${b.id}`, {
+      chiefOfStaff: previous.chiefOfStaff ?? false, acknowledgePeerScope: true,
+    })).status).toBe(200);
+  }
+}
+
+async function checkMailDelegation(b: MailBot, text: string, reply: string, thread: string, draft?: Record<string, string>) {
   const helper = draftHelper;
   for (const bot of [b, helper]) {
-    expect((await api("PATCH", `/api/bots/${bot.id}`, { modelSelection: { instanceId: "gmailFixture", model: "claude-sonnet-5" }, threadId: bot.threadId, outbound: { policy: "ask" } })).status).toBe(200);
+    expect((await api("PATCH", `/api/bots/${bot.id}`, {
+      modelSelection: gmailModel, threadId: bot.threadId, outbound: { policy: "ask" },
+    })).status).toBe(200);
   }
-  const draft = { thread_id: "continued-thread", recipient_email: "sam@example.test", subject: "Re: Continuation", body: "Draft response" };
   const write = { server: "composio", tool: "GMAIL_CREATE_EMAIL_DRAFT", arguments: draft };
-  const send = { server: "composio", tool: "GMAIL_REPLY_TO_THREAD", arguments: { thread_id: draft.thread_id }, expectError: true };
-  writeFileSync(join(fixture.info.dataDir, "gmail-plan.json"), JSON.stringify({
+  const send = { server: "composio", tool: "GMAIL_REPLY_TO_THREAD", arguments: { thread_id: thread }, expectError: true };
+  writeFileSync(gmailPlan(), JSON.stringify({
     [b.id]: {
       timeoutMs: 60_000,
-      steps: [write, { arguments: { bot_ids: [helper.id], message: "Check the proposed response", thread: "new" } }],
-      reply: "Waiting for a check", resumeSteps: [{ ...write, expectError: true }, send], resumeReply: "Draft remains unsent",
+      steps: [...(draft ? [write] : []), { arguments: { bot_ids: [helper.id], message: "Check the proposed response", thread: "new" } }],
+      reply: "Waiting for review", resumeSteps: [...(draft ? [{ ...write, expectError: true }] : []), send], resumeReply: reply,
     },
-    [helper.id]: { timeoutMs: 60_000, steps: [send], reply: "Checked the response" },
+    [helper.id]: { unmounted: true, reply: "Reviewed" },
   }));
+  const start = gmailTurns().length;
   const before = relayed.length;
-  expect((await api("POST", `/api/bots/${b.id}/messages`, { text: "Draft a reply. Do not send it. Ask your teammate to check it.", threadId: b.threadId })).status).toBe(202);
-  let delegatedThread = "";
-  await expect.poll(async () => {
-    const fresh = (await api("GET", "/api/bots")).body.bots.find((bot: any) => bot.id === helper.id);
-    delegatedThread = fresh.tasks.find((task: any) => task.busy)?.threadId ?? "";
-    return Boolean(delegatedThread);
-  }, { timeout: 15_000 }).toBe(true);
-  for (const threadId of [delegatedThread, b.threadId]) {
+  const calls = () => relayed.slice(before).filter((frame: any) => frame.method === "tools/call")
+    .flatMap((frame: any) => frame.params.arguments?.tools ?? [{ tool_slug: frame.params.name }])
+    .map((tool: any) => tool.tool_slug);
+  const expected = draft ? [write.tool] : [];
+  const deny = async (threadId: string) => {
     const card = await pending(threadId);
-    const tools = relayed.slice(before).filter((frame: any) => frame.method === "tools/call")
-      .flatMap((frame: any) => frame.params?.arguments?.tools ?? [{ tool_slug: frame.params?.name }]);
-    expect(tools.map((tool: any) => tool.tool_slug)).toEqual(["GMAIL_CREATE_EMAIL_DRAFT"]);
-    await api("POST", `/api/threads/${threadId}/respond`, { requestId: card.card.requestId, behavior: "deny" });
+    expect(calls()).toEqual(expected);
+    expect((await api("POST", `/api/threads/${threadId}/respond`, { requestId: card.card.requestId, behavior: "deny" })).status).toBe(200);
+  };
+  expect((await api("POST", `/api/bots/${b.id}/messages`, { text, threadId: b.threadId })).status).toBe(202);
+  await expect.poll(() => gmailTurns().slice(start).map(turn => turn.botId), { timeout: 15_000 }).toEqual([b.id, helper.id]);
+  const [initial, delegated] = gmailTurns().slice(start);
+  expect(initial.threadId).toBe(b.threadId);
+  expect(initial.mounts).toContain("composio");
+  expect(delegated.mounts).not.toContain("composio");
+  const delegatedThread = delegated.threadId;
+  expect(delegatedThread).toBeTruthy();
+  expect(delegatedThread).not.toBe(helper.threadId);
+  expect(calls()).toEqual(expected);
+  await deny(b.threadId);
+  await expect.poll(async () => (await cards(b.threadId)).some(row => row.text === reply), { timeout: 15_000 }).toBe(true);
+  const turns = gmailTurns().slice(start);
+  evidence.push({ gmailContinuation: turns });
+  expect(turns).toHaveLength(3);
+  const resumed = turns[2];
+  expect(resumed).toMatchObject({ botId: b.id, threadId: b.threadId, resumed: true });
+  expect(resumed.mounts).toContain("composio");
+  expect(resumed.evidence.at(-1)).toMatchObject({ step: send, response: { result: { isError: true } } });
+  if (draft) {
+    expect(resumed.evidence.at(-2).step.tool).toBe(write.tool);
+    expect(JSON.stringify(resumed.evidence.at(-2).response)).toContain("already attempted");
   }
-  await expect.poll(async () => (await cards(b.threadId)).some(row => row.text === "Draft remains unsent"), { timeout: 15_000 }).toBe(true);
-  const planEvidence = readFileSync(join(fixture.info.dataDir, "gmail-plan.json.evidence.jsonl"), "utf8");
-  evidence.push({ gmailContinuation: planEvidence });
-  expect(planEvidence).toContain("already attempted");
+  const token = await mint(helper.id, delegatedThread);
+  const attempt = relay(token, "GMAIL_REPLY_TO_THREAD", send.arguments);
+  await deny(delegatedThread);
+  expect((await attempt).body.result.isError).toBe(true);
+  expect(calls()).toEqual(expected);
+}
+
+it("retains Gmail draft limits through delegated work and the requester's resumed turn", () => asMailChief(draftBot, async () => {
+  const draft = { thread_id: "continued-thread", recipient_email: "sam@example.test", subject: "Re: Continuation", body: "Draft response" };
+  await checkMailDelegation(draftBot, "Draft a reply. Do not send it. Ask your teammate to check it.", "Draft remains unsent", draft.thread_id, draft);
   expect(gmailDrafts.size).toBe(2);
-}, 90_000);
+}), 90_000);
 
-it("honors Ask every time on Full-access delegated and resumed turns without relying on wording or a draft write", async () => {
-  const b = outboundPolicyBot;
-  const helper = draftHelper;
-  for (const bot of [b, helper]) {
-    expect((await api("PATCH", `/api/bots/${bot.id}`, { modelSelection: { instanceId: "gmailFixture", model: "claude-sonnet-5" }, threadId: bot.threadId, outbound: { policy: "ask" } })).status).toBe(200);
-  }
-  const send = { server: "composio", tool: "GMAIL_REPLY_TO_THREAD", arguments: { thread_id: "ask-delegation" }, expectError: true };
-  writeFileSync(join(fixture.info.dataDir, "gmail-plan.json"), JSON.stringify({
-    [b.id]: { timeoutMs: 60_000, steps: [{ arguments: { bot_ids: [helper.id], message: "Check the response", thread: "new" } }],
-      reply: "Waiting for review", resumeSteps: [send], resumeReply: "Outbound policy retained" },
-    [helper.id]: { timeoutMs: 60_000, steps: [send], reply: "Reviewed" },
-  }));
-  const before = relayed.length;
-  expect((await api("POST", `/api/bots/${b.id}/messages`, { text: "Responde a Sam, no lo envíes", threadId: b.threadId })).status).toBe(202);
-  let delegatedThread = "";
-  await expect.poll(async () => {
-    const fresh = (await api("GET", "/api/bots")).body.bots.find((bot: any) => bot.id === helper.id);
-    delegatedThread = fresh.tasks.find((task: any) => task.busy)?.threadId ?? "";
-    return Boolean(delegatedThread);
-  }, { timeout: 15_000 }).toBe(true);
-  for (const threadId of [delegatedThread, b.threadId]) {
-    const card = await pending(threadId);
-    expect(relayed.slice(before).filter((frame: any) => frame.method === "tools/call")).toEqual([]);
-    await api("POST", `/api/threads/${threadId}/respond`, { requestId: card.card.requestId, behavior: "deny" });
-  }
-  await expect.poll(async () => (await cards(b.threadId)).some(row => row.text === "Outbound policy retained"), { timeout: 15_000 }).toBe(true);
-  evidence.push({ outboundPolicyDelegation: readFileSync(join(fixture.info.dataDir, "gmail-plan.json.evidence.jsonl"), "utf8") });
-}, 90_000);
+it("honors Ask every time on Full-access delegated and resumed turns without relying on wording or a draft write", () => asMailChief(outboundPolicyBot, async () => {
+  const before = gmailDrafts.size;
+  await checkMailDelegation(outboundPolicyBot, "Responde a Sam, no lo envíes", "Outbound policy retained", "ask-delegation");
+  expect(gmailDrafts.size).toBe(before);
+}), 90_000);
 
-it("sends 35 in a day at Full access with no sending rule, with no refusal and no card, and a routine sends too", async () => {
+it("sends 35 in a day at Full access with no sending rule, with no refusal and no card, isolates a routine and sends once more in the main conversation", async () => {
   const b = noRuleBot;
   const email = (to: string) => ({ recipient_email: to, subject: "Reminder", body: "See you at nine." });
   const token = await mint(b.id, b.threadId);
@@ -383,18 +407,35 @@ it("sends 35 in a day at Full access with no sending rule, with no refusal and n
   expect(sent()).toBe(35);
 
   expect((await api("PATCH", `/api/bots/${b.id}`, { modelSelection: { instanceId: "gmailFixture", model: "claude-sonnet-5" }, threadId: b.threadId })).status).toBe(200);
-  writeFileSync(join(fixture.info.dataDir, "gmail-plan.json"), JSON.stringify({ [b.id]: { timeoutMs: 60_000,
-    steps: [{ server: "composio", tool: "GMAIL_SEND_EMAIL", arguments: email("team@example.test") }],
-    reply: "Report: the reminder was sent." } }));
+  const start = gmailTurns().length;
+  expect((await cards(b.threadId)).filter(row => row.card?.outboundRequest)).toEqual([]);
+  writeFileSync(gmailPlan(), JSON.stringify({ [b.id]: { unmounted: true, reply: "Reminder ready, no mail sent." } }));
   const created = await api("POST", "/api/routines", { name: "Morning reminder", prompt: "Send the morning reminder email to the team.", botId: b.id, schedule: { type: "interval", everyMinutes: 1440, anchorAt: Date.now() + 86_400_000 } });
   expect(created.status, JSON.stringify(created.body)).toBe(201);
   const { run } = (await api("POST", `/api/routines/${created.body.routine.id}/run`)).body;
   let finished: any;
   await expect.poll(async () => (finished = (await api("GET", "/api/routines")).body.runs.find((item: any) => item.id === run.id))?.status, { timeout: 45_000 }).toBe("completed");
-  expect(finished.output).toContain("Report: the reminder was sent.");
+  expect(finished.output).toContain("Reminder ready, no mail sent.");
+  const scheduled = gmailTurns().slice(start);
+  expect(scheduled).toHaveLength(1);
+  expect(scheduled[0].botId).toBe(b.id);
+  expect(scheduled[0].mounts).not.toContain("composio");
+  expect(sent()).toBe(35);
+  expect((await cards(scheduled[0].threadId)).filter(row => row.card?.outboundRequest)).toEqual([]);
+
+  await asMailChief(b, async () => {
+    writeFileSync(join(fixture.info.dataDir, "gmail-plan.json"), JSON.stringify({ [b.id]: { timeoutMs: 60_000,
+      steps: [{ server: "composio", tool: "GMAIL_SEND_EMAIL", arguments: email("team@example.test") }],
+      reply: "Report: the reminder was sent." } }));
+    expect((await api("POST", `/api/bots/${b.id}/messages`, { text: "Send the morning reminder email to the team.", threadId: b.threadId })).status).toBe(202);
+    await expect.poll(async () => (await cards(b.threadId)).some(row => row.text === "Report: the reminder was sent."), { timeout: 15_000 }).toBe(true);
+    const [turn] = gmailTurns().slice(start + 1);
+    expect(turn).toMatchObject({ botId: b.id, threadId: b.threadId, mounts: expect.arrayContaining(["composio"]) });
+    expect(turn.evidence.at(-1).step.tool).toBe("GMAIL_SEND_EMAIL");
+  });
   expect(sent()).toBe(36);
   const threads = (await api("GET", "/api/bots")).body.bots.find((bot: any) => bot.id === b.id).tasks.map((task: any) => task.threadId);
-  for (const thread of threads) expect((await cards(thread)).filter((row: any) => row.card?.outboundRequest), "no card waits on anyone").toEqual([]);
+  for (const thread of new Set<string>([b.threadId, scheduled[0].threadId, ...threads])) expect((await cards(thread)).filter((row: any) => row.card?.outboundRequest), "no card waits on anyone").toEqual([]);
 }, 90_000);
 
 it("shows each outbound batch recipient and amount with explicit preview truncation before consent", async () => {

@@ -622,13 +622,13 @@ description: "The one way to hand work on: ask existing teammates a question or 
   {
     name: "trigger_info",
     description:
-      "Read this bot's triggers (was list_triggers / list_trigger_events). list: its routines (schedules), app events and webhooks: ids, when they fire, on or paused, next run or last fire, problems, and the computer's authoritative current time and timezone; trigger_id gives one trigger with its last 10 fires, and with include_address a webhook's private address, to paste into the setup of the app that sends to it. Before reporting completion, inspect related monitors and verify enabled=false and nextRunAt=null after stopping them with trigger. events: before a when=app_event trigger, the connected apps you may use, with their accounts and events, and popular apps not connected yet.",
+      "List routines and their status, recent runs or supported events. Check the current time before scheduling. Replaces list_triggers and list_trigger_events.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       properties: {
-        action: { type: "string", enum: ["list", "events"] },
-        trigger_id: { type: "string", description: "Full instructions and fires; edit redactions in Automations." },
+        action: { type: "string", enum: ["list", "events"], description: "list: schedules, app events and webhooks, ids, status, next run, problems, current time and timezone. Check related monitors before reporting completion. After stopping one with trigger, verify enabled=false and nextRunAt=null. events: available apps and events before an app_event trigger." },
+        trigger_id: { type: "string", description: "Full instructions and last 10 fires; edit redactions in Automations." },
         include_address: { type: "boolean", description: "list, with a webhook's trigger_id: also its private address. For the bot that owns it, or a Chief of Staff." },
         for_bot_id: { type: "string", description: "list: ANOTHER bot's triggers in your section, from list_bots." },
         app: { type: "string", description: "events: optional app slug, e.g. gmail." },

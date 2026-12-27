@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 // Use my Mac on a real server booted as a Cloud home, with the real desktop connector lending this test process as the
 // Mac. The sites that turn away data centres go out through the Mac's device link, and the Mac checks every connection
 // itself; every other site goes My Cloud's own way. "The internet" here is a web server on this machine that only the
@@ -101,7 +102,8 @@ async function turnOf(botId: string, before: Set<string>): Promise<Turn> {
       if (before.has(name) || !name.endsWith(".json")) continue;
       try {
         const turn = JSON.parse(readFileSync(join(turnDumps(), name), "utf8")) as Turn;
-        if (turn.mcpConfig?.mcpServers?.agents?.env?.OMB_BOT_ID === botId) { found = turn; return true; }
+        const env = turn.mcpConfig?.mcpServers?.agents?.env;
+        if ((env?.OMB_BOT_ID ?? JSON.parse(env?.OMB_GATE_UPSTREAM ?? "{}").env?.OMB_BOT_ID) === botId) { found = turn; return true; }
       } catch {}
     }
     return false;
@@ -127,6 +129,9 @@ async function gateOf(botId: string): Promise<number> {
 /** A bot's turn: its agents proxy (for shared_computer) and its own browser's egress gate. */
 async function botTurn(name: string) {
   const bot = (await api("POST", "/api/bots", { token: owner, body: { name, modelSelection: { instanceId: "claude", model: "claude-sonnet-5" } } })).body.bot;
+  const { known } = (await api("GET", "/api/shared-computers", { token: owner })).body;
+  expect(known).toHaveLength(1);
+  grantFixture(join(home, ".openmausbot"), { botId: bot.id }, { allow: ["browser", "shared_computer"], targets: [known[0].id] });
   const before = new Set(readdirSync(turnDumps()));
   expect((await api("POST", `/api/bots/${bot.id}/messages`, { token: owner, body: { text: "Open instagram and read my Mac." } })).status).toBe(202);
   const turn = await turnOf(bot.id, before);

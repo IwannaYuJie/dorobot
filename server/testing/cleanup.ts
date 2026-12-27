@@ -1,6 +1,13 @@
 // Teardown primitives for suites that spawn a real process against a throwaway home.
 import type { ChildProcess } from "node:child_process";
 import { rmSync } from "node:fs";
+import { join } from "node:path";
+
+export function resetTestDataDir(dir: string): void {
+  const home = process.env.OMB_TEST_HOME;
+  if (!home || dir !== join(home, ".agent-data")) throw new Error("Not this test's data directory.");
+  rmSync(dir, { recursive: true, force: true });
+}
 
 export interface WaitForExitOptions {
   /** Sent immediately. Omit for a child the caller has already signalled. */

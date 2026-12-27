@@ -1,3 +1,4 @@
+import { resetTestDataDir } from "./testing/cleanup.ts";
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -251,7 +252,7 @@ describe("dreaming in the upkeep loop", () => {
   beforeEach(() => {
     dreamer = undefined;
     closeMessageDb();
-    rmSync(DATA_DIR, { recursive: true, force: true });
+    resetTestDataDir(DATA_DIR);
     rmSync(WORKSPACES_DIR, { recursive: true, force: true });
     answers = [];
     prompts = [];

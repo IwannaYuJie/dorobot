@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 // Who may open a job on itself (start_thread), end to end on the scripted engine. Only a person's own request may: a
 // teammate's hand-off and a job the bot opened on itself finish their own work, so a chain can't grow outside the depth,
 // budget and stop of the request it serves. The tool's description says so; the server enforces it again here.
@@ -16,7 +17,9 @@ it("opens threads on a bot only for a person's own request, never from a hand-of
     request(path, body === undefined ? {} : { method, body: JSON.stringify(body) }, session.info.url) as Promise<any>;
   try {
     const asker = (await cli("new-bot", "--name", "Asker")).bot;
+    grantFixture(session.info.dataDir, { botId: asker.id }, ["agents:coordinate_bots"]);
     const books = (await cli("new-bot", "--name", "Books")).bot;
+    grantFixture(session.info.dataDir, { botId: books.id }, ["mcp:agents:start_thread"]);
     const planPath = join(session.info.dataDir, "room-plan.json");
     const open = (title: string, message: string, expectError: boolean) => ({ tool: "start_thread", arguments: { title, message }, expectError });
     // The fixture runs the first unused entry that matches, and a follow-up's text still holds its parent's marker (a

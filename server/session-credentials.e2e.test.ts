@@ -89,14 +89,17 @@ async function fixture(test: (f: any) => Promise<void>, { thisComputer = false }
     };
     const busy = async (bot: any, threadId: string) => (await api("GET", "/api/bots")).body.bots
       .find((entry: any) => entry.id === bot.id)?.tasks.find((task: any) => task.threadId === threadId)?.busy === true;
+    const pair = (await api("POST", "/api/auth/pairing", { scopes: ["admin", "client"] })).body;
+    const owner = (await api("POST", "/api/auth/pair", { code: pair.code, label: "Session owner" })).body.token;
+    expect(owner).toBeTruthy();
     const turn = async (bot: any, threadId: string, text: string) => {
       writeFileSync(release, "go");
-      await cli("send", "--bot", bot.id, "--task", threadId, "--text", text);
+      expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId, text, sendId: crypto.randomUUID() }, owner)).status).toBe(202);
       expect((await cli("wait", "--bot", bot.id, "--task", threadId, "--timeout", "30")).status).toBe("settled");
     };
     const hold = async (bot: any, threadId: string, text: string) => {
       rmSync(release, { force: true });
-      await cli("send", "--bot", bot.id, "--task", threadId, "--text", text);
+      expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId, text, sendId: crypto.randomUUID() }, owner)).status).toBe(202);
       await expect.poll(() => busy(bot, threadId), { timeout: 15_000 }).toBe(true);
     };
     const finish = async (bot: any, threadId: string) => {
@@ -105,7 +108,7 @@ async function fixture(test: (f: any) => Promise<void>, { thisComputer = false }
     };
     const agents = async (token: string) => (await api("GET", "/api/internal/agents", undefined, token)).status;
     const acpServers = () => (JSON.parse(readFileSync(`${acpDump}.mcp.json`, "utf8")) as Array<{ name: string }>).map((server) => server.name);
-    await test({ dataDir, cli, api, turn, hold, finish, agents, launches: () => jsonl(launchesPath), rpc: () => jsonl(rpcPath), acpServers });
+    await test({ dataDir, cli, api, owner, turn, hold, finish, agents, launches: () => jsonl(launchesPath), rpc: () => jsonl(rpcPath), acpServers });
   } finally {
     if (server) await waitForExit(server, { signal: "SIGTERM" });
     await session.close();
@@ -114,6 +117,7 @@ async function fixture(test: (f: any) => Promise<void>, { thisComputer = false }
 
 it("keeps a thread's Claude process and ACP session across turns, with agents and the browser mounted", () => fixture(async (f) => {
   const { bot } = await f.cli("new-bot", "--name", "Warm Claude");
+  expect((await f.api("PATCH", `/api/bots/${bot.id}`, { chiefOfStaff: true, singleWindowMode: true }, f.owner)).status).toBe(200);
   await f.turn(bot, bot.activeTaskId, "First question.");
   await f.turn(bot, bot.activeTaskId, "Second question.");
   const warm = f.launches();
@@ -123,6 +127,7 @@ it("keeps a thread's Claude process and ACP session across turns, with agents an
   expect(f.launches()).toHaveLength(warm.length);
 
   const { bot: acp } = await f.cli("new-bot", "--name", "Warm ACP");
+  expect((await f.api("PATCH", `/api/bots/${acp.id}`, { chiefOfStaff: true, singleWindowMode: true }, f.owner)).status).toBe(200);
   const thread = acp.activeTaskId;
   expect((await f.api("PATCH", `/api/bots/${acp.id}/tasks/${thread}`, { modelSelection: { instanceId: "opencodeGo", model: "fixture/warm" } })).status).toBe(200);
   for (const text of ["First question.", "Second question.", "Third question."]) await f.turn(acp, thread, text);
@@ -137,6 +142,7 @@ it("keeps a thread's Claude process and ACP session across turns, with agents an
 
 it("honours a thread's credential only while its turns run, and retires it on Stop, a lower approval level and bot deletion", () => fixture(async (f) => {
   const { bot } = await f.cli("new-bot", "--name", "Credential holder");
+  expect((await f.api("PATCH", `/api/bots/${bot.id}`, { chiefOfStaff: true, singleWindowMode: true }, f.owner)).status).toBe(200);
   const thread = bot.activeTaskId;
   await f.turn(bot, thread, "Warm up.");
   const token = f.launches().at(-1).token;
@@ -179,6 +185,7 @@ it("honours a thread's credential only while its turns run, and retires it on St
 
 itAutoThisComputer("keeps a thread's Claude process and ACP session across turns on Auto with this computer mounted", () => fixture(async (f) => {
   const { bot } = await f.cli("new-bot", "--name", "Warm desktop");
+  expect((await f.api("PATCH", `/api/bots/${bot.id}`, { chiefOfStaff: true, singleWindowMode: true }, f.owner)).status).toBe(200);
   for (const text of ["First question.", "Second question.", "Third question.", "Fourth question."]) {
     await f.turn(bot, bot.activeTaskId, text);
   }
@@ -188,6 +195,7 @@ itAutoThisComputer("keeps a thread's Claude process and ACP session across turns
   expect(launches[0].control).toMatch(/^[a-f0-9]{48}$/);
 
   const { bot: acp } = await f.cli("new-bot", "--name", "Warm ACP desktop");
+  expect((await f.api("PATCH", `/api/bots/${acp.id}`, { chiefOfStaff: true, singleWindowMode: true }, f.owner)).status).toBe(200);
   const thread = acp.activeTaskId;
   expect((await f.api("PATCH", `/api/bots/${acp.id}/tasks/${thread}`, { modelSelection: { instanceId: "opencodeGo", model: "fixture/warm" } })).status).toBe(200);
   for (const text of ["First question.", "Second question.", "Third question."]) await f.turn(acp, thread, text);
@@ -204,8 +212,7 @@ itAutoThisComputer("keeps a thread's Claude process and ACP session across turns
 it("续接 T04 登录主人连续三轮只建立一次 ACP 会话，常驻工具不变", () => fixture(async f => {
   const { bot } = await f.cli("new-bot", "--name", "主窗口");
   const threadId = bot.activeTaskId;
-  const pair = (await f.api("POST", "/api/auth/pairing", { scopes: ["admin", "client"] })).body;
-  const owner = (await f.api("POST", "/api/auth/pair", { code: pair.code, label: "主人" })).body.token;
+  const owner = f.owner;
   expect(owner).toBeTruthy();
   expect((await f.api("PATCH", "/api/bots/" + bot.id, { chiefOfStaff: true, singleWindowMode: true }, owner)).body.bot.pinnedMainThreadId).toBe(threadId);
   expect((await f.api("PATCH", `/api/bots/${bot.id}/tasks/${threadId}`, { modelSelection: { instanceId: "opencodeGo", model: "fixture/warm" } }, owner)).status).toBe(200);

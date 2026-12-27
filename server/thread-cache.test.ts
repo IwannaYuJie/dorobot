@@ -1,6 +1,6 @@
+import { resetTestDataDir } from "./testing/cleanup.ts";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
-import { rmSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DATA_DIR } from "./config.ts";
@@ -16,7 +16,7 @@ describe("Store message cache", () => {
   let now: number;
 
   beforeEach(() => {
-    rmSync(DATA_DIR, { recursive: true, force: true });
+    resetTestDataDir(DATA_DIR);
     now = Date.UTC(2026, 9, 1, 9);
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(now);
@@ -25,7 +25,7 @@ describe("Store message cache", () => {
   afterEach(() => {
     vi.useRealTimers();
     closeMessageDb();
-    rmSync(DATA_DIR, { recursive: true, force: true });
+    resetTestDataDir(DATA_DIR);
   });
 
   const later = (ms: number) => {

@@ -1,4 +1,5 @@
-import { readFileSync, rmSync } from "node:fs";
+import { resetTestDataDir } from "./testing/cleanup.ts";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
@@ -58,7 +59,7 @@ describe("thread link through an isolated HTTP fixture", () => {
 
 describe("suggested thread links in the store", () => {
   const selection = (): ModelSelection => ({ instanceId: "claude", model: "default" });
-  beforeEach(() => rmSync(DATA_DIR, { recursive: true, force: true }));
+  beforeEach(() => resetTestDataDir(DATA_DIR));
 
   it("follows the newest change request until a person assigns a link", () => {
     const store = new Store(selection);

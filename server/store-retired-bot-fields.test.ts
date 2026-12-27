@@ -1,6 +1,7 @@
 // What an earlier version saved about bots asking before they contact each other: the fields load as if absent and
 // reach is everyone's, a card left open is settled, and an old Team escalations conversation is an ordinary one.
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { resetTestDataDir } from "./testing/cleanup.ts";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 
@@ -14,7 +15,7 @@ const selection = (): ModelSelection => ({ instanceId: "claude", model: "claude-
 
 describe("data saved with a peers list, a peer-approval switch or an escalations thread", () => {
   beforeEach(() => {
-    rmSync(DATA_DIR, { recursive: true, force: true });
+    resetTestDataDir(DATA_DIR);
   });
 
   it("load without them, and the bot reaches every other bot", () => {

@@ -38,8 +38,8 @@ describe("the server's facts and checks", () => {
 
   it("says what is wrong in plain words, with the exact fix, for each check that fails", () => {
     const fixes = (value: DockerInfo, read: HostReader, extra = { clockSkewS: 0 as number | null, box: { ok: true } as { ok: boolean; fix?: string } }) => failing(hostChecks(value, read, extra));
-    expect(fixes({ ...info, Architecture: "aarch64" }, reader())).toEqual([{ id: "arch", ok: false, fix: "This server has an ARM processor. MausBot runs on Intel or AMD (x86-64) servers for now. Please pick an x86-64 server." }]);
-    expect(fixes({ ...info, ServerVersion: "20.10.24" }, reader())[0]).toEqual({ id: "docker", ok: false, fix: "Docker 20.10.24 is too old; MausBot needs Docker 24 or newer. Run: curl -fsSL https://get.docker.com | sudo sh" });
+    expect(fixes({ ...info, Architecture: "aarch64" }, reader())).toEqual([{ id: "arch", ok: false, fix: "This server has an ARM processor. DoroBot runs on Intel or AMD (x86-64) servers for now. Please pick an x86-64 server." }]);
+    expect(fixes({ ...info, ServerVersion: "20.10.24" }, reader())[0]).toEqual({ id: "docker", ok: false, fix: "Docker 20.10.24 is too old; DoroBot needs Docker 24 or newer. Run: curl -fsSL https://get.docker.com | sudo sh" });
     expect(fixes({ ...info, SecurityOptions: [...info.SecurityOptions!, "name=rootless"] }, reader())[0].id).toBe("rootless");
     expect(fixes({ ...info, SecurityOptions: ["name=seccomp,profile=builtin"] }, reader())[0]).toMatchObject({ id: "apparmor", fix: expect.stringContaining("sudo apt-get install -y apparmor") });
     expect(fixes(info, reader({ installedSeccomp: () => null }))[0]).toEqual({ id: "profiles", ok: false, fix: "The bot box's security profiles on this server are missing or out of date. Run the install command again." });
@@ -47,7 +47,7 @@ describe("the server's facts and checks", () => {
     expect(fixes(info, reader({ procs: { "/proc/sys/kernel/unprivileged_userns_clone": "0\n" } }))[0]).toMatchObject({ id: "userns", fix: expect.stringContaining("kernel.unprivileged_userns_clone=1") });
     expect(fixes(info, reader({ procs: { "/proc/sys/user/max_user_namespaces": "0" } }))[0].id).toBe("userns");
     expect(fixes(info, reader(), { clockSkewS: 0, box: { ok: false, fix: "the probe's words" } })).toEqual([{ id: "box", ok: false, fix: "the probe's words" }]);
-    expect(fixes(info, reader({ disk: () => ({ free: 12e9, total: 200e9 }) }))).toEqual([{ id: "disk", ok: false, fix: "Your server has only 12 GB free. MausBot needs at least 20 GB: free some space or add a disk." }]);
+    expect(fixes(info, reader({ disk: () => ({ free: 12e9, total: 200e9 }) }))).toEqual([{ id: "disk", ok: false, fix: "Your server has only 12 GB free. DoroBot needs at least 20 GB: free some space or add a disk." }]);
     expect(fixes(info, reader({ disk: () => ({ free: 25e9, total: 200e9 }) }))).toEqual([{ id: "disk", ok: true, fix: "Your server's disk is 88% full. Free some space or add a disk before it fills up." }]);
     expect(fixes({ ...info, MemTotal: 2 * 1073741824 }, reader())).toEqual([{ id: "memory", ok: true, fix: "This server has 2 GB of memory; bots will be slow or stop. We suggest at least 4 GB, and 32 GB for a team of five." }]);
     expect(fixes(info, reader(), { clockSkewS: -700, box: { ok: true } })).toEqual([{ id: "clock", ok: false, fix: "Your server's clock is 12 minutes off, so it can't check our messages. Run: sudo timedatectl set-ntp true" }]);

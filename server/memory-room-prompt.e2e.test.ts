@@ -1,5 +1,6 @@
 // Against the real server: the two prompts are assembled in two places, and only the assembled bytes prove they agree.
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, it } from "vitest";
 import { launchVerificationServer, runControlOmb } from "../scripts/control-omb.ts";
 
@@ -28,6 +29,7 @@ it("gives a room turn the memory_update guidance, not the file-tools one", async
     const { bot: lead } = await runControlOmb(["new-bot", "--name", "Lead"], { env }) as { bot: { id: string } };
     // SAFETY: same shape as above
     const { bot: helper } = await runControlOmb(["new-bot", "--name", "Helper"], { env }) as { bot: { id: string } };
+    writeFileSync(join(fixture.info.dataDir, "turn-access.json"), JSON.stringify({ bot_id: { [lead.id]: { allow: ["mcp:agents:memory_update", "mcp:agents:session_search"] } } }));
     // A 1:1 turn first: it is the reference the room turn must match.
     await runControlOmb(["send", "--bot", lead.id, "--text", "Remember that the fixture garden is watered on Mondays."], { env });
     await runControlOmb(["wait", "--bot", lead.id, "--timeout", "30"], { env });

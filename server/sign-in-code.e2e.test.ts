@@ -1,10 +1,11 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 // A sign-in the person asked for, where the site emails a one-time code: a scripted bot reads it from the person's own
 // mailbox (a stand-in MCP server) and types it into the site (a happy-dom page behind a stand-in agent-browser). Nothing
 // reaches a real browser, a real mailbox, the user's data or port 8799.
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
@@ -125,6 +126,7 @@ it.skipIf(process.platform === "win32")("a bot asked to sign in reads the emaile
     expect((await api("POST", "/api/mcp/servers/import", { json: JSON.stringify({ mcpServers: { mailbox } }) })).status).toBe(201);
     expect((await api("PATCH", "/api/mcp/servers/mailbox", { enabled: true })).status).toBe(200);
     const bot = (await api("POST", "/api/bots", { name: "Errands" })).body.bot;
+    grantFixture(dirname(world.planPath), { botId: bot.id }, ["browser", "mcp:agents:list_room_targets", "mcp:mailbox:read_inbox"]);
     expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "browser", browserProfile: "guest", mcpServers: ["mailbox"] })).status).toBe(200);
     writeFileSync(world.planPath, JSON.stringify({ [bot.id]: { turns: [{
       // The turn fails unless its system prompt lets the bot use the code, and draws the line around it.

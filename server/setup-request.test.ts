@@ -1,6 +1,6 @@
 // The setup card: a pick or the person's first line runs as setup; Something else is answered by the server alone, and
 // then only the person's next line in that conversation runs as setup.
-import { rmSync } from "node:fs";
+import { resetTestDataDir } from "./testing/cleanup.ts";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { chiefOfStaffSystemPrompt } from "./chief-of-staff.ts";
@@ -29,7 +29,7 @@ function setup() {
 }
 
 beforeEach(() => {
-  rmSync(DATA_DIR, { recursive: true, force: true });
+  resetTestDataDir(DATA_DIR);
 });
 
 describe("the Set me up offer", () => {

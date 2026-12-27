@@ -131,7 +131,7 @@ export function createOwnerTurns(deps: OwnerTurnDeps) {
     if (!run || request.automation && run.triggerSource !== request.automation) return "outside";
     if (run.triggerSource === "webhook") return deps.verifiedWait(run)?.claimed === (node?.rootId ?? device.nodeId) ? "owner" : "outside";
     return trustedRoutine(run) && !outsideDrivenThread(source) &&
-      (run.triggerSource !== "manual" || deps.ownerStarted(run.id)) ? "owner" : "outside";
+      (run.triggerSource !== "manual" || deps.ownerStarted(run.id) || contexts.ownerRun(run, root?.id)) ? "owner" : "outside";
   }
 
   function repairHistory(runs: readonly RoutineRun[]) {

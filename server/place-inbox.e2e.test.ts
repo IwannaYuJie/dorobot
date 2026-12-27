@@ -1,5 +1,5 @@
 // The Inbox with no team, end to end on both places a person's bots live (docs/team-cloud.md "Off a team"): this computer
-// and My Cloud, each its own real server with a synthetic Claude CLI. A bot's approval and question are listed with the
+// and My Cloud, each its own real server with synthetic Claude and ACP clients. A bot's approval and question are listed with the
 // right count, answered through the row's own conversation, and the turn goes on; message_person arrives once and its
 // reply reaches the bot. A guest's conversation left on a shared Cloud reaches the owner labelled, not as their own. It
 // proves where things land, not a model's judgement.
@@ -8,6 +8,8 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchCloudSendFixture, type CloudSendFixture } from "../scripts/testing/cloud-send-fixture.ts";
+import { questionEngine } from "./testing/question-engine.ts";
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { markLeftBehind } from "./testing/cloud-left-behind.ts";
 import { hostTimeout } from "./testing/host-timeout.ts";
 
@@ -63,7 +65,11 @@ function place(call: Call, home: () => string) {
     const sent = await call("POST", `/api/bots/${botId}/messages`, { text, threadId, ...more });
     expect(sent.status, JSON.stringify(sent.body)).toBe(202);
   };
-  return { script, turns, inbox, count, listed, notes, messages, bot, thread, say };
+  const patch = async (id: string, body: Record<string, unknown>) => {
+    const result = await call("PATCH", `/api/bots/${id}`, body);
+    expect(result.status, JSON.stringify(result.body)).toBe(200);
+  };
+  return { patch, script, turns, inbox, count, listed, notes, messages, bot, thread, say };
 }
 
 beforeAll(async () => {
@@ -88,7 +94,12 @@ describe.each([
 
   it("lists a bot's approval and question with the right count and their threads, and an answer from the inbox reaches the bot, whose turn goes on", async () => {
     const h = here();
+    const config = join(fx.root, role, ".openmausbot", "config.json");
+    const original = JSON.parse(readFileSync(config, "utf8"));
+    writeFileSync(config, JSON.stringify({ ...original, signIn: { members: ["member@fixture.test"] } }));
+    await fx.relaunch(role === "cloud" ? { cloud: {} } : {});
     const eli = await h.bot(`Eli ${role}`);
+    await h.patch(eli.id, { chiefOfStaff: true });
     const pricing = await h.thread(eli.id, "Pricing work");
     const launch = await h.thread(eli.id, "Launch work");
     h.script(eli.id,
@@ -96,6 +107,7 @@ describe.each([
       { key: "Q1", match: ["Q1-GO"], timeoutMs: 120_000, steps: [{ server: "ogb", tool: "ask_user", arguments: { question: "Which page?", choices: ["Home", "Pricing"] }, capture: { answer: "([\\s\\S]+)" } }], reply: "Q1: going with {{answer}}" });
     const before = (await h.notes()).length;
     await h.say(eli.id, pricing, "P1-GO");
+    await until(async () => (await h.listed()).some(row => row.origin?.threadId === pricing && row.kind === "ask"), "the main thread approval");
     await h.say(eli.id, launch, "Q1-GO");
 
     await until(async () => (await h.listed()).length === 2, "the approval and the question in the inbox");
@@ -122,6 +134,11 @@ describe.each([
     await until(async () => (await h.messages(launch)).some((line) => line.text === "Q1: going with Pricing"), "the answered turn to go on");
     expect(await h.count()).toBe(0);
     expect(await h.listed()).toEqual([]);
+    await until(() => h.turns(eli.id).length === 2, "both permission callbacks");
+    for (const turn of h.turns(eli.id)) expect(turn).toMatchObject({ mounts: expect.arrayContaining(["ogb"]), permissionPromptTool: true });
+    await h.patch(eli.id, { chiefOfStaff: false });
+    writeFileSync(config, JSON.stringify(original));
+    await fx.relaunch(role === "cloud" ? { cloud: {} } : {});
 
     const again = await call("POST", `/api/threads/${question.origin!.threadId}/respond`, { requestId: question.card!.requestId, behavior: "answer", message: "Home" });
     expect(again.status, "no answer is sent twice").toBeGreaterThanOrEqual(400);
@@ -131,6 +148,7 @@ describe.each([
   it("gets a bot's message_person to the person once, and their reply reaches the bot", async () => {
     const h = here();
     const eli = await h.bot(`Mel ${role}`);
+    grantFixture(join(fx.root, role, ".openmausbot"), { botId: eli.id }, ["mcp:agents:message_person"]);
     const work = await h.thread(eli.id, "Background work");
     h.script(eli.id,
       { key: "M1", match: ["M1-GO"], steps: [{ server: "agents", tool: "message_person", arguments: { message: "The report is ready." } }], reply: "M1: told them" },
@@ -152,12 +170,21 @@ describe.each([
 
   it("says who a bot was working for, on a question from work another bot handed it", async () => {
     const h = here();
+    // In a solo workspace full access answers ordinary delegated questions automatically.
+    const config = join(fx.root, role, ".openmausbot", "config.json");
+    const original = readFileSync(config, "utf8");
+    writeFileSync(config, JSON.stringify({ ...JSON.parse(original), signIn: { members: ["member@fixture.test"] } }));
+    await fx.relaunch(role === "cloud" ? { cloud: {} } : {});
     const mira = await h.bot(`Mira ${role}`);
     const eli = await h.bot(`Ori ${role}`);
+    grantFixture(join(fx.root, role, ".openmausbot"), { botId: mira.id }, ["agents:coordinate_bots"]);
+    const modelSelection = questionEngine(join(fx.root, role), eli.id);
+    await fx.relaunch(role === "cloud" ? { cloud: {} } : {});
+    await h.patch(eli.id, { modelSelection, approvalMode: "ask", applyToAllThreads: true });
     h.script(mira.id,
       { key: "W1", match: ["W1-GO"], steps: [{ arguments: { bot_ids: [eli.id], message: "W1-BRIEF: pick the page." } }], reply: "W1: handed on" },
       { key: "W1-DONE", match: ["Your downstream room requests have settled.", "W1-GO"], reply: "W1-DONE" });
-    h.script(eli.id, { key: "W1-E", match: ["W1-BRIEF"], timeoutMs: 120_000, steps: [{ server: "ogb", tool: "ask_user", arguments: { question: "Which page for Mira?", choices: ["Home", "Pricing"] }, capture: { answer: "([\\s\\S]+)" } }], reply: "W1-E: {{answer}}" });
+    h.script(eli.id, { key: "W1-E", match: ["W1-BRIEF"], question: "Which page for Mira?", choices: ["Home", "Pricing"], reply: "W1-E: {{answer}}" });
     await h.say(mira.id, mira.threadId, "W1-GO");
     await until(async () => (await h.listed()).some((row) => row.from.name === eli.name && row.kind === "ask"), "the handed-on question in the inbox");
     const row = (await h.listed()).find((one) => one.from.name === eli.name && one.kind === "ask")!;
@@ -174,13 +201,17 @@ describe.each([
     expect(news).toHaveLength(1);
     expect(news[0]!.from.name).toBe(mira.name);
     expect(news[0]!.unread).toBe(true);
+    expect(news[0]!.text).toBe("W1-DONE");
     expect((await call("POST", `/api/inbox/${news[0]!.id}/read`)).status).toBe(200);
     expect(await h.count()).toBe(0);
+    writeFileSync(config, original);
+    await fx.relaunch(role === "cloud" ? { cloud: {} } : {});
   }, hostTimeout(180_000));
 
   it("clears news once it is read, and keeps it listed until it is done", async () => {
     const h = here();
     const eli = await h.bot(`Nia ${role}`);
+    grantFixture(join(fx.root, role, ".openmausbot"), { botId: eli.id }, ["mcp:agents:message_person"]);
     h.script(eli.id, { key: "N1", match: ["N1-GO"], steps: [{ server: "agents", tool: "message_person", arguments: { message: "News for you." } }], reply: "N1: told them" });
     await h.say(eli.id, eli.threadId, "N1-GO");
     await until(async () => (await h.messages(eli.threadId)).some((line) => line.text === "N1: told them"), "the bot's turn");
@@ -206,15 +237,23 @@ describe("on a Cloud someone else once used", () => {
     expect(shell.ok ? seen?.rows : [], `status ${shell.status}`).toEqual([]);
 
     const zed = await h.bot("Zed");
+    await h.patch(zed.id, { chiefOfStaff: true });
     const theirs = await h.thread(zed.id, "Sam's work");
     const owners = await h.thread(zed.id, "My work");
     h.script(zed.id,
-      { key: "G1", match: ["G1-GO"], timeoutMs: 120_000, steps: [{ server: "agents", tool: "message_person", arguments: { message: "For the guest" } }, { server: "ogb", tool: "ask_user", arguments: { question: "Guest's question?", choices: ["A", "B"] }, capture: { answer: "([\\s\\S]+)" } }], reply: "G1: {{answer}}" },
       { key: "G2", match: ["G2-GO"], timeoutMs: 120_000, steps: [{ server: "ogb", tool: "ask_user", arguments: { question: "Owner's question?", choices: ["A", "B"] }, capture: { answer: "([\\s\\S]+)" } }], reply: "G2: {{answer}}" },
-      { key: "G3", match: ["G3-GO"], reply: "G3 done" });
+    );
+    const file = join(fx.root, "cloud", "room-plan.json");
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), guest: { botId: zed.id, script: [
+      { key: "G0", match: ["G0-GO"], reply: "For the guest" },
+      { key: "G1", match: ["G1-GO"], approve: { tool_name: "Read", input: { file_path: "guest.txt" } }, reply: "G1: " },
+      { key: "G3", match: ["G3-GO"], reply: "G3 done" },
+    ] } }));
 
     markLeftBehind(join(fx.root, "cloud", ".openmausbot"), { threadIds: [theirs] });
     await fx.relaunch({ cloud: {} });
+    await h.say(zed.id, theirs, "G0-GO");
+    await until(async () => (await h.messages(theirs)).some(line => line.text === "For the guest"), "guest's own reply");
     await h.say(zed.id, theirs, "G1-GO");
     await h.say(zed.id, owners, "G2-GO");
     await until(async () => (await h.listed()).filter((row) => row.from.name === "Zed" && row.kind === "ask").length === 2, "both asks");
@@ -224,15 +263,21 @@ describe("on a Cloud someone else once used", () => {
     expect(guests.askedBy, "a guest's ask says it isn't the owner's").toBeDefined();
     expect(own.askedBy).toBeUndefined();
     expect((await h.messages(theirs)).some((line) => line.text === "For the guest"), "the bot did send it").toBe(true);
-    expect(rows.some((row) => row.text === "For the guest"), "a guest's news isn't the owner's").toBe(false);
-    expect((await h.notes()).some((note) => note.body === "For the guest")).toBe(false);
+    expect((await h.inbox()).rows.some((row) => row.text === "For the guest"), "a guest's news isn't the owner's").toBe(false);
+    const matching = (await h.notes()).filter(note => note.body === "For the guest");
+    // The owner initiated G0. Its completion is a done notification, never a guest mention.
+    expect(matching).toEqual([expect.objectContaining({ kind: "done", threadId: theirs, botId: zed.id })]);
     // The owner's answer reaches the guest's turn, and the guest's conversation stays confined after it.
-    const answered = await fx.onCloud("POST", `/api/threads/${theirs}/respond`, { requestId: guests.card!.requestId, behavior: "answer", message: "A" });
+    const answered = await fx.onCloud("POST", `/api/threads/${theirs}/respond`, { requestId: guests.card!.requestId, behavior: "deny" });
     expect(answered.status, JSON.stringify(answered.body)).toBe(200);
-    await until(async () => (await h.messages(theirs)).some((line) => line.text === "G1: A"), "the guest's turn to go on");
+    await until(async () => (await h.messages(theirs)).some((line) => line.text === "G1: deny"), "the guest's turn to go on");
     await h.say(zed.id, theirs, "G3-GO");
     await until(() => h.turns(zed.id).some((turn) => turn.planKey === "G3"), "a later turn in the guest's conversation");
-    const restricted = (key: string) => (h.turns(zed.id).find((turn) => turn.planKey === key) as { restricted?: boolean } | undefined)?.restricted;
-    expect([restricted("G1"), restricted("G3")]).toEqual([true, true]);
+    for (const planKey of ["G0", "G1", "G3"]) {
+      expect(h.turns(zed.id).find(turn => turn.planKey === planKey)).toMatchObject({
+        restricted: true, mounts: ["ogb"], scope: JSON.stringify({ allow: [] }), question: expect.stringContaining("excluded by the bot's tool selection"),
+      });
+    }
+    expect(h.turns(zed.id).find(turn => turn.planKey === "G1")).toMatchObject({ approval: { behavior: "deny" } });
   }, hostTimeout(420_000));
 });

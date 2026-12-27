@@ -1,4 +1,5 @@
 // MOCA-383: a Codex bot handed work in a room runs in the room's folder, never its own, and a room keeps that folder for good.
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -20,6 +21,7 @@ it("a room whose folder was deleted names that folder when work handed there fai
   };
   try {
     const lead = (await cli("new-bot", "--name", "Sam")).bot;
+    grantFixture(dataDir, { botId: lead.id }, ["mcp:agents:list_room_targets", "agents:coordinate_bots"]);
     const cliff = (await cli("new-bot", "--name", "Cliff")).bot;
     const codexModel = (await cli("models")).instances.find((item: any) => item.instanceId === "codex").models.options[0].id;
     await cli("set-model", "--bot", cliff.id, "--instance", "codex", "--model", codexModel);

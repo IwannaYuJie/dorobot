@@ -1131,6 +1131,7 @@ export const ChatView = memo(function ChatView({ bot: profile, inForkPanel = fal
   const messages = useMemo(() => visibleMessages({ messages: allMessages, activeLeafId }), [allMessages, activeLeafId]);
   const threadImages = useMemo(() => collectThreadPreviewImages(messages, { threadId: bot.threadId, botId: bot.id, isGroup: false }), [messages, bot.threadId, bot.id]);
   const lookups = useMemo(() => transcriptLookups(allMessages, messages), [allMessages, messages]);
+  const { lastBotTextId, lastUserMessage, lastTypedMessage } = lookups;
   const liveTools = useLiveToolIds(messages, bot);
 
   const {
@@ -1154,10 +1155,6 @@ export const ChatView = memo(function ChatView({ bot: profile, inForkPanel = fal
     hasMore: bot.hasMore,
   });
 
-  const lastBotTextId = useMemo(
-    () => [...messages].reverse().find((m) => m.role === "bot" && m.kind === "text")?.id,
-    [messages],
-  );
   const unreadDivider = useUnreadDivider({ threadId: bot.threadId, messages, following });
 
   const bots = useStoreSelector((s) => s.bots, sameDrawnBots);
@@ -1228,10 +1225,6 @@ export const ChatView = memo(function ChatView({ bot: profile, inForkPanel = fal
     },
     [bot.id, bot.threadId, dispatch],
   );
-  const [lastUserMessage, lastTypedMessage] = useMemo(() => {
-    const said = messages.filter((m) => m.role === "user" && m.kind === "text" && !peerLine(m));
-    return [said.at(-1), said.findLast((m) => !m.reaction)];
-  }, [messages]);
   const lastTypedMessageHasAttachments = useMemo(() => {
     if (!lastTypedMessage?.text) return false;
     const cited = splitTranscriptCitations(lastTypedMessage.text);

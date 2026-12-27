@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { resetTestDataDir } from "./testing/cleanup.ts";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 
@@ -16,7 +17,7 @@ const put = (layer: string, path: string, text: string) => {
 
 describe("moving one memory layer's notes into another", () => {
   beforeEach(() => {
-    rmSync(DATA_DIR, { recursive: true, force: true });
+    resetTestDataDir(DATA_DIR);
   });
 
   it("moves the notes, topics, logs and journal, merging with what is there, and leaves an empty memory behind", async () => {

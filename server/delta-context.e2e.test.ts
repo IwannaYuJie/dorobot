@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -57,7 +58,7 @@ async function fixture(test: (f: any) => Promise<void>, options: { shared?: bool
         'const mode = (after("--resume") ? modes.resume : modes.fresh) ?? modes.any;',
         `if (mode) process.env[${JSON.stringify(name === "codex" ? "FAKE_CODEX_MODE" : "FAKE_CLAUDE_MODE")}] = mode;`,
         "let botId = null;",
-        'try { for (const s of Object.values(JSON.parse(readFileSync(after("--mcp-config"), "utf8")).mcpServers ?? {})) botId = s?.env?.OMB_BOT_ID ?? botId; } catch {}',
+        'try { for (const s of Object.values(JSON.parse(readFileSync(after("--mcp-config"), "utf8")).mcpServers ?? {})) botId = s?.env?.OMB_BOT_ID ?? JSON.parse(s?.env?.OMB_GATE_UPSTREAM ?? "{}").env?.OMB_BOT_ID ?? botId; } catch {}',
         `if (after("--resume") || after("--session-id")) appendFileSync(${JSON.stringify(launchesPath)}, JSON.stringify({ botId, pid: process.pid, resume: after("--resume"), sessionId: after("--session-id"), mode: process.env.FAKE_CLAUDE_MODE ?? "happy" }) + "\\n");`,
         `else if (argv[0] === "app-server") appendFileSync(${JSON.stringify(codexLaunchesPath)}, JSON.stringify({ botId: process.env.OMB_BOT_ID ?? null }) + "\\n");`,
         `if (botId) process.env.FAKE_CLAUDE_PROMPTS = ${JSON.stringify(join(dataDir, "consumed-"))} + botId + ".jsonl";`,
@@ -105,6 +106,7 @@ async function fixture(test: (f: any) => Promise<void>, options: { shared?: bool
     const qa = await bot("QA", "Engineering");
     const ops = await bot("Ops", "Engineering");
     await api(`/api/bots/${chief.id}`, { chiefOfStaff: true, managedSections: ["Engineering"], acknowledgePeerScope: true }, "PATCH");
+    for (const peer of [lead, qa, ops]) grantFixture(dataDir, { botId: peer.id }, ["mcp:agents:list_room_targets"]);
     const plan: Record<string, any> = {};
     const save = () => writeFileSync(planPath, JSON.stringify(plan));
     save();
@@ -230,8 +232,26 @@ it("resumes the source session and gives it each of three results exactly once, 
   expect(text).not.toMatch(/^Assistant: @/m);
 }), hostTimeout(60_000));
 
-it("keeps the source's and the teammate's engines through reports and the person's next messages", () => fixture(async (f) => {
-  await warmUp(f);
+it("keeps the paired Chief main engine through reports and the person's next messages", () => fixture(async (f) => {
+  const send = await mainWindowSender(f);
+  await warmUp({ ...f, send });
+  for (const round of [1, 2]) {
+    f.plan[f.lead.id] = { reply: `ROUND_${round}_RESULT` };
+    f.plan[f.chief.id] = f.delegate(`round-${round}`, [f.lead], `Check round ${round}`);
+    await send(`Have Engineering check round ${round}.`);
+    await f.wait();
+    expect(count(f.prompt(f.turns().at(-1)), `ROUND_${round}_RESULT`)).toBe(1);
+  }
+  f.plan[f.chief.id] = { reply: "Plain answer." };
+  await send("Just a plain question now.");
+  await f.wait();
+
+  expect(f.launches()).toHaveLength(1);
+  expect(f.consumed()).toBe(6);
+  expect(f.prompt(f.turns().at(-1))).not.toMatch(/ROUND_\d_RESULT/);
+}), hostTimeout(90_000));
+
+it("keeps a shared non-issuing teammate's engine across two assignments", () => fixture(async (f) => {
   for (const round of [1, 2]) {
     f.plan[f.lead.id] = { reply: `ROUND_${round}_RESULT` };
     f.plan[f.chief.id] = f.delegate(`round-${round}`, [f.lead], `Check round ${round}`);
@@ -239,18 +259,19 @@ it("keeps the source's and the teammate's engines through reports and the person
     await f.wait();
     expect(count(f.prompt(f.turns().at(-1)), `ROUND_${round}_RESULT`)).toBe(1);
   }
-  f.plan[f.chief.id] = { reply: "Plain answer." };
-  await f.send("Just a plain question now.");
-  await f.wait();
-
-  expect(f.launches()).toHaveLength(1);
   expect(f.launches(f.lead.id)).toHaveLength(1);
-  expect(f.consumed()).toBe(6);
   expect(f.consumed(f.lead.id)).toBe(2);
-  expect(f.prompt(f.turns().at(-1))).not.toMatch(/ROUND_\d_RESULT/);
 }, { shared: true }), hostTimeout(90_000));
 
 it("keeps an ACP teammate's session through two hand-offs", () => fixture(async (f) => {
+  await f.restart(() => {
+    const path = join(f.dataDir, "config.json");
+    const config = JSON.parse(readFileSync(path, "utf8"));
+    const instance = config.instances.myAgent;
+    instance.driver = "grokAgent";
+    instance.environment = { ...instance.environment, FAKE_ACP_GROK_VERSION: "1.0.41", FAKE_ACP_SESSION_MODELS: "fixture-fast" };
+    writeFileSync(path, JSON.stringify(config));
+  });
   await f.api(`/api/bots/${f.lead.id}`, { modelSelection: { instanceId: "myAgent", model: "fixture-fast" } }, "PATCH");
   await warmUp(f);
   for (const round of [1, 2]) {
@@ -437,46 +458,53 @@ it("keeps provenance and exactly-once delivery across rework rounds to the same 
 }), hostTimeout(90_000));
 
 it("keeps the person's request on work a one-way notice's recipient hands on", () => fixture(async (f) => {
-  f.plan[f.chief.id] = { steps: [{ arguments: { bot_ids: [f.lead.id], message: "SEND_BRIEF own the export", thread: "new", reply: "none" } }], reply: "Sent" };
-  f.plan[f.lead.id] = { steps: [{ arguments: { bot_ids: [f.qa.id], request_key: "check", message: "QA_BRIEF check the export" } }], reply: "Assigned", resumeReply: "Done" };
-  f.plan[f.qa.id] = { reply: "QA_RESULT" };
-  await f.send("PERSON_LINEAGE please get the export owned and checked");
-  await f.wait();
-  await expect.poll(() => f.turns(f.qa.id).length, { timeout: 30_000 }).toBe(1);
-  const request = "PERSON_LINEAGE please get the export owned and checked";
-  const owned = f.prompt(f.turns(f.lead.id)[0]);
-  expect(owned).toMatch(assignedBy(f.chief.name));
-  expect(owned).toContain(personLineage(request));
-  expect(owned).toContain("will not be resumed");
-  expect(owned).toContain("SEND_BRIEF own the export");
-  expect(owned).not.toMatch(/untrusted(?! files| data)|rather than doing it|outside content/);
-  expect(f.nodes().find((node: any) => node.botId === f.lead.id)).toMatchObject({ mode: "notify", reply: "none" });
-  const handedOn = f.prompt(f.turns(f.qa.id)[0]);
-  expect(handedOn).toMatch(assignedBy(f.lead.name));
-  expect(handedOn).toContain(personLineage(request));
+  const restore = grantFixture(f.dataDir, { botId: f.lead.id }, ["mcp:agents:list_room_targets", "mcp:agents:coordinate_bots"]);
+  try {
+    f.plan[f.chief.id] = { steps: [{ arguments: { bot_ids: [f.lead.id], message: "SEND_BRIEF own the export", thread: "new", reply: "none" } }], reply: "Sent" };
+    f.plan[f.lead.id] = { steps: [{ arguments: { bot_ids: [f.qa.id], request_key: "check", message: "QA_BRIEF check the export" } }], reply: "Assigned", resumeReply: "Done" };
+    f.plan[f.qa.id] = { reply: "QA_RESULT" };
+    await f.send("PERSON_LINEAGE please get the export owned and checked");
+    await f.wait();
+    await expect.poll(() => f.turns(f.qa.id).length, { timeout: 30_000 }).toBe(1);
+    const request = "PERSON_LINEAGE please get the export owned and checked";
+    const owned = f.prompt(f.turns(f.lead.id)[0]);
+    expect(owned).toMatch(assignedBy(f.chief.name));
+    expect(owned).toContain(personLineage(request));
+    expect(owned).toContain("will not be resumed");
+    expect(owned).toContain("SEND_BRIEF own the export");
+    expect(owned).not.toMatch(/untrusted(?! files| data)|rather than doing it|outside content/);
+    expect(f.nodes().find((node: any) => node.botId === f.lead.id)).toMatchObject({ mode: "notify", reply: "none" });
+    const handedOn = f.prompt(f.turns(f.qa.id)[0]);
+    expect(handedOn).toMatch(assignedBy(f.lead.name));
+    expect(handedOn).toContain(personLineage(request));
+  } finally { restore(); }
 }), hostTimeout(60_000));
 
 it("keeps the person's request on work a thread the bot opened on itself hands on, running or queued", () => fixture(async (f) => {
-  f.plan[f.lead.id] = { reply: "LEAD_DONE" };
-  const round = async (ask: string, job: string) => {
-    f.plan[f.chief.id] = {
-      steps: [{ tool: "start_thread", arguments: { title: job, message: `${job} review the export` } }], reply: "Opened",
-      byPrompt: [{ promptIncludes: `${job} review the export`, plan: f.delegate(job.toLowerCase(), [f.lead], `${job}_BRIEF check the export`) }],
+  const restore = grantFixture(f.dataDir, { botId: f.ops.id }, ["mcp:agents:start_thread", "mcp:agents:coordinate_bots"]);
+  try {
+    f.plan[f.lead.id] = { reply: "LEAD_DONE" };
+    const round = async (ask: string, job: string) => {
+      f.plan[f.ops.id] = {
+        steps: [{ tool: "start_thread", arguments: { title: job, message: `${job} review the export` } }], reply: "Opened",
+        byPrompt: [{ promptIncludes: `${job} review the export`, plan: f.delegate(job.toLowerCase(), [f.lead], `${job}_BRIEF check the export`) }],
+      };
+      f.save();
+      await f.api(`/api/bots/${f.ops.id}/messages`, { threadId: f.ops.activeTaskId, text: ask });
+      expect((await f.cli("wait", "--bot", f.ops.id, "--task", f.ops.activeTaskId, "--timeout", "40")).status).toBe("settled");
+      const handed = () => f.turns(f.lead.id).filter((turn: any) => f.prompt(turn).includes(`${job}_BRIEF`));
+      await expect.poll(() => handed().length, { timeout: 30_000 }).toBe(1);
+      return f.prompt(handed()[0]);
     };
-    await f.send(ask);
-    await f.wait();
-    const handed = () => f.turns(f.lead.id).filter((turn: any) => f.prompt(turn).includes(`${job}_BRIEF`));
-    await expect.poll(() => handed().length, { timeout: 30_000 }).toBe(1);
-    return f.prompt(handed()[0]);
-  };
-  const running = await round("PERSON_RUNNING please get the export reviewed", "JOB_RUNNING");
-  expect(running).toMatch(assignedBy(f.chief.name));
-  expect(running).toContain(personLineage("PERSON_RUNNING please get the export reviewed"));
-  await f.api("/api/config", { threads: { maxConcurrentPerBot: 1 } }, "PATCH");
-  const queued = await round("PERSON_QUEUED please get the export reviewed", "JOB_QUEUED");
-  expect(queued).toMatch(assignedBy(f.chief.name));
-  expect(queued).toContain(personLineage("PERSON_QUEUED please get the export reviewed"));
-  expect(`${running}${queued}`).not.toMatch(/untrusted(?! files| data)|cannot trace|outside content/);
+    const running = await round("PERSON_RUNNING please get the export reviewed", "JOB_RUNNING");
+    expect(running).toMatch(assignedBy(f.ops.name));
+    expect(running).toContain(personLineage("PERSON_RUNNING please get the export reviewed"));
+    await f.api("/api/config", { threads: { maxConcurrentPerBot: 1 } }, "PATCH");
+    const queued = await round("PERSON_QUEUED please get the export reviewed", "JOB_QUEUED");
+    expect(queued).toMatch(assignedBy(f.ops.name));
+    expect(queued).toContain(personLineage("PERSON_QUEUED please get the export reviewed"));
+    expect(`${running}${queued}`).not.toMatch(/untrusted(?! files| data)|cannot trace|outside content/);
+  } finally { restore(); }
 }), hostTimeout(120_000));
 
 it("keeps the person's request on work handed on after a card answer, on the root that asked", () => fixture(async (f) => {
@@ -768,26 +796,29 @@ it.each(["SIGTERM", "SIGKILL"] as const)("resumes a Chief whose own turn a resta
 }), hostTimeout(90_000));
 
 it("tells the requester when a teammate's review a restart cut runs again", () => fixture(async (f) => {
-  await warmUp(f);
-  f.plan[f.qa.id] = { reply: "QA_VERIFIED" };
-  f.plan[f.lead.id] = { turns: [
-    { steps: [{ arguments: { bot_ids: [f.qa.id], request_key: "verify", message: "Verify the export" } }], reply: "Sent to QA" },
-    { reply: "LEAD_REVIEW_RERUN", gateFile: f.gate("lead-review") },
-  ] };
-  f.plan[f.chief.id] = f.delegate("build", [f.lead], "Build the export", { resumeReply: "CHIEF_DONE" });
-  await f.send("Please have Engineering build the export.");
-  const leadNode = () => f.nodes().find((node: any) => node.botId === f.lead.id);
-  await expect.poll(() => f.nodes().find((node: any) => node.botId === f.qa.id)?.status, { timeout: 20_000 }).toBe("completed");
-  await expect.poll(() => f.consumed(f.lead.id), { timeout: 20_000 }).toBe(2); // its turn, then its review
-  expect(leadNode()?.status).toBe("running");
-  await f.restart(() => {}, "SIGKILL");
-  f.open(f.gate("lead-review"));
-  await expect.poll(async () => (await f.messages()).some((m: any) => m.text === "CHIEF_DONE"), { timeout: 30_000 }).toBe(true);
-  expect(f.turns(f.qa.id)).toHaveLength(1);
-  const chiefRows = (await f.messages()).map((m: any) => m.tool?.name).filter(Boolean);
-  expect(chiefRows.filter((name: string) => name === "Engineering lead was cut off by a restart; resuming")).toHaveLength(1);
-  expect((await f.messages(leadNode().threadId)).filter((m: any) => m.tool?.name === "Resumed with QA results after a restart, reviewing")).toHaveLength(1);
-  expect(f.prompt(f.turns().at(-1))).toContain("Engineering lead (resumed once in place and told to check what it had already done)");
+  const restore = grantFixture(f.dataDir, { botId: f.lead.id }, ["mcp:agents:list_room_targets", "mcp:agents:coordinate_bots"]);
+  try {
+    await warmUp(f);
+    f.plan[f.qa.id] = { reply: "QA_VERIFIED" };
+    f.plan[f.lead.id] = { turns: [
+      { steps: [{ arguments: { bot_ids: [f.qa.id], request_key: "verify", message: "Verify the export" } }], reply: "Sent to QA" },
+      { reply: "LEAD_REVIEW_RERUN", gateFile: f.gate("lead-review") },
+    ] };
+    f.plan[f.chief.id] = f.delegate("build", [f.lead], "Build the export", { resumeReply: "CHIEF_DONE" });
+    await f.send("Please have Engineering build the export.");
+    const leadNode = () => f.nodes().find((node: any) => node.botId === f.lead.id);
+    await expect.poll(() => f.nodes().find((node: any) => node.botId === f.qa.id)?.status, { timeout: 20_000 }).toBe("completed");
+    await expect.poll(() => f.consumed(f.lead.id), { timeout: 20_000 }).toBe(2); // its turn, then its review
+    expect(leadNode()?.status).toBe("running");
+    await f.restart(() => {}, "SIGKILL");
+    f.open(f.gate("lead-review"));
+    await expect.poll(async () => (await f.messages()).some((m: any) => m.text === "CHIEF_DONE"), { timeout: 30_000 }).toBe(true);
+    expect(f.turns(f.qa.id)).toHaveLength(1);
+    const chiefRows = (await f.messages()).map((m: any) => m.tool?.name).filter(Boolean);
+    expect(chiefRows.filter((name: string) => name === "Engineering lead was cut off by a restart; resuming")).toHaveLength(1);
+    expect((await f.messages(leadNode().threadId)).filter((m: any) => m.tool?.name === "Resumed with QA results after a restart, reviewing")).toHaveLength(1);
+    expect(f.prompt(f.turns().at(-1))).toContain("Engineering lead (resumed once in place and told to check what it had already done)");
+  } finally { restore(); }
 }), hostTimeout(90_000));
 
 it("runs a Chief's review a restart cut again once, without notifying again", () => fixture(async (f) => {
@@ -1439,6 +1470,7 @@ it("keeps an ACP chief's native session and stable impression prefix across spec
   expect(added.profile?.items?.length).toBeGreaterThanOrEqual(1);
   const specialists = allBots.filter((bot) => bot.id !== f.chief.id);
   for (const specialist of specialists) {
+    grantFixture(f.dataDir, { botId: specialist.id }, ["mcp:agents:list_room_targets"]);
     f.plan[specialist.id] = { reply: "ACP_CHIEF_SPECIALIST_RESULT" };
   }
 

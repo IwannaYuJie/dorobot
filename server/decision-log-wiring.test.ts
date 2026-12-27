@@ -90,7 +90,7 @@ async function makePermissionBot(patch: Record<string, unknown>) {
   const patched = await api("PATCH", `/api/bots/${bot.id}`, {
     ...patch,
     applyToAllThreads: true, acknowledgeLocalAuto: true,
-    modelSelection: { instanceId: "grok", model: "fake-model" },
+    modelSelection: { instanceId: "grok", model: "fake-acp-model" },
   });
   expect(patched.status).toBe(200);
   return patched.body.bot ?? bot;
@@ -109,12 +109,12 @@ posixOnly("authorization decisions are logged", () => {
         instances: {
           grok: {
             driver: "grokAgent",
-            environment: { FAKE_ACP_MODE: "permission" },
+            environment: { FAKE_ACP_GROK_VERSION: "1.0.41", FAKE_ACP_SESSION_MODELS: "fake-acp-model", FAKE_ACP_MODE: "permission" },
             config: { cli: FAKE_CLI, fullAuto: false },
           },
           grokq: {
             driver: "grokAgent",
-            environment: { FAKE_ACP_MODE: "question" },
+            environment: { FAKE_ACP_GROK_VERSION: "1.0.41", FAKE_ACP_SESSION_MODELS: "fake-acp-model", FAKE_ACP_MODE: "question" },
             config: { cli: FAKE_CLI, fullAuto: false },
           },
         },
@@ -227,7 +227,7 @@ posixOnly("authorization decisions are logged", () => {
       const patched = await api("PATCH", `/api/bots/${created.body.bot.id}`, {
         name: "Queried",
         approvalMode: "ask", applyToAllThreads: true,
-        modelSelection: { instanceId: "grokq", model: "fake-model" },
+        modelSelection: { instanceId: "grokq", model: "fake-acp-model" },
       });
       expect(patched.status).toBe(200);
       const bot = patched.body.bot ?? created.body.bot;

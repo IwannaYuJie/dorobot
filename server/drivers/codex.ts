@@ -190,10 +190,10 @@ function namedApprovalParams(mode: Exclude<ApprovalMode, "custom">): CodexApprov
   };
 }
 
-export function scopedCodexApproval(native: string[]): CodexApprovalParams {
+export function scopedCodexApproval(native: string[], guest = false): CodexApprovalParams {
   const write = native.includes("native:workspace");
   const mode = native.includes("native:command") ? "danger-full-access" : write ? "workspace-write" : "read-only";
-  const policy = { approvalPolicy: "never", approvalsReviewer: "user" };
+  const policy = { approvalPolicy: guest ? "on-request" : "never", approvalsReviewer: "user" };
   return {
     thread: { ...policy, sandbox: mode },
     turn: { ...policy, sandboxPolicy: { type: mode === "danger-full-access" ? "dangerFullAccess" : write ? "workspaceWrite" : "readOnly" } },
@@ -1374,7 +1374,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         );
         let approvalParams: CodexApprovalParams;
         if (scoped) {
-          approvalParams = scopedCodexApproval(scoped);
+          approvalParams = scopedCodexApproval(turn.guestConfined ? [] : scoped, turn.guestConfined);
         } else if (approvalMode === "custom") {
           // Omitting these on a resumed thread would keep the previous named mode.
           approvalParams = customApprovalParams(effectiveConfig);

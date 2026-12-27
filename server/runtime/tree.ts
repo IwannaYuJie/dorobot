@@ -148,7 +148,6 @@ export function ownsConversation(n: Assignment, owner: Owner): boolean {
 }
 
 export function restartNote(n: Assignment, children: readonly Assignment[], nameOf: (child: Assignment) => string): string {
-  if (!n.restart) return "";
   const own = n.restart === "rerun"
     ? "DoroBot restarted while your previous turn here was running and cut it off; this turn continues it. First check what that turn already did (files, commits, messages, anything sent or started) and verify anything uncertain, so nothing is done twice; then finish and report as usual. A restart alone is not a blocker."
     : n.restart === "cut" ? "DoroBot restarted before your previous turn here finished, after it sent work to teammates. Check what that turn already did before repeating any of it." : "";

@@ -1,5 +1,5 @@
 // POST and DELETE /api/bots/:id/setup-request: a pick or Something else on the setup card, and the x on the card or chip.
-import { rmSync } from "node:fs";
+import { resetTestDataDir } from "../testing/cleanup.ts";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { DATA_DIR } from "../config.ts";
@@ -44,7 +44,7 @@ function setup(refusal: string | null = null, options: { canSetUp?: boolean; sen
 }
 
 beforeEach(() => {
-  rmSync(DATA_DIR, { recursive: true, force: true });
+  resetTestDataDir(DATA_DIR);
 });
 
 describe("the Set me up route", () => {

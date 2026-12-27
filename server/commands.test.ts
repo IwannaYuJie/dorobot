@@ -1,4 +1,5 @@
-import { mkdirSync, rmSync } from "node:fs";
+import { resetTestDataDir } from "./testing/cleanup.ts";
+import { mkdirSync } from "node:fs";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { runCommand, commandReceipt } from "./commands.ts";
@@ -11,7 +12,7 @@ const msg = (id: string, text: string): Message => ({ id, role: "bot", kind: "te
 describe("runCommand", () => {
   beforeEach(() => {
     closeMessageDb();
-    rmSync(DATA_DIR, { recursive: true, force: true });
+    resetTestDataDir(DATA_DIR);
     mkdirSync(DATA_DIR, { recursive: true });
   });
 
@@ -77,7 +78,7 @@ describe("runCommand", () => {
 describe("runCommand nesting", () => {
   beforeEach(() => {
     closeMessageDb();
-    rmSync(DATA_DIR, { recursive: true, force: true });
+    resetTestDataDir(DATA_DIR);
     mkdirSync(DATA_DIR, { recursive: true });
   });
 

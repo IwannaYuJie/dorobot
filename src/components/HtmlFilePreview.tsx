@@ -1,6 +1,7 @@
 import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Code2, Download, ExternalLink, Eye, LoaderCircle, RotateCcw } from "lucide-react";
-import { requestMessageFile, useLocalFileSave, type MessageAttachmentContext } from "./AttachmentPreview";
+import { requestMessageFile, useLocalFileSave } from "./message-file";
+import type { MessageAttachmentContext } from "@/lib/attachment-preview";
 import { TableDialog } from "./RichTable";
 import { readTableResponse } from "./TableFilePreview";
 import { t } from "@/lib/i18n";

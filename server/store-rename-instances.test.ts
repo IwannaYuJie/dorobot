@@ -1,9 +1,9 @@
-import { rmSync } from "node:fs";
+import { resetTestDataDir } from "./testing/cleanup.ts";
 import { beforeEach, expect, it } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import { Store } from "./store.ts";
 
-beforeEach(() => { rmSync(DATA_DIR, { recursive: true, force: true }); });
+beforeEach(() => { resetTestDataDir(DATA_DIR); });
 const legacy = "company.aaaaaaaaaaaaaaaaaaaaaaaa.anthropic", stable = "company.bbbbbbbbbbbbbbbbbbbbbbbb.anthropic";
 
 it("moves model choices, native resume cursors and handed-message records to the stable id", () => {

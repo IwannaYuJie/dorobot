@@ -1,9 +1,12 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { watch } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { launchVerificationServer, runControlOmb } from "../scripts/control-omb.ts";
+import { callTool } from "./drivers/agents-call.ts";
+import { createHarnessClient } from "./drivers/agents-client.ts";
 import { ChatMcpClient } from "./drivers/chat-mcp-tools.ts";
 import { readHandoffs } from "./testing/handoff-rows.ts";
 import type { WireBot } from "../shared/wire.ts";
@@ -44,6 +47,45 @@ async function launchGrantFixture() {
   };
   return { fixture, api, launch, bot, url, dataDir };
 }
+
+it.each([true, false, undefined])("runs the granted teammate in the selected folder (in_my_folder=%s)", async in_my_folder => {
+  const { fixture, api, bot, launch, url } = await launchGrantFixture();
+  const project = realpathSync(mkdtempSync(join(tmpdir(), "omb-grant-project-")));
+  try {
+    const chief = await bot("Chief"), worker = await bot("Worker");
+    await api("PATCH", "/api/bots/" + chief.id, { chiefOfStaff: true, cwd: project });
+    await api("POST", "/api/bots/" + chief.id + "/messages", {
+      text: "Delegate fixture", threadId: chief.activeTaskId, sendId: "local-project-1234567",
+    }, undefined, 202);
+    const issuer = (await launch()).agents.env.OMB_COMMS_TOKEN;
+    const client = createHarnessClient(url, issuer);
+    const grant = { allow: ["agents:coordinate_bots"], ttl_minutes: 480 };
+    const before = Date.now();
+    const result = await callTool("coordinate_bots", {
+      bot_ids: [worker.id], thread: "new", message: "Review fixture", in_my_folder, temporary_tool_grant: grant,
+    }, { botId: chief.id, threadId: chief.activeTaskId, externalRuntime: false, sharedComputers: false, client });
+    expect(result.isError).toBeFalsy();
+    const { threadId } = JSON.parse(result.text).receipts[0];
+    expect(threadId).not.toBe(worker.activeTaskId);
+    let cwd = "";
+    await launch(dump => { cwd = realpathSync(dump.cwd); });
+    const view = ((await api("GET", "/api/bots")).bots as WireBot[]).find(b => b.id === worker.id);
+    const task = view?.tasks?.find(t => t.threadId === threadId);
+    expect(task?.toolGrant?.allow).toEqual(grant.allow);
+    expect(task?.toolGrant?.expiresAt).toBeGreaterThanOrEqual(before + 480 * 60000);
+    expect(task?.toolGrant?.expiresAt).toBeLessThanOrEqual(Date.now() + 480 * 60000);
+    if (in_my_folder === false) {
+      expect(cwd).not.toBe(project);
+      expect(cwd).toContain(threadId);
+    } else {
+      expect(task?.cwd).toBe(project);
+      expect(cwd).toBe(project);
+    }
+  } finally {
+    await fixture.close();
+    rmSync(project, { recursive: true, force: true });
+  }
+}, 45_000);
 
 it.each([false, true])("starts the Chief's own thread with only its requested grant (granted=%s)", async granted => {
   const { fixture, api, bot, launch, dataDir } = await launchGrantFixture();
@@ -121,6 +163,10 @@ it("lends only the proxy to a fresh assignment from a paired owner and retires i
     await api("POST", pathAccess, { action: "clear", bot_id: helper.id }, issuer);
     const grant = { allow: ["agents:coordinate_bots", "mcp:vps:host_info"], targets: ["sample-host"] };
     const request = { botIds: [helper.id], message: "Check fixture data", thread: "new", temporary_tool_grant: grant };
+    for (const invalid of [{ ...grant, ttl_minutes: 481 }, { ...grant, allow: Array(65).fill("native:read") }]) {
+      const refused = await api("POST", "/api/internal/coordinate-bots", { ...request, temporary_tool_grant: invalid }, issuer, 400);
+      expect(refused.error).toMatch(/^Provide 1-4 distinct botIds/);
+    }
     const receipt = await api("POST", "/api/internal/coordinate-bots", request, issuer);
     const threadId = receipt.receipts[0].threadId;
     expect(threadId).not.toBe(helper.activeTaskId);
@@ -234,9 +280,15 @@ it("resumes an unpaired local Chief and reissues a narrower grant in the same wo
     expect(resumed.thread).toBe(first.thread);
     await dispatch(resumed.token, worker.id, ["native:command"], 10, run.thread, 403);
     await dispatch(resumed.token, worker.id, inspect, 200, run.thread, 403);
-    await dispatch(resumed.token, worker.id, inspect, 10, run.thread);
+    const rework = await callTool("coordinate_bots", {
+      bot_ids: [worker.id], message: "Recheck fixture", thread: run.thread, rework: true,
+      in_my_folder: false, temporary_tool_grant: { allow: inspect, ttl_minutes: 10 },
+    }, { botId: review.id, threadId: resumed.thread, externalRuntime: false, sharedComputers: false,
+      client: createHarnessClient(fixture.info.url, resumed.token) });
+    expect(JSON.parse(rework.text).receipts[0].threadId).toBe(run.thread);
     const again = await start(worker.id);
     expect(again.thread).toBe(run.thread);
+    expect(again.cwd).toBe(run.cwd);
     expect(again.scope).toEqual(inspect);
     expect(Object.keys(again.mounted)).toEqual(["agents"]);
     const view = (await api("GET", "/api/bots")).bots.find((b: WireBot) => b.id === worker.id);

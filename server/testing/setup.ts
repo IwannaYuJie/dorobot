@@ -8,6 +8,7 @@ import { afterAll, afterEach } from "vitest";
 import { removeTempDir } from "./cleanup.ts";
 
 const home = mkdtempSync(join(tmpdir(), "omb-test-home-"));
+process.env.OMB_TEST_HOME = home;
 process.env.HOME = home;
 process.env.USERPROFILE = home;
 // A provider that answers 5xx retries with backoff: no test should wait out real seconds.

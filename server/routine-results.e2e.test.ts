@@ -1,18 +1,19 @@
+import { restartWithAcp } from "./testing/question-engine.ts";
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { closeSync, existsSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { connect, type Socket } from "node:net";
+import { closeSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { launchVerificationServer, runControlOmb, verificationServerEnvironment } from "../scripts/control-omb.ts";
 import { waitForExit } from "./testing/cleanup.ts";
 import { splitLaunchNote } from "./testing/launch-note.ts";
 
 it("reports every run into the bot's main thread while fresh executions, approvals, deletion and unread stay reachable", async () => {
-  const fixture = await launchVerificationServer();
+  const fixture = await launchVerificationServer(process.env, undefined, undefined, undefined, undefined, { scripted: false, shared: true });
   const evidence: unknown[] = [{ fixture: fixture.info }];
-  let broker: Socket | undefined;
+  let approver: Awaited<ReturnType<typeof restartWithAcp>> | undefined;
   const api = async (method: string, path: string, body?: unknown, status = 200) => {
     const response = await fetch(`${fixture.info.url}${path}`, {
       method, headers: { "content-type": "application/json", origin: fixture.info.url },
@@ -94,33 +95,20 @@ it("reports every run into the bot's main thread while fresh executions, approva
     expect((await messages(originalThread)).filter((message) => message.automation)).toHaveLength(2);
     await api("PATCH", `/api/routines/${routine.id}`, { resultsThreadId: dedicated });
 
-    const gate = join(fixture.info.dataDir, "results-finish");
-    const wrapper = join(fixture.info.dataDir, "results-slow.mjs");
-    writeFileSync(wrapper, [
-      "#!/usr/bin/env node",
-      'process.env.FAKE_CLAUDE_MODE = "slow";',
-      `process.env.FAKE_CLAUDE_SLOW_FINISH_GATE = ${JSON.stringify(gate)};`,
-      `await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/testing/fake-claude-cli.ts")).href)});`,
-    ].join("\n"), { mode: 0o700 });
-    await api("PATCH", "/api/instances/claude", { cli: wrapper });
+    const plan = join(fixture.info.dataDir, "room-plan.json");
+    writeFileSync(plan, JSON.stringify({ [bot.id]: { script: [{
+      key: "report", match: ["Report this run's state."], approve: { input: { command: "echo fixture-approval" } },
+      reply: "Approved", replyIfDenied: "Report request denied",
+    }] } }));
+    approver = await restartWithAcp(fixture, bot.id, "permission");
+    await api("PATCH", `/api/bots/${bot.id}`, { modelSelection: approver.modelSelection, approvalMode: "ask", applyToAllThreads: true });
     const { run: pending } = await api("POST", `/api/routines/${routine.id}/run`, undefined, 201);
-    await expect.poll(async () => (await runState(pending.id))?.status, { timeout: 15_000 }).toBe("running");
-    const active = await runState(pending.id);
-    await expect.poll(() => {
-      if (!existsSync(fixture.fixtureDumpPath)) return false;
-      return JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")).mcpConfig?.mcpServers?.agents?.env?.OMB_THREAD_ID === active.threadId;
-    }, { timeout: 15_000 }).toBe(true);
-    const launched = JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8"));
-    const socketPath = launched.mcpConfig.mcpServers.ogb.args.at(-1);
-    broker = connect(socketPath);
-    broker.on("error", () => {});
-    await new Promise<void>((resolve, reject) => { broker!.once("connect", resolve); broker!.once("error", reject); });
-    broker.write(JSON.stringify({ t: "ask", id: "results-approval", kind: "permission", tool: "Bash", input: { command: "echo fixture-approval" } }) + "\n");
     await expect.poll(async () => (await runState(pending.id))?.status, { timeout: 15_000 }).toBe("waiting");
+    const active = await runState(pending.id);
     const approval = (await messages(active.threadId)).find((message) => message.card && !message.card.answered);
-    expect(approval?.card.tool).toBe("Bash");
+    expect(approval?.card.tool).toBe("shell");
     await expect.poll(async () => (await messages(dedicated)).find((message) => message.automation?.runId === pending.id), { timeout: 15_000 })
-      .toMatchObject({ kind: "options", card: { tool: "Bash", requestId: approval.card.requestId }, automation: { needsYou: true, executionThreadId: active.threadId } });
+      .toMatchObject({ kind: "options", card: { tool: "shell", requestId: approval.card.requestId }, automation: { needsYou: true, executionThreadId: active.threadId } });
     expect((await currentBot()).tasks.find((task: any) => task.threadId === active.threadId)).toMatchObject({ routineRunId: pending.id, unread: false });
 
     await api("DELETE", `/api/bots/${bot.id}/tasks/${dedicated}`);
@@ -129,8 +117,10 @@ it("reports every run into the bot's main thread while fresh executions, approva
     expect(fallback.unread).toBe(true);
     expect((await runState(pending.id)).resultsThreadId).toBe(dedicated);
     await api("POST", `/api/bots/${bot.id}/respond`, { threadId: active.threadId, requestId: approval.card.requestId, behavior: "deny" });
-    writeFileSync(gate, "complete the isolated turn");
+
     await expect.poll(async () => (await runState(pending.id))?.status, { timeout: 15_000 }).toBe("completed");
+    expect(JSON.parse(readFileSync(plan + ".evidence.jsonl", "utf8"))).toMatchObject({ planKey: "report", approval: { behavior: "deny" } });
+    await api("PATCH", `/api/bots/${bot.id}`, { modelSelection: { instanceId: "claude", model: "claude-sonnet-5" }, approvalMode: "ask", applyToAllThreads: true });
     const { run: replacement } = await api("POST", `/api/routines/${routine.id}/run`, undefined, 201);
     expect(replacement.resultsThreadId).toBe(live);
     await expect.poll(async () => (await runState(replacement.id))?.status, { timeout: 15_000 }).toBe("completed");
@@ -140,7 +130,7 @@ it("reports every run into the bot's main thread while fresh executions, approva
     expect((await currentBot()).tasks.some((task: any) => task.title.endsWith("· Results") && task.threadId !== legacy.threadId)).toBe(false);
     evidence.push({ reports, final: await api("GET", "/api/routines"), bot: await currentBot(), fallback });
   } finally {
-    broker?.destroy();
+    await approver?.close();
     const evidencePath = `${fixture.info.logPath}.results.json`;
     writeFileSync(evidencePath, JSON.stringify(evidence, null, 2));
     console.info(JSON.stringify({ logPath: fixture.info.logPath, evidencePath }));
@@ -166,6 +156,7 @@ it("reports a routine made in a chat into that chat once the person writes there
   const messages = async (id: string) => (await api("GET", `/api/threads/${id}/messages?limit=100`)).messages as any[];
   try {
     const { bot } = await cli("new-bot", "--name", "Chat routine fixture");
+    grantFixture(fixture.info.dataDir, { botId: bot.id }, ["mcp:agents:trigger", "mcp:agents:create_trigger"]);
     const first = bot.activeTaskId as string;
     const { task } = await api("POST", `/api/bots/${bot.id}/tasks`, { title: "Planning" }, 201);
     const chat = task.threadId as string;

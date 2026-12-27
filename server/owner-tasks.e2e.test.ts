@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, closeSync, existsSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -15,6 +16,10 @@ import { EmailStore } from "./email/store.ts";
 import { startFakeSmtp, testCertificate } from "./testing/fake-smtp.ts";
 import { waitForExit } from "./testing/cleanup.ts";
 import { readHandoffs } from "./testing/handoff-rows.ts";
+
+declare module "vitest" {
+  interface TaskMeta { unpaired?: boolean }
+}
 
 let fixture: VerificationServer;
 let owner: string, computer: string, folder: string, secret: string;
@@ -39,9 +44,9 @@ function expectSharedPrompt(thread: string, expected: boolean) {
   const { systemPrompt } = JSON.parse(readFileSync(file(thread + ".json"), "utf8"));
   expect(systemPrompt.includes("Shared computers are separate from the Screen panel")).toBe(expected);
 }
-function expectMode(thread: string, full = true) {
+function expectMode(thread: string, full: boolean | "scoped" = true) {
   const { argv } = JSON.parse(readFileSync(file(thread + ".json"), "utf8")) as { argv: string[] };
-  expect(argv[argv.indexOf("--permission-mode") + 1]).toBe(full ? "bypassPermissions" : "default");
+  expect(argv[argv.indexOf("--permission-mode") + 1]).toBe(full === "scoped" ? "dontAsk" : full ? "bypassPermissions" : "default");
   expect(argv.includes("--permission-prompt-tool")).toBe(!full);
 }
 async function tokenFor(thread: string) {
@@ -57,6 +62,10 @@ async function tokenFor(thread: string) {
   return token;
 }
 const send = async (id: string, text: string, threadId?: string) => api("POST", `/api/bots/${id}/messages`, { text, threadId, sendId: randomUUID() });
+// Select the simulated device explicitly, leaving the per-request owner check in force.
+function deviceGrant(subject: { botId: string } | { routineId: string }, ...tools: string[]) {
+  grantFixture(fixture.info.dataDir, subject, { allow: ["shared_computer", ...tools], targets: [computer] });
+}
 const devices = async (token: string) => api("GET", "/api/internal/shared-computers", undefined, token);
 async function operate(token: string) {
   const list = await devices(token);
@@ -70,8 +79,8 @@ async function operate(token: string) {
 async function handOn(token: string, botId: string, consult = false) {
   const { receipts } = await api("POST", "/api/internal/coordinate-bots", { consult, botIds: [botId], message: "Verify the fixture." }, token);
   expect(receipts).toHaveLength(1);
-  await expect.poll(() => rows().find(n => n.botId === botId)?.status, { timeout: 12_000 }).toBe("running");
-  return rows().find(n => n.botId === botId)!;
+  await expect.poll(() => rows().find(n => n.botId === botId && n.id === receipts[0].requestId)?.status, { timeout: 12_000 }).toBe("running");
+  return rows().find(n => n.botId === botId && n.id === receipts[0].requestId)!;
 }
 
 async function changeSelf(token: string, fromBotId: string, fromThreadId: string) {
@@ -101,7 +110,6 @@ async function restart(seed?: () => void, version?: "off" | "previous" | "mail")
   if (version === "mail") {
     env.NODE_EXTRA_CA_CERTS = file("smtp.pem");
     env.OMB_AGENT_BROWSER_PATH = file("agent-browser");
-    env.OMB_BOAT_API = url;
   }
   const args = verificationServerArgs(env);
   if (version === "mail") args.unshift("--import", new URL("./testing/owner-mail-fixture.mjs", import.meta.url).href);
@@ -115,24 +123,26 @@ async function restart(seed?: () => void, version?: "off" | "previous" | "mail")
   await expect.poll(async () => {
     try { return (await fetch(url + "/api/health")).ok; } catch { return false; }
   }, { timeout: 20_000 }).toBe(true);
-  await connect();
+  if (owner) await connect();
 }
-beforeEach(async () => {
+beforeEach(async ({ task }) => {
   fixture = await launchVerificationServer();
   owner = "";
   computer = randomUUID(); folder = randomUUID(); secret = randomBytes(32).toString("hex");
-  const pair = await api("POST", "/api/auth/pairing", { label: "Owner fixture", scopes: ["admin", "client"] });
-  owner = (await api("POST", "/api/auth/pair", { code: pair.code })).token;
+  if (!task.meta.unpaired) {
+    const pair = await api("POST", "/api/auth/pairing", { label: "Owner fixture", scopes: ["admin", "client"] });
+    owner = (await api("POST", "/api/auth/pair", { code: pair.code })).token;
+  }
   await api("PATCH", "/api/config", { features: { sharedComputers: true } });
-  await connect();
+  if (owner) await connect();
   const wrapper = file("gated.mjs");
   writeFileSync(wrapper, [
     "#!/usr/bin/env node",
     'import { existsSync, readFileSync } from "node:fs";',
     'const i = process.argv.indexOf("--mcp-config");',
     'const env = i < 0 ? {} : JSON.parse(readFileSync(process.argv[i + 1], "utf8")).mcpServers?.agents?.env ?? {};',
-    'const thread = (env.OMB_GATE_UPSTREAM ? JSON.parse(env.OMB_GATE_UPSTREAM).env : env).OMB_THREAD_ID ?? "probe";',
-    'process.env.FAKE_CLAUDE_MODE = thread === "probe" ? "happy" : "slow";',
+    'const thread = (env.OMB_GATE_UPSTREAM ? JSON.parse(env.OMB_GATE_UPSTREAM).env : env).OMB_THREAD_ID ?? (process.argv.includes("--permission-mode") ? "unmounted" : "probe");',
+    'process.env.FAKE_CLAUDE_MODE = thread === "probe" || thread === "unmounted" ? "happy" : "slow";',
     `const ask = ${JSON.stringify(file("ask"))};
     if (thread !== "probe" && existsSync(ask)) {
       process.env.FAKE_CLAUDE_MODE = "happy";
@@ -187,16 +197,24 @@ it("P01 P02 P07 N11 sends through startTurn, two real handoffs and a settled res
   finish(root.threadId);
 }, 60_000);
 
-const servers = (thread: string) => JSON.parse(readFileSync(file(thread + ".json"), "utf8")).mcpConfig.mcpServers;
+const servers = (thread: string) => JSON.parse(readFileSync(file(thread + ".json"), "utf8")).mcpConfig?.mcpServers ?? {};
+// Unmounted turns have no OMB_THREAD_ID in the CLI environment.
+async function expectNoAgents() {
+  await expect.poll(() => existsSync(file("unmounted.json")), { timeout: 15_000 }).toBe(true);
+  expect(servers("unmounted").agents).toBeUndefined();
+  expectMode("unmounted", "scoped");
+}
+
 async function rpc(thread: string, service: string, name?: string, args = {}) {
-  const token = servers(thread)[service].env["OMB_MCP_TOKEN_" + service.toUpperCase()];
+  const { env } = servers(thread)[service];
+  const token = (env.OMB_GATE_UPSTREAM ? JSON.parse(env.OMB_GATE_UPSTREAM).env : env)["OMB_MCP_TOKEN_" + service.toUpperCase()];
   const body = name ? { method: "tools/call", params: { name, arguments: args } } : { method: "tools/list" };
   const { result } = await api("POST", "/api/internal/" + service + "/mcp", body, token, 200);
   expect(result.isError, result.content?.[0]?.text).toBeUndefined();
   return result;
 }
 
-it("主人定时读信转交主控，三个 MCP 初始化、通知审批、兜底邮件及续跑保持全权", async ({ onTestFinished }) => {
+it("主人定时读信转交主控，按授权使用共享电脑、浏览器、数据、通知与兜底邮件并续跑", async ({ onTestFinished }) => {
   const root = (await api("POST", "/api/bots", { name: "Reader" })).bot;
   const chief = (await api("POST", "/api/bots", { name: "Chief" })).bot;
   const fake = join(process.cwd(), "server/testing/fake-mcp-server.ts");
@@ -205,8 +223,6 @@ it("主人定时读信转交主控，三个 MCP 初始化、通知审批、兜�
   onTestFinished(() => smtp.close());
   await restart(() => {
     writeFileSync(file("smtp.pem"), certificate.cert);
-    const config = JSON.parse(readFileSync(file("config.json"), "utf8"));
-    writeFileSync(file("config.json"), JSON.stringify({ ...config, box: { token: "box_verification_fixture" } }));
     writeFileSync(file("agent-browser"), `#!/usr/bin/env node
 if (process.argv[2] === "mcp") await import("${pathToFileURL(fake)}");
 else if (process.argv[2] === "session") console.log(JSON.stringify({ success: true, data: { sessions: [] } }));
@@ -223,33 +239,46 @@ else console.log("0.37.0");
   await api("PATCH", "/api/mcp/servers/qq_notify", { enabled: true });
   await api("PATCH", "/api/config", { features: { browser: true } });
   await api("PATCH", "/api/bots/" + root.id, { computer: "off" });
-  await api("PATCH", "/api/bots/" + chief.id, { chiefOfStaff: true, browser: true, computer: "cloud", cloudBackend: "box" });
-  await api("POST", "/api/routines", { name: "Alerts", botId: root.id, prompt: "Read mail and delegate notification.",
-    schedule: { type: "once", at: Date.now() + 1500 } });
-  const current = () => rows().find(n => n.botId === root.id);
-  await expect.poll(current, { timeout: 15_000 }).toBeTruthy();
-  const thread = current()!.threadId;
-  const token = await tokenFor(thread);
-  expectMode(thread);
-  const read = await rpc(thread, "email", "EMAIL_READ_MESSAGE", { uid: 9 });
-  expect(JSON.parse(read.content[0].text)).toMatchObject({ uid: 9, text: "Fixture alert" });
-  const job = await handOn(token, chief.id);
-  expect(job.level).toBe("full");
-  await tokenFor(job.threadId);
-  expectMode(job.threadId);
-  for (const service of ["browser", "data", "computer"]) {
-    expect((await rpc(job.threadId, service)).tools.length, service).toBeGreaterThan(0);
-  }
-  await rpc(job.threadId, "data", "data_sql", { sql: "SELECT 9 AS uid" });
+  await api("PATCH", "/api/bots/" + chief.id, { chiefOfStaff: true, singleWindowMode: true, browser: true });
+  // The full-access broker belongs to the owner's direct conversation.
+  await send(chief.id, "Check notification permission.", chief.threadId);
+  await operate(await tokenFor(chief.threadId));
+  expectMode(chief.threadId);
   const input = { text: "Fixture alert" };
-  const mounted = servers(job.threadId);
-  const socket = openSocket(mounted.ogb.args.at(-1));
+  const socket = openSocket(servers(chief.threadId).ogb.args.at(-1));
   try {
     const id = randomUUID();
     socket.write(JSON.stringify({ t: "ask", id, tool: "mcp__qq_notify__send", input }) + "\n");
     const [reply] = await once(socket, "data", { signal: AbortSignal.timeout(5000) });
     expect(JSON.parse(reply.toString())).toMatchObject({ id, behavior: "allow" });
   } finally { socket.destroy(); }
+  finish(chief.threadId);
+  await expect.poll(() => rows().find(n => n.botId === chief.id)?.status, { timeout: 12_000 }).toBe("completed");
+  next(chief.threadId);
+  writeFileSync(file("turn-access.json"), JSON.stringify({ owner_email: "owner@example.test" }));
+  deviceGrant({ botId: chief.id }, "browser", "mcp:qq_notify:send", "mcp:email:EMAIL_SEND_MESSAGE");
+  const { routine } = await api("POST", "/api/routines", { name: "Alerts", botId: root.id, prompt: "Read mail and delegate notification.",
+    schedule: { type: "once", at: Date.now() + 1500 } });
+  grantFixture(fixture.info.dataDir, { routineId: routine.id }, ["mcp:email:EMAIL_READ_MESSAGE", "mcp:data:data_sql", "agents:coordinate_bots"]);
+  const current = () => rows().find(n => n.botId === root.id);
+  await expect.poll(current, { timeout: 15_000 }).toBeTruthy();
+  const thread = current()!.threadId;
+  const token = await tokenFor(thread);
+  expectMode(thread, "scoped");
+  const read = await rpc(thread, "email", "EMAIL_READ_MESSAGE", { uid: 9 });
+  expect(JSON.parse(read.content[0].text)).toMatchObject({ uid: 9, text: "Fixture alert" });
+  // Only the reader can mount data tools. The chief handles delivery.
+  expect((await rpc(thread, "data")).tools.length).toBeGreaterThan(0);
+  await rpc(thread, "data", "data_sql", { sql: "SELECT 9 AS uid" });
+  const job = await handOn(token, chief.id);
+  expect(job.level).toBe("full");
+  await operate(await tokenFor(job.threadId));
+  expectMode(job.threadId, "scoped");
+  expect((await rpc(job.threadId, "browser")).tools.length).toBeGreaterThan(0);
+  expect(servers(job.threadId).data).toBeUndefined();
+  const mounted = servers(job.threadId);
+  expect(mounted.ogb).toBeUndefined();
+  expect(mounted.computer).toBeUndefined();
   const notify = new ChatMcpClient(mounted.qq_notify);
   try {
     const signal = AbortSignal.timeout(8000);
@@ -264,7 +293,7 @@ else console.log("0.37.0");
   next(thread);
   finish(job.threadId);
   const resumed = await tokenFor(thread);
-  expectMode(thread);
+  expectMode(thread, "scoped");
   const member = (await api("POST", "/api/bots", { name: "Member" })).bot;
   const { group } = await api("POST", "/api/groups", { name: "Review", memberIds: [member.id], setup: { bulletin: "", defaultResponder: { kind: "mentions" } } });
   const reply = await api("POST", "/api/internal/coordinate-bots", { groupId: group.id, botIds: [member.id], message: "Review." }, resumed);
@@ -299,9 +328,32 @@ it.each([24, 0])("P08 P09 consumes a %i-hour wait once in its original conversat
   finish(thread);
 }, 60_000);
 
+it("rejects a changed wait follow-up before the chief can run it", async () => {
+  const { bot } = await api("POST", "/api/bots", { name: "Wait owner" });
+  await api("PATCH", "/api/bots/" + bot.id, { chiefOfStaff: true, singleWindowMode: true });
+  await send(bot.id, "Check the fixture when ready.");
+  const thread = bot.threadId;
+  await api("POST", "/api/internal/waits", { hours: 24, label: "build", kind: "file_exists", path: file("ready"), follow_up: "Read the fixture." }, await tokenFor(thread));
+  finish(thread);
+  await expect.poll(() => rows()[0]?.status, { timeout: 12_000 }).toBe("completed");
+  next(thread);
+  const path = file("waits.json");
+  const state = JSON.parse(readFileSync(path, "utf8"));
+  expect(state.waits[0].ownerBound).toBe(true);
+  state.waits[0].followUp = "Changed after registration.";
+  await restart(() => writeFileSync(path, JSON.stringify(state)));
+  writeFileSync(file("ready"), "");
+  await expect.poll(() => readFileSync(fixture.info.logPath, "utf8"), { timeout: 15_000 })
+    .toContain(`wait=${state.waits[0].id} decision=deny reason=invalid-binding`);
+  expect(existsSync(file(thread + ".json"))).toBe(false);
+  expect(rows()).toHaveLength(1);
+}, 45_000);
+
 it("P03 P04 P05 N07 N08 two roots resume separately after a consult and an intervening owner request", async () => {
   const make = async (name: string) => (await api("POST", "/api/bots", { name })).bot;
   const root = await make("Task owner"), consultant = await make("Consultant"), a = await make("First"), b = await make("Second");
+  deviceGrant({ botId: root.id }, "agents:coordinate_bots");
+  for (const bot of [consultant, a, b]) deviceGrant({ botId: bot.id });
   const thread = root.threadId;
   await send(root.id, "First work.");
   const token = await tokenFor(thread);
@@ -338,6 +390,8 @@ it("P03 P04 P05 N07 N08 two roots resume separately after a consult and an inter
 it("P06 recovers the original handoff and requester across a real service restart", async () => {
   const root = (await api("POST", "/api/bots", { name: "Restart owner" })).bot;
   const peer = (await api("POST", "/api/bots", { name: "Restart peer" })).bot;
+  deviceGrant({ botId: root.id }, "agents:coordinate_bots");
+  deviceGrant({ botId: peer.id });
   await send(root.id, "Check the fixture after the peer finishes.");
   const task = await handOn(await tokenFor(root.threadId), peer.id);
   await tokenFor(task.threadId);
@@ -356,6 +410,8 @@ it("P06 recovers the original handoff and requester across a real service restar
 it("P10 a real answer to this assignment's own question resumes with device access", async () => {
   const root = (await api("POST", "/api/bots", { name: "Card owner" })).bot;
   const peer = (await api("POST", "/api/bots", { name: "Card peer" })).bot;
+  deviceGrant({ botId: root.id }, "agents:coordinate_bots");
+  deviceGrant({ botId: peer.id });
   await send(root.id, "Check the fixture with the peer.");
   const token = await tokenFor(root.threadId);
   writeFileSync(file("ask"), "NEEDS INPUT: Which color do you prefer?");
@@ -374,7 +430,7 @@ it("P10 a real answer to this assignment's own question resumes with device acce
   const updated = (await api("GET", path + "/messages?limit=100")).messages.find((m: { card?: { requestId?: string } }) => m.card?.requestId === requestId)?.card;
   expect(updated?.answeredBy?.kind).toBe("session");
   expect(updated?.answered).toBe("answer");
-  expectMode(task.threadId);
+  expectMode(task.threadId, "scoped");
   await operate(answerToken);
   finish(task.threadId);
   finish(root.threadId);
@@ -384,9 +440,11 @@ it.each(["direct", "schedule", "consult", "default"])("%s 代答后只允许获�
   const root = (await api("POST", "/api/bots", { name: "Requester" })).bot;
   const peer = (await api("POST", "/api/bots", { name: "Worker" })).bot;
   await api("PATCH", "/api/bots/" + root.id, { chiefOfStaff: true, singleWindowMode: true });
+  deviceGrant({ botId: peer.id }, "mcp:agents:trigger");
   if (kind === "schedule") {
-    await api("POST", "/api/routines", { name: "Owner job", botId: root.id, prompt: "Check the fixture.",
+    const { routine } = await api("POST", "/api/routines", { name: "Owner job", botId: root.id, prompt: "Check the fixture.",
       schedule: { type: "once", at: Date.now() + 1500 } });
+    grantFixture(fixture.info.dataDir, { routineId: routine.id }, ["agents:coordinate_bots"]);
   } else {
     await send(root.id, "Check the fixture with the peer.");
   }
@@ -423,7 +481,7 @@ it.each(["direct", "schedule", "consult", "default"])("%s 代答后只允许获�
     expect(await devices(resumed)).toMatchObject({ computers: [], code: "unknown-source" });
     expect(await api("POST", "/api/internal/shared-computers", {
       action: "list_files", computer_id: computer, folder_id: folder,
-    }, resumed, 403)).toMatchObject({ code: "unknown-source" });
+    }, resumed, 403)).toMatchObject({ error: "Computer outside turn access" });
   } else {
     expect(child()?.answeredBy).toStrictEqual({ kind: "bot", botId: root.id, lends: true });
     await operate(resumed);
@@ -452,8 +510,8 @@ it("N05 rejects guest history before a new owner's direct device request", async
   const pair = await api("POST", "/api/auth/pairing", { label: "Guest fixture", scopes: ["client"] });
   const guest = (await api("POST", "/api/auth/pair", { code: pair.code })).token;
   await api("POST", `/api/bots/${bot.id}/messages`, { text: "Guest note.", sendId: randomUUID() }, guest);
-  expect((await devices(await tokenFor(bot.threadId))).computers).toEqual([]);
-  expectMode(bot.threadId, false);
+  await expectNoAgents();
+  deviceGrant({ botId: bot.id });
   finish(bot.threadId);
   await expect.poll(() => rows().find(n => n.botId === bot.id)?.status, { timeout: 12_000 }).toBe("completed");
   next(bot.threadId);
@@ -467,6 +525,7 @@ it("N05 rejects guest history before a new owner's direct device request", async
 it("T01 固定主窗口保留旧标记，已配对的主人可派单并操作模拟设备", async () => {
   const root = (await api("POST", "/api/bots", { name: "Pinned" })).bot;
   const peer = (await api("POST", "/api/bots", { name: "Specialist", approvalMode: "ask" })).bot;
+  deviceGrant({ botId: peer.id });
   await api("PATCH", "/api/bots/" + root.id, { chiefOfStaff: true, singleWindowMode: true });
   const configured = await api("PATCH", "/api/bots/" + peer.id, { approvalMode: "ask", applyToAllThreads: true });
   expect(configured.bot.approvalMode).toBe("ask");
@@ -485,7 +544,7 @@ it("T01 固定主窗口保留旧标记，已配对的主人可派单并操作模
   const assignment = await handOn(token, peer.id);
   expect(assignment.level).toBe("full");
   await operate(await tokenFor(assignment.threadId));
-  expectMode(assignment.threadId);
+  expectMode(assignment.threadId, "scoped");
   const table = JSON.parse(readFileSync(file("bots.json"), "utf8")) as import("./store.ts").BotRecord[];
   expect(table.find(b => b.id === peer.id)?.tasks?.find(t => t.threadId === assignment.threadId)?.approvalMode).toBe("ask");
   expect(table.find(b => b.id === root.id)?.tasks?.find(t => t.threadId === root.threadId)?.outside).toBe(true);
@@ -530,6 +589,7 @@ it("T02 同窗翻篇保留消息，旧轮次失效，新请求恢复设备资格
 it("旧任务没有设备收据，重启后全权专员与主窗口仍沿用自身审批配置", async () => {
   const root = (await api("POST", "/api/bots", { name: "Main" })).bot;
   const peer = (await api("POST", "/api/bots", { name: "Worker" })).bot;
+  deviceGrant({ botId: peer.id });
   await api("PATCH", "/api/bots/" + root.id, { chiefOfStaff: true, singleWindowMode: true });
   await send(root.id, "Continue this earlier job");
   const task = await handOn(await tokenFor(root.threadId), peer.id);
@@ -546,7 +606,7 @@ it("旧任务没有设备收据，重启后全权专员与主窗口仍沿用自�
   });
   for (const thread of [task.threadId, root.threadId]) {
     expect((await devices(await tokenFor(thread))).computers).toEqual([]);
-    expectMode(thread);
+    expectMode(thread, thread === task.threadId ? "scoped" : true);
     finish(thread);
   }
 }, 65_000);
@@ -558,13 +618,16 @@ it.each(["manual", "schedule", "startup"])("%s 主人例行任务及两级派单
   const { routine } = await api("POST", "/api/routines", { name: "Job", botId: root.id, prompt: "Check the fixture.",
     runOnStartup: kind === "startup", schedule: kind === "schedule" ? { type: "once", at: Date.now() + 2000 }
       : { type: "interval", everyMinutes: 60, anchorAt: Date.now() + 3_600_000 } });
+  deviceGrant({ routineId: routine.id }, "agents:coordinate_bots");
+  deviceGrant({ botId: peer.id }, "agents:coordinate_bots", "mcp:agents:propose_profile");
+  deviceGrant({ botId: last.id }, "mcp:agents:propose_profile", "mcp:agents:trigger", "mcp:agents:delete_trigger");
   if (kind === "manual") await api("POST", "/api/routines/" + routine.id + "/run");
   if (kind === "startup") await restart(() => rmSync(file("owner-routines.json"), { force: true }));
   const current = () => rows().find(n => n.botId === root.id);
   await expect.poll(current, { timeout: 15_000 }).toBeTruthy();
   const thread = current()!.threadId;
   let token = await tokenFor(thread);
-  expectMode(thread);
+  expectMode(thread, "scoped");
   expectSharedPrompt(thread, false);
   expect((await api("GET", "/api/routines")).runs.find((r: {routineId: string}) => r.routineId === routine.id).triggerSource).toBe(kind);
   await operate(token);
@@ -572,7 +635,7 @@ it.each(["manual", "schedule", "startup"])("%s 主人例行任务及两级派单
     const job = await handOn(token, bot.id);
     expect(job.level).toBe("full");
     token = await tokenFor(job.threadId);
-    expectMode(job.threadId);
+    expectMode(job.threadId, "scoped");
     expectSharedPrompt(job.threadId, false);
     await operate(token);
     await changeSelf(token, bot.id, job.threadId);
@@ -603,6 +666,9 @@ it("主人回报续跑更新和新建定时任务，按时运行后首轮、回�
   await api("PATCH", "/api/bots/" + root.id, { chiefOfStaff: true, singleWindowMode: true });
   const { routine } = await api("POST", "/api/routines", { name: "Original", botId: root.id, prompt: "Original instructions.",
     schedule: { type: "interval", everyMinutes: 60, anchorAt: Date.now() + 3_600_000 } });
+  grantFixture(fixture.info.dataDir, { botId: reporter.id }, ["mcp:agents:list_room_targets"]);
+  deviceGrant({ routineId: routine.id }, "agents:coordinate_bots");
+  for (const bot of [first, last]) deviceGrant({ botId: bot.id });
   expect(routineAuthors().authored(routine.id, routine)).toBe(true);
   const resume = async (thread: string, job: Awaited<ReturnType<typeof handOn>>) => {
     finish(thread);
@@ -663,6 +729,7 @@ async function expectNoRoutineAccess(botId: string, thread: string) {
 
 it("后台主动任务重启后不能登记主人定时任务或使用共享电脑", async () => {
   const bot = (await api("POST", "/api/bots", { name: "Background worker" })).bot;
+  deviceGrant({ botId: bot.id }, "mcp:agents:trigger");
   await send(bot.id, "Resume background work.");
   await tokenFor(bot.threadId);
   next(bot.threadId);
@@ -681,6 +748,8 @@ it("后台主动任务重启后不能登记主人定时任务或使用共享电�
 it("定时任务根对话翻篇后，专员不能再操作共享电脑", async () => {
   const root = (await api("POST", "/api/bots", { name: "Routine" })).bot;
   const peer = (await api("POST", "/api/bots", { name: "Worker" })).bot;
+  grantFixture(fixture.info.dataDir, { botId: root.id }, ["agents:coordinate_bots"]);
+  deviceGrant({ botId: peer.id });
   await api("POST", "/api/routines", { name: "Job", botId: root.id, prompt: "Check the fixture.",
     schedule: { type: "once", at: Date.now() + 1500 } });
   const current = () => rows().find(n => n.botId === root.id);
@@ -695,13 +764,15 @@ it("定时任务根对话翻篇后，专员不能再操作共享电脑", async (
   expect(await devices(token)).toMatchObject({ computers: [], code: "inactive" });
   expect(await api("POST", "/api/internal/shared-computers", {
     action: "list_files", computer_id: computer, folder_id: folder,
-  }, token, 403)).toMatchObject({ code: "inactive" });
+  }, token, 403)).toMatchObject({ error: "Computer outside turn access" });
   finish(job.threadId);
 }, 45_000);
 
 it("非主人编写的例行任务和下游派单不能借用共享电脑", async () => {
   const bot = (await api("POST", "/api/bots", { name: "Other" })).bot;
   const peer = (await api("POST", "/api/bots", { name: "Worker" })).bot;
+  deviceGrant({ botId: bot.id }, "agents:coordinate_bots");
+  deviceGrant({ botId: peer.id });
   const { routine } = await api("POST", "/api/routines", { name: "Other", botId: bot.id, prompt: "Check.",
     runOnStartup: true, schedule: { type: "interval", everyMinutes: 60, anchorAt: Date.now() + 3_600_000 } });
   await restart(() => {
@@ -712,16 +783,17 @@ it("非主人编写的例行任务和下游派单不能借用共享电脑", asyn
   await expect.poll(() => rows()[0], { timeout: 15_000 }).toBeTruthy();
   const thread = rows()[0]!.threadId;
   const token = await tokenFor(thread);
-  expectMode(thread, false);
+  expectMode(thread, "scoped");
   expect((await devices(token)).computers).toEqual([]);
   const job = await handOn(token, peer.id);
-  expect((await devices(await tokenFor(job.threadId))).computers).toEqual([]);
+  await expectNoAgents();
   finish(job.threadId);
   finish(thread);
 }, 45_000);
 
 it("升级前线程和主窗口均能检索，明确外部行不能搜索或按 ID 读取", async () => {
   const bot = (await api("POST", "/api/bots", { name: "History" })).bot;
+  grantFixture(fixture.info.dataDir, { botId: bot.id }, ["mcp:agents:session_search"]);
   await send(bot.id, "historyneedle archive");
   await tokenFor(bot.threadId);
   finish(bot.threadId);
@@ -754,7 +826,7 @@ it("升级前线程和主窗口均能检索，明确外部行不能搜索或按 
   finish(main);
 }, 55_000);
 
-it("个人工作区的后台事件按全权执行工具，仍不能借设备或管理定时任务", async () => {
+it("个人工作区的后台事件不挂载工具，主人后续对话恢复全权", async () => {
   const bot = (await api("POST", "/api/bots", { name: "Hook" })).bot;
   await api("PATCH", "/api/bots/" + bot.id, { chiefOfStaff: true, singleWindowMode: true });
   const hook = await api("POST", "/api/webhooks", { name: "Fixture", prompt: "Read this", botId: bot.id });
@@ -765,10 +837,7 @@ it("个人工作区的后台事件按全权执行工具，仍不能借设备或�
   expect(event.status).toBe(202);
   await expect.poll(() => rows()[0], { timeout: 15_000 }).toBeTruthy();
   const thread = rows()[0]!.threadId;
-  expect((await devices(await tokenFor(thread))).computers).toEqual([]);
-  expectMode(thread);
-  await api("POST", "/api/internal/trigger-requests", { action: "create" }, await tokenFor(thread), 403);
-  await expectNoRoutineAccess(bot.id, thread);
+  await expectNoAgents();
   finish(thread);
   await expect.poll(() => rows()[0]?.status, { timeout: 12_000 }).toBe("completed");
   await send(bot.id, "Owner followup", bot.threadId);
@@ -780,6 +849,7 @@ it("个人工作区的后台事件按全权执行工具，仍不能借设备或�
 it("T17 无关长任务运行时主人可修改闲置专员配置", async () => {
   const busy = (await api("POST", "/api/bots", { name: "Rendering" })).bot;
   const idle = (await api("POST", "/api/bots", { name: "Idle" })).bot;
+  deviceGrant({ botId: busy.id });
   await send(busy.id, "Work in fixture");
   const token = await tokenFor(busy.threadId);
   const path = "/api/bots/" + idle.id;
@@ -867,22 +937,23 @@ async function pinnedOwner() {
   return { bot, thread, token, settled, task };
 }
 
-it("续接 T01 配对主人、专员确认和主人追问共用凭据，确认没有主人设备权限，重启纠偏", async () => {
+it("续接 T01 配对主人、专员确认和主人追问隔离凭据，确认没有主人设备权限，重启纠偏", async () => {
   const { bot, thread, token, settled, task } = await pinnedOwner();
   const cursors = task().resumeCursors;
   expect(Object.keys(cursors ?? {})).not.toHaveLength(0);
   const peer = (await api("POST", "/api/bots", { name: "专员" })).bot;
+  grantFixture(fixture.info.dataDir, { botId: peer.id }, ["mcp:agents:request_credential"]);
+  grantFixture(fixture.info.dataDir, { botId: bot.id }, ["mcp:agents:list_room_targets"]);
   await send(peer.id, "申请登录模拟站点");
   await api("POST", "/api/internal/request-credential", { fromBotId: peer.id, fromThreadId: peer.threadId, label: "模拟站点", reason: "测试确认", delivery: "ref" }, await tokenFor(peer.threadId));
   const notice = await tokenFor(thread);
   expect((await devices(notice)).computers).toEqual([]);
-  expect(notice === token).toBe(true);
+  expect(notice).not.toBe(token);
   expect(task().resumeCursors).toEqual(cursors);
   finish(peer.threadId);
   await settled();
   await send(bot.id, "接着第一轮说", thread);
-  expect(await tokenFor(thread) === token).toBe(true);
-  await operate(token);
+  await operate(await tokenFor(thread));
   await settled();
   const lines = (await api("GET", "/api/threads/" + thread + "/messages?limit=80")).messages as import("./store.ts").Message[];
   expect(lines.some(m => m.peerAsk?.incident?.threadId === peer.threadId)).toBe(true);
@@ -900,6 +971,7 @@ it("续接 T01 配对主人、专员确认和主人追问共用凭据，确认�
 it("续接 T02 主窗口派单回报沿用主人凭据，轮次结束立即失效", async () => {
   const { bot, thread, token, settled } = await pinnedOwner();
   const peer = (await api("POST", "/api/bots", { name: "复核" })).bot;
+  grantFixture(fixture.info.dataDir, { botId: peer.id }, ["mcp:agents:list_room_targets"]);
   await send(bot.id, "请复核", thread);
   expect(await tokenFor(thread) === token).toBe(true);
   const assignment = await handOn(token, peer.id);

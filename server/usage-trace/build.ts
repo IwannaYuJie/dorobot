@@ -96,8 +96,7 @@ function nodeFromRow(row: UsageRow): TurnNode {
   };
 }
 
-function mergeRow(into: TurnNode, row: UsageRow): void {
-  const other = nodeFromRow(row);
+function mergeUsage(into: TurnNode, other: TurnNode): void {
   into.costUsd = into.costUsd === null && other.costUsd === null ? null : (into.costUsd ?? 0) + (other.costUsd ?? 0);
   into.tokens.input += other.tokens.input;
   into.tokens.cachedInput += other.tokens.cachedInput;
@@ -108,15 +107,20 @@ function mergeRow(into: TurnNode, row: UsageRow): void {
 }
 
 function nodeFromLive(turn: LiveTurnView, bot: LiveBot | null): TurnNode {
-  const steps = turn.spans.filter((span): span is StepSpan => span.kind === "step");
-  const tools = turn.spans.filter((span): span is ToolSpan => span.kind === "tool");
+  let steps = 0, tools = 0, toolErrors = 0;
   const tokens: TraceTokens = { input: 0, cachedInput: 0, output: 0 };
-  for (const step of steps) {
-    tokens.input += step.tokens?.input ?? 0;
-    tokens.cachedInput += step.tokens?.cachedInput ?? 0;
-    tokens.output += step.tokens?.output ?? 0;
-    if (finite(step.tokens?.cacheWrite)) tokens.cacheWrite = (tokens.cacheWrite ?? 0) + step.tokens.cacheWrite;
-    if (finite(step.tokens?.reasoning)) tokens.reasoning = (tokens.reasoning ?? 0) + step.tokens.reasoning;
+  for (const span of turn.spans) {
+    if (span.kind === "step") {
+      steps++;
+      tokens.input += span.tokens?.input ?? 0;
+      tokens.cachedInput += span.tokens?.cachedInput ?? 0;
+      tokens.output += span.tokens?.output ?? 0;
+      if (finite(span.tokens?.cacheWrite)) tokens.cacheWrite = (tokens.cacheWrite ?? 0) + span.tokens.cacheWrite;
+      if (finite(span.tokens?.reasoning)) tokens.reasoning = (tokens.reasoning ?? 0) + span.tokens.reasoning;
+    } else if (span.kind === "tool") {
+      tools++;
+      if (span.status === "error") toolErrors++;
+    }
   }
   return {
     key: turnKey(turn.threadId, turn.turnId),
@@ -134,9 +138,9 @@ function nodeFromLive(turn: LiveTurnView, bot: LiveBot | null): TurnNode {
     costUsd: null,
     tokens,
     usageStatus: tokens.input || tokens.output ? "partial" : "unavailable",
-    steps: steps.length,
-    tools: tools.length,
-    toolErrors: tools.filter((tool) => tool.status === "error").length,
+    steps,
+    tools,
+    toolErrors,
     ...(turn.parent ? { parent: turn.parent } : {}),
     children: [],
     liveSpans: turn.spans,
@@ -149,7 +153,7 @@ export function linkTurns(rows: readonly UsageRow[], live: readonly LiveTurnView
   for (const row of rows) {
     const node = nodeFromRow(row);
     const existing = nodes.get(node.key);
-    if (existing) mergeRow(existing, row);
+    if (existing) mergeUsage(existing, node);
     else nodes.set(node.key, node);
   }
   for (const turn of live) {
@@ -173,13 +177,14 @@ export function linkTurns(rows: readonly UsageRow[], live: readonly LiveTurnView
   return roots;
 }
 
+function visitSubtree(node: TurnNode, visit: (node: TurnNode) => void): void {
+  visit(node);
+  for (const child of node.children) visitSubtree(child, visit);
+}
+
 export function subtree(root: TurnNode): TurnNode[] {
   const out: TurnNode[] = [];
-  const visit = (node: TurnNode) => {
-    out.push(node);
-    for (const child of node.children) visit(child);
-  };
-  visit(root);
+  visitSubtree(root, (node) => out.push(node));
   return out;
 }
 
@@ -206,13 +211,24 @@ export function addTotals(into: TraceTotals, add: TraceTotals): void {
 }
 
 export function summarizeRoot(root: TurnNode, title: string, now: number): TraceRootSummary {
-  const nodes = subtree(root);
-  const timed = nodes.filter((node) => node.timed);
-  const startedAt = Math.min(...nodes.map((node) => node.startedAt));
-  const endOf = (node: TurnNode) => node.running ? now : node.endedAt ?? node.startedAt;
-  const endedAt = Math.max(...nodes.map(endOf));
+  let startedAt = Infinity, endedAt = -Infinity;
+  let timedStart: number | undefined;
+  let timedEnd = -Infinity;
+  let running = false;
+  const statuses = new Set<TraceUsageStatus>();
+  const bots = new Map<string, string>();
   const totals = emptyTotals();
-  for (const node of nodes) {
+  visitSubtree(root, (node) => {
+    const end = node.running ? now : node.endedAt ?? node.startedAt;
+    startedAt = Math.min(startedAt, node.startedAt);
+    endedAt = Math.max(endedAt, end);
+    if (node.timed) {
+      timedStart = Math.min(timedStart ?? Infinity, node.startedAt);
+      timedEnd = Math.max(timedEnd, end);
+    }
+    running ||= node.running;
+    statuses.add(node.usageStatus);
+    if (node.botId && !bots.has(node.botId)) bots.set(node.botId, node.botName);
     if (node.costUsd !== null) totals.costUsd = (totals.costUsd ?? 0) + node.costUsd;
     totals.input += node.tokens.input;
     totals.cachedInput += node.tokens.cachedInput;
@@ -220,22 +236,19 @@ export function summarizeRoot(root: TurnNode, title: string, now: number): Trace
     totals.steps += node.steps;
     totals.tools += node.tools;
     totals.errors += node.toolErrors + (node.status === "error" ? 1 : 0);
-  }
+  });
   totals.tokens = totals.input + totals.output;
-  totals.durationMs = timed.length ? Math.max(...timed.map(endOf)) - Math.min(...timed.map((node) => node.startedAt)) : 0;
-  const statuses = new Set(nodes.map((node) => node.usageStatus));
-  const bots = new Map<string, string>();
-  for (const node of nodes) if (node.botId && !bots.has(node.botId)) bots.set(node.botId, node.botName);
+  totals.durationMs = timedStart === undefined ? 0 : timedEnd - timedStart;
   return {
     id: rootIdOf(root),
     title,
     source: root.trigger ? SOURCES[root.trigger.kind] : "owner",
     startedAt,
     endedAt,
-    running: nodes.some((node) => node.running),
+    running,
     timed: root.timed,
     bots: [...bots].map(([id, name]) => ({ id, name })),
-    usageStatus: statuses.size === 1 ? [...statuses][0]! : statuses.has("unavailable") || statuses.has("partial") ? "partial" : "complete",
+    usageStatus: statuses.size === 1 ? root.usageStatus : statuses.has("unavailable") || statuses.has("partial") ? "partial" : "complete",
     ...totals,
   };
 }

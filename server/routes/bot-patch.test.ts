@@ -1,6 +1,6 @@
 // The relocation guard's scan is the only VPS call this route makes; the mocked scan stands in for SSH
 // and lets each test mutate the store mid-scan deterministically.
-import { rmSync } from "node:fs";
+import { resetTestDataDir } from "../testing/cleanup.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -33,7 +33,7 @@ const emptyInventory = (): ManagedVpsInventory => ({
 });
 
 beforeEach(() => {
-  rmSync(DATA_DIR, { recursive: true, force: true });
+  resetTestDataDir(DATA_DIR);
   scan.mockReset();
   scan.mockResolvedValue(emptyInventory());
   lifecycleBusy.mockReset();

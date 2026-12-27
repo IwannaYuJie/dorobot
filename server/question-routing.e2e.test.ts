@@ -5,11 +5,13 @@
 // work moves on. On "Ask me first" a question waits for Marco however long it takes: an answer he gives through Fuchs
 // settles it, a restart neither drops nor posts it again, and a question whose turn is gone leaves Needs you and his
 // inbox. The engine is the scripted synthetic Claude CLI, so this proves where things land, not a model's judgement.
+import { questionEngine } from "./testing/question-engine.ts";
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { launchCloudSendFixture, type CloudSendFixture, type CloudTeamFixture } from "../scripts/testing/cloud-send-fixture.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 import { hostTimeout } from "./testing/host-timeout.ts";
@@ -91,10 +93,14 @@ beforeAll(async () => {
   dachs = await create({ name: "Dachs", reportsTo: MARCO.email });
   otter = await create({ name: "Otter", reportsTo: MARCO.email });
   expect((await team.as(marco, "PATCH", `/api/bots/${dachs.id}`, { computer: "browser" })).status).toBe(200);
+  grantFixture(join(team.home, ".openmausbot"), { botId: dachs.id }, ["mcp:agents:list_room_targets"]);
+  grantFixture(join(team.home, ".openmausbot"), { botId: otter.id }, ["mcp:agents:list_room_targets"]);
   const opened = await team.as(marco, "POST", `/api/bots/${fuchs.id}/tasks`, { title: "Marco und Fuchs" });
   expect(opened.status, JSON.stringify(opened.body)).toBe(201);
   inbox = opened.body.task.threadId as string;
 }, hostTimeout(180_000));
+
+beforeEach(() => grantFixture(join(team.home, ".openmausbot"), { botId: fuchs.id }, ["agents:coordinate_bots"]));
 
 afterAll(async () => {
   await fx?.close();
@@ -152,6 +158,7 @@ describe("Just do it: nothing a bot can settle reaches the person", () => {
   }, hostTimeout(150_000));
 
   it("asks Marco only for the sign-in he alone can do, once, while Otter's part finishes and Fuchs carries on; his line in Dachs's chat carries Dachs on", async () => {
+    grantFixture(join(team.home, ".openmausbot"), { botId: dachs.id }, ["mcp:agents:request_sign_in", "browser"]);
     script(fuchs.id,
       { key: "JD3-L", match: ["JD3-JOB"], steps: [
         { arguments: { bot_ids: [dachs.id], message: "JD3-BRIEF-B: Lade die Notion-Seite herunter." } },
@@ -259,10 +266,15 @@ describe("Ask me first: a question waits for the person, and an answer counts wh
 
   it("drops a question whose asking turn is gone from Needs you and the inbox once the work goes on without it", async () => {
     const question = "Nur den Abschlusstext oder auch den Einladungstext?";
+    const modelSelection = questionEngine(team.home, dachs.id);
+    await team.relaunch();
+    const target = await workThread() ?? dachs.threadId;
+    const changed = await team.as(marco, "PATCH", `/api/bots/${dachs.id}/tasks/${target}`, { modelSelection, approvalMode: "ask", updateBotDefault: true });
+    expect(changed.status, JSON.stringify(changed.body)).toBe(200);
     script(fuchs.id, handOn("AF3", dachs, "AF3-BRIEF: Setz den Fix um."), done("AF3"));
     script(dachs.id,
       { key: "AF3-B2", match: ["AF3-BRIEF", "DoroBot restarted"], reply: "AF3-B2: Beides angepasst, wie im Auftrag." },
-      { key: "AF3-B", match: ["AF3-BRIEF"], timeoutMs: 120_000, steps: [{ server: "ogb", tool: "ask_user", arguments: { question, choices: ["Nur den Abschlusstext", "Beides"] } }], reply: "AF3-B: nie erreicht." });
+      { key: "AF3-B", match: ["AF3-BRIEF"], question, choices: ["Nur den Abschlusstext", "Beides"], reply: "AF3-B: nie erreicht." });
     await say(fuchs, inbox, "AF3-JOB: Lass Dachs den Fix umsetzen.");
     const work = await (async () => { await until(async () => Boolean(await workThread())); return (await workThread())!; })();
     await until(async () => (await messages(work)).some((line) => line.card?.subtitle === question && !line.card.answered), 90_000);

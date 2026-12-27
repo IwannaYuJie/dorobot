@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -17,7 +18,7 @@ it("shows a bot's room context, compacts on request, and compacts before a turn 
   try {
     const bot = (await control("new-bot", "--name", "Editor") as { bot: Pick<WireBot, "id" | "name"> }).bot;
     const other = (await control("new-bot", "--name", "Outsider") as { bot: Pick<WireBot, "id"> }).bot;
-    writeFileSync(join(dataDir, "room-plan.json"), JSON.stringify({ [bot.id]: { reply: "Edited." } }));
+    writeFileSync(join(dataDir, "room-plan.json"), JSON.stringify({ unmounted: { botId: bot.id, reply: "Edited." } }));
     const room = (await control("new-channel", "--name", "Edit bay", "--members", bot.id) as { channel: Pick<WireGroup, "id"> & { activeTaskId: string } }).channel;
     const read = async () => ((await (await fetch(url + "/api/bots?messages=0")).json()) as { groups: WireGroup[] })
       .groups.find(group => group.id === room.id)!;
@@ -67,7 +68,9 @@ it("drops a member's reading once another member's turn replaces its warm proces
   const control = (...args: string[]) => runControlOmb([...args, "--url", url]);
   try {
     const first = (await control("new-bot", "--name", "Editor") as { bot: Pick<WireBot, "id"> }).bot;
+    grantFixture(dataDir, { botId: first.id }, ["mcp:agents:list_room_targets"]);
     const second = (await control("new-bot", "--name", "Cutter") as { bot: Pick<WireBot, "id"> }).bot;
+    grantFixture(dataDir, { botId: second.id }, ["mcp:agents:list_room_targets"]);
     writeFileSync(join(dataDir, "room-plan.json"), JSON.stringify({ [first.id]: { reply: "Edited." }, [second.id]: { reply: "Cut." } }));
     const room = (await control("new-channel", "--name", "Edit bay", "--members", `${first.id},${second.id}`) as { channel: Pick<WireGroup, "id"> }).channel;
     const read = async () => ((await (await fetch(url + "/api/bots?messages=0")).json()) as { groups: WireGroup[] })

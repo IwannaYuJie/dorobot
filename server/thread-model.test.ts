@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { resetTestDataDir } from "./testing/cleanup.ts";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 
@@ -18,7 +19,7 @@ const runsOn = (store: Store, botId: string, threadId: string) => store.projectB
 
 describe("threads follow their bot's model", () => {
   beforeEach(() => {
-    rmSync(DATA_DIR, { recursive: true, force: true });
+    resetTestDataDir(DATA_DIR);
   });
 
   it("a new thread has no model of its own and follows every change of its bot's model", () => {
@@ -253,7 +254,7 @@ describe("threadModelFallback", () => {
 
 describe("the cleanup marker", () => {
   beforeEach(() => {
-    rmSync(DATA_DIR, { recursive: true, force: true });
+    resetTestDataDir(DATA_DIR);
   });
 
   it("is written once the bots are saved", () => {

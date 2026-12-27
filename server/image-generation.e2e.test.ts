@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -54,7 +55,11 @@ async function withImageFixture(test: (f: ImageFixture) => Promise<void>) {
       api,
       typed: (path, body) => request(path, { method: "POST", body: JSON.stringify(body), headers: { origin: new URL(session.info.url).origin } }, session.info.url),
       configure: async (patch) => { await api("/api/config", patch, "PUT"); },
-      newBot: async (name) => botSchema.parse(await cli("new-bot", "--name", name)).bot,
+      newBot: async (name) => {
+        const bot = botSchema.parse(await cli("new-bot", "--name", name)).bot;
+        grantFixture(dataDir, { botId: bot.id }, ["mcp:agents:generate_image"]);
+        return bot;
+      },
       ask: async (bot, text) => {
         await cli("send", "--bot", bot.id, "--task", bot.activeTaskId, "--text", text);
         return waitSchema.parse(await cli("wait", "--bot", bot.id, "--task", bot.activeTaskId, "--timeout", "30")).status;

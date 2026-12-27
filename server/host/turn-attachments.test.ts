@@ -2,10 +2,21 @@ import { expect, it, vi } from "vitest";
 import { PERSON_STOPPED_TURN_NAME } from "../../shared/client-cancel.ts";
 import { failedTurnTool } from "../../shared/failed-turn.ts";
 import type { Message } from "../store.ts";
-import { landTurnFiles, parkedFilesKey, settleParkedFiles, takeParkedFiles } from "./turn-attachments.ts";
+import { hasTurnFiles, landTurnFiles, parkedFilesKey, settleParkedFiles, takeParkedFiles } from "./turn-attachments.ts";
 
 const image = { kind: "image" as const, path: "/a/one.png", mime: "image/png" };
 const note = { kind: "audio" as const, path: "/a/two.mp3", mime: "audio/mpeg", text: "  the token is sk-live-abc  " };
+
+it("counts attached and parked files only for this turn and excludes tool previews", () => {
+  const lines = [{ role: "bot", sentInTurn: "sent", attachments: [image] }] as Message[];
+  const store = { activePath: () => lines };
+  const parked = new Map([[parkedFilesKey("th", "pending"), [image]], [parkedFilesKey("th", "preview"), [{ ...image, fromTool: true as const }]]]);
+  expect(hasTurnFiles(parked, store, "th", "sent")).toBe(true);
+  expect(hasTurnFiles(parked, store, "th", "pending")).toBe(true);
+  expect(hasTurnFiles(parked, store, "th", "preview")).toBe(false);
+  expect(hasTurnFiles(parked, store, "th", "later")).toBe(false);
+});
+
 const redact = (text: string) => text.replace(/sk-live-\w+/, "[redacted]");
 
 it("lands every turn's voice notes with its images, their words kept as a redacted transcript", () => {

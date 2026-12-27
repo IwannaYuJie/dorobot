@@ -5,6 +5,10 @@ import { PASS, type RouteHandler } from "./table.ts";
 export const SESSION_STATS_PATH = /^\/api\/threads\/([\w-]+)\/stats$/;
 export const SESSION_STATS_RESET_PATH = /^\/api\/threads\/([\w-]+)\/stats\/reset$/;
 
+export function isSessionStatsRequest(method: string, path: string) {
+  return (method === "GET" && SESSION_STATS_PATH.test(path)) || (method === "POST" && SESSION_STATS_RESET_PATH.test(path));
+}
+
 export type SessionStatsOwner = { bot: string } | { group: string };
 
 interface SessionStatsRoutesDeps {

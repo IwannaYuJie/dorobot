@@ -1,4 +1,4 @@
-import { rmSync } from "node:fs";
+import { resetTestDataDir } from "../testing/cleanup.ts";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { DATA_DIR } from "../config.ts";
@@ -43,7 +43,7 @@ function fixture({ routineRun = false } = {}) {
 }
 
 describe("a conversation shown working with nothing running for it (server/host/idle-threads.ts)", () => {
-  beforeEach(() => rmSync(DATA_DIR, { recursive: true, force: true }));
+  beforeEach(() => resetTestDataDir(DATA_DIR));
 
   it("is freed by the person's Stop, though no turn ever started there", async () => {
     const { store, bot, thread, task, settled, released, drains, stop } = fixture();

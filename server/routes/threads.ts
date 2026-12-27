@@ -155,6 +155,7 @@ export function createThreadRoutes(deps: ThreadRouteDeps): RouteHandler {
       const around = url.searchParams.get("around");
       if (before && around) return json(res, 400, { error: "before and around cannot be combined" });
       const sanitizePage = <T extends { messages: unknown[] }>(page: T): T => {
+        if (!visible.everything) page = { ...page, messages: page.messages.filter(m => visible.message(m)) };
         if (auth.kind !== "session" || !auth.threadScope) return page;
         const sanitized = page.messages
           .map((item) => sanitizeThreadAccessMessage(item))
@@ -563,7 +564,8 @@ export function createThreadRoutes(deps: ThreadRouteDeps): RouteHandler {
       const currentVisible = visibleTo(viewerFor(current.auth));
       if (threadId && !currentVisible.thread(threadId)) return json(res, 404, { error: "no such conversation" });
       const hits = found
-        .filter((hit) => currentVisible.thread(hit.threadId))
+        .filter((hit) => currentVisible.thread(hit.threadId) &&
+          (currentVisible.everything || currentVisible.message(readMessage(hit.threadId, hit.messageId))))
         .slice(0, limit)
         .map((hit) => {
           const bot = store.botByThread(hit.threadId);

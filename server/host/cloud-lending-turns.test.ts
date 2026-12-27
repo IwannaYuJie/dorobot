@@ -133,6 +133,14 @@ describe("what a turn hears when it can't use the lent Mac (server/host/cloud-le
     expect(ONLY_THE_PERSON).toMatch(/a conversation you open yourself/u);
     expect(ONLY_THE_PERSON).toMatch(/another bot/u);
   });
+  it("keeps personal computers out of a team's clean owner conversation", () => {
+    const { host } = lending({ team: "Acme", lines: [own] });
+    const notice = "Acme's bots never use anyone's own computer; they use Acme's cloud computer.";
+    expect(host.cloudLendingRefusal(turn)).toBe("not-owner");
+    expect(host.cloudLendingRefusalNotice(turn)).toBe(notice);
+    expect(host.cloudLendingRefusalForBot(turn)).toBe(notice);
+  });
+
   it("on a team the bots have a computer to use, so nothing tells them to stop", () => {
     const { host } = lending({ team: "Acme", lines: [handedIn] });
     expect(host.cloudLendingRefusalForBot(turn)).toBe("Acme's bots never use anyone's own computer; they use Acme's cloud computer.");

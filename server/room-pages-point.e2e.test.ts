@@ -1,5 +1,6 @@
 // End-to-end on the fakes: in a room, the person points at part of a member's page and the pick goes to the bot that
 // made the page, as records in that bot's turn only. No model is called and no external service is reached.
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -25,7 +26,9 @@ it("sends a pick on a room page to the bot that made it, and to no other member"
   };
   const planPath = join(fixture.info.dataDir, "room-plan.json");
   const designer = (await cli("new-bot", "--name", "Designer")).bot;
+  grantFixture(fixture.info.dataDir, { botId: designer.id }, ["mcp:agents:show_html"]);
   const helper = (await cli("new-bot", "--name", "Helper")).bot;
+  grantFixture(fixture.info.dataDir, { botId: helper.id }, ["mcp:agents:show_html"]);
   const evidence = (botId: string) => (existsSync(`${planPath}.evidence.jsonl`) ? readFileSync(`${planPath}.evidence.jsonl`, "utf8").trim().split("\n").filter(Boolean) : [])
     .map((line) => JSON.parse(line)).filter((entry: any) => entry.botId === botId && entry.prompt !== undefined);
   const plan = (steps: Array<{ tool: string; arguments: unknown }>) =>

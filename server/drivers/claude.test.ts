@@ -518,6 +518,40 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(Object.keys(mcpConfig.mcpServers)).toEqual(["agents"]);
   });
 
+  it("keeps the observation helper with no selected MCP or native tools", async () => {
+    const dump = join(scratch, "hooks-only.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    await create("echo", { FAKE_CLAUDE_VERSION: "2.1.284" });
+    await instance.adapter.sendTurn({ threadId: "hooks-only", text: "Fixture", nativeAccess: [], toolScope: { allow: [] },
+      integrations: { hooks: { url: "http://127.0.0.1:1/hooks", token: "fixture" } } });
+    await recorder.until(e => e.type === "turn.completed");
+    const { argv, mcpConfig, settings } = JSON.parse(readFileSync(dump, "utf8"));
+    expect(argv).toContain("--strict-mcp-config");
+    expect(argv[argv.indexOf("--tools") + 1]).toBe("");
+    expect(argv).not.toContain("--allowedTools");
+    expect(mcpConfig.mcpServers).toEqual({});
+    expect(settings.hooks.PostToolUse).toHaveLength(1);
+  });
+
+  it.each([
+    { nativeAccess: [], tools: "" },
+    { nativeAccess: ["native:read", "native:command", "native:web"], tools: "Read,Glob,Grep,WebSearch" },
+  ])("keeps Ask and the restricted launch for guest tools '$tools'", async ({ nativeAccess, tools }) => {
+    const dump = join(scratch, "guest-scoped.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    await create("echo", { FAKE_CLAUDE_VERSION: "2.1.284" });
+    await instance.adapter.sendTurn({ threadId: "guest-scoped", text: "Fixture", approvalMode: "ask", guestConfined: true,
+      nativeAccess, toolScope: { allow: nativeAccess } });
+    await recorder.until(event => event.type === "turn.completed");
+    const { argv, mcpConfig } = JSON.parse(readFileSync(dump, "utf8"));
+    expect(argv).toContain("--restricted");
+    expect(argv[argv.indexOf("--tools") + 1]).toBe(tools);
+    expect(argv[argv.indexOf("--permission-mode") + 1]).toBe("default");
+    expect(argv[argv.indexOf("--permission-prompt-tool") + 1]).toBe("mcp__ogb__approve");
+    expect(Object.keys(mcpConfig.mcpServers)).toEqual(["ogb"]);
+    expect(JSON.parse(mcpConfig.mcpServers.ogb.env.OMB_PERMISSION_TOOL_SCOPE)).toEqual({ allow: nativeAccess });
+  });
+
   it("gates every eligible MCP mount while preserving guest and instance restrictions", async () => {
     const dump = join(scratch, "scope-mcp.json"); process.env.FAKE_CLAUDE_DUMP = dump;
     await create("echo", { FAKE_CLAUDE_VERSION: "2.1.284" }, { tools: ["Read"], disallowedTools: ["Write"] });

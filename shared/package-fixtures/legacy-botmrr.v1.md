@@ -7,7 +7,7 @@ tagline: Find and explain the signal.
 summary: A complete two-bot signal workflow.
 category: Research
 author:
-  name: DoroBot
+  name: OpenMausBot
 license: MIT
 outcomes:
   - Produce a concise signal brief.

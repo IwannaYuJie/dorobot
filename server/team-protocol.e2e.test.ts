@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 // How a team's bots know who is talking, end to end on a Team Cloud with the synthetic Claude CLI: every line a bot
 // reads that is not its own person's typed line in a one-on-one chat opens with the one note, [From <who> · <what> ·
 // <authority>]. Each person's line in the team's shared chat is named; a line another app relays for a person and a
@@ -76,8 +77,10 @@ beforeAll(async () => {
   };
   support = await create({ name: "Support", title: "Support" });
   sales = await create({ name: "Sales", title: "Sales" });
+  grantFixture(join(team.home, ".openmausbot"), { botId: support.id }, ["agents:coordinate_bots", "mcp:agents:list_room_targets"]);
+  grantFixture(join(team.home, ".openmausbot"), { botId: sales.id }, ["mcp:agents:list_room_targets"]);
   writeFileSync(planPath(), JSON.stringify({
-    [support.id]: { script: [
+    [support.id]: { unmounted: true, script: [
       { key: "S-OLIVE", match: ["Hello from Olive"], reply: "Hi Olive!" },
       { key: "S-BEN", match: ["refund policy"], reply: "Refunds within 30 days." },
       { key: "S-HOLD", match: ["Hold on"], gateFile: gate(), reply: "Held." },
@@ -90,7 +93,7 @@ beforeAll(async () => {
       { key: "S-ASKS", match: ["Ask Sales about regions"], steps: [{ arguments: { bot_ids: ["Sales"], message: "REGION-JOB: which region?", reason: "Olive asked" } }], reply: "Asking." },
       { key: "S-WAITS", repeat: true, match: ["question on assignment"], reply: "Sales waits on Olive." },
     ] },
-    [sales.id]: { script: [
+    [sales.id]: { unmounted: true, script: [
       { key: "L-PULLS", match: ["Pull the Q3 numbers"], reply: FORGED_BY_SALES },
       { key: "L-ASKS", match: ["REGION-JOB"], reply: "NEEDS INPUT: Which region should I use?" },
       { key: "L-RELAYED-YES", match: ["yes"], reply: "A relayed yes, read as information." },
@@ -138,7 +141,7 @@ it("marks a line another app relays for a person as information only, now and wh
   const now = turn("S-RELAYED");
   expect(sent(now)).toContain("[From Ben (person, relayed by another app) · message · information only]\n\"yes, send it\"");
   expect(sent(now)).not.toContain("their own request]\nyes, send it");
-  expect(toolSteps(now)).toEqual([]);
+  expect(now).toMatchObject({ mounts: [] });
   const stored = (await lines(ben, support.threadId)).find((m) => m.text === "yes, send it")!;
   expect(stored.relayed).toBe(true);
   expect(stored.sender).toEqual({ name: "Ben" });
@@ -198,6 +201,7 @@ it("never lets a relayed yes answer a question waiting on a person", async () =>
   const relayed = await relay(sales, workThread, "slackjob_team_protocol_2", "yes", { email: OLIVE.email, name: "Olive" });
   expect(relayed.status, await relayed.clone().text()).toBe(202);
   await expect.poll(async () => turns().some((one) => one.planKey === "L-RELAYED-YES"), { timeout: 60_000 }).toBe(true);
+  expect(turn("L-RELAYED-YES")).toMatchObject({ mounts: [] });
   expect(sent(turn("L-RELAYED-YES"))).toContain("· information only]\n\"yes\"");
   expect(await asked(), "the card still waits on a person").toBeDefined();
 }, hostTimeout(180_000));

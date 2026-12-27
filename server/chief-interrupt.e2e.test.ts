@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 // End-to-end verification of Chief-of-Staff interrupt_bot on the real server + scripted MCP agent:
 // 1. Flow A (mode="stop"): Chief aborts a managed specialist's running delegated task, receives a
 //    pre-interrupt progress snapshot, does NOT trigger the user Stop lock, immediately re-dispatches
@@ -24,6 +25,7 @@ it("Flow A (mode=stop): aborts delegated task, returns snapshot, allows immediat
   try {
     const chief = (await cli("new-bot", "--name", "ChiefLead")).bot;
     const spec = (await cli("new-bot", "--name", "SpecWorker")).bot;
+    grantFixture(session.info.dataDir, { botId: spec.id }, ["mcp:agents:list_room_targets"]);
     await api(`/api/bots/${chief.id}`, { method: "PATCH", body: JSON.stringify({ chiefOfStaff: true }) });
 
     const planPath = join(session.info.dataDir, "room-plan.json");
@@ -160,6 +162,7 @@ it("Flow B (mode=intervene): aborts and immediately redirects specialist in a si
   try {
     const chief = (await cli("new-bot", "--name", "ChiefLead")).bot;
     const spec = (await cli("new-bot", "--name", "SpecWorker")).bot;
+    grantFixture(session.info.dataDir, { botId: spec.id }, ["mcp:agents:list_room_targets"]);
     await api(`/api/bots/${chief.id}`, { method: "PATCH", body: JSON.stringify({ chiefOfStaff: true }) });
 
     const planPath = join(session.info.dataDir, "room-plan.json");
@@ -251,7 +254,9 @@ it("Authority boundaries: non-Chief peer hidden/403 & user 1:1 direct chat stric
   try {
     const chief = (await cli("new-bot", "--name", "ChiefLead")).bot;
     const peerA = (await cli("new-bot", "--name", "PeerA")).bot;
+    grantFixture(session.info.dataDir, { botId: peerA.id }, ["mcp:agents:list_room_targets"]);
     const peerB = (await cli("new-bot", "--name", "PeerB")).bot;
+    grantFixture(session.info.dataDir, { botId: peerB.id }, ["mcp:agents:list_room_targets"]);
     await api(`/api/bots/${chief.id}`, { method: "PATCH", body: JSON.stringify({ chiefOfStaff: true }) });
 
     const planPath = join(session.info.dataDir, "room-plan.json");

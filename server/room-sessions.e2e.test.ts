@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 // Room sessions end to end, through the isolated launcher and the
 // repository's fake Claude: what each room turn's engine was launched with
 // and the exact text it received, counted by unique sentinels.
@@ -45,7 +46,7 @@ async function build(session: Awaited<ReturnType<typeof launchVerificationServer
   const { url, dataDir } = session.info;
   const control = (...args: string[]) => runControlOmb([...args, "--url", url]) as Promise<any>;
   const api = async (method: string, path: string, body?: unknown) => {
-    const response = await fetch(url + path, { method, headers: { "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    const response = await fetch(url + path, { method, headers: { "content-type": "application/json", origin: url }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     return { status: response.status, body: await response.json().catch(() => null) as any };
   };
   const planPath = join(dataDir, "room-plan.json");
@@ -67,8 +68,9 @@ async function build(session: Awaited<ReturnType<typeof launchVerificationServer
     'const modes = Object.fromEntries(modeNow().split(",").filter(Boolean).map((part) => part.includes("=") ? part.split("=") : ["any", part]));',
     'const mode = (after("--resume") ? modes.resume : modes.fresh) ?? modes.any;',
     "if (mode) process.env.FAKE_CLAUDE_MODE = mode;",
-    "let botId = null;",
-    'try { for (const s of Object.values(JSON.parse(readFileSync(after("--mcp-config"), "utf8")).mcpServers ?? {})) botId = s?.env?.OMB_BOT_ID ?? botId; } catch {}',
+    'import { basename, dirname } from "node:path";',
+    "let botId = basename(process.cwd());",
+    'try { for (const s of Object.values(JSON.parse(readFileSync(after("--mcp-config"), "utf8")).mcpServers ?? {})) botId = s?.env?.OMB_BOT_ID ?? JSON.parse(s?.env?.OMB_GATE_UPSTREAM ?? "{}").env?.OMB_BOT_ID ?? botId; } catch {}',
     // every prompt a bot's engine consumed, for a fake that runs without the room plan
     `if (botId) process.env.FAKE_CLAUDE_PROMPTS = ${JSON.stringify(join(dataDir, "consumed-"))} + botId + ".jsonl";`,
     'if (after("--resume") || after("--session-id")) {',
@@ -109,7 +111,8 @@ async function build(session: Awaited<ReturnType<typeof launchVerificationServer
     roomSessions: async (on: boolean) => expect((await api("PATCH", "/api/config", { context: { roomSessions: on } })).status).toBe(200),
     /** What the member replies on its next turn (and every one after). */
     replies(botId: string, reply: string, more: Record<string, unknown> = {}) {
-      plan[botId] = { reply, ...more };
+      if (more.steps) grantFixture(dataDir, { botId }, ["mcp:agents:post_to_room"]);
+      plan[botId] = { unmounted: true, reply, ...more };
       save();
     },
     /** Send one line to the room and wait for the round to end. */
@@ -165,6 +168,7 @@ it("leaves a room turn exactly as it was while the setting is off", () => fixtur
   await f.send(bay, "@Editor Trim the middle. CHARLIE_1");
 
   const [first, second] = f.turns(editor.id);
+  expect([first, second]).toMatchObject([{ mounts: [] }, { mounts: [] }]);
   // Every turn carries the room's recent transcript, the second on top of
   // the warm session that already holds the first: main's behaviour.
   expect(f.text(first)).toBe(`${PERSON}: "@Editor Cut the intro. ALPHA_1"\n\n(Reply to the conversation above as Editor.)`);
@@ -343,7 +347,7 @@ it("gives a member a line posted while its turn ran once, in its next turn, unde
   await f.send(bay, "@Editor Trim the middle. CHARLIE_5", null);
   await expect.poll(() => existsSync(f.gate("editor-ready")), { timeout: 20_000 }).toBe(true);
   f.replies(writer.id, "Posted.", { steps: [{ tool: "post_to_room", arguments: { group_id: bay.id, message: "Deploy status: green. POSTED_5" } }] });
-  await f.control("send", "--bot", writer.id, "--text", "Post the deploy status in the Edit bay room.");
+  expect((await f.api("POST", `/api/bots/${writer.id}/messages`, { text: "Post the deploy status in the Edit bay room." })).status).toBe(202);
   expect(await f.control("wait", "--bot", writer.id, "--timeout", "40")).toMatchObject({ status: "settled" });
   expect((await f.messages(bay.activeTaskId)).filter((message) => message.peerPost).map((message) => message.text)).toEqual(["Deploy status: green. POSTED_5"]);
   f.open(f.gate("editor"));

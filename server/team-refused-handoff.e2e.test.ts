@@ -6,6 +6,7 @@ import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchCloudSendFixture, type CloudSendFixture, type CloudTeamFixture } from "../scripts/testing/cloud-send-fixture.ts";
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { hostTimeout } from "./testing/host-timeout.ts";
 
 const OWNER = { email: "olive@acme.test", role: "owner" as const }, MEMBER = { email: "mara@acme.test", role: "member" as const };
@@ -28,15 +29,18 @@ const make = async (name: string, access: unknown) => {
 async function runRoutine(token: string, bot: Bot, name: string, calls: unknown[]) {
   const made = await team.as(token, "POST", "/api/routines", { name, prompt: "Send today's numbers on.", botId: bot.id, schedule: { type: "interval", everyMinutes: 1440, anchorAt: Date.now() + 86_400_000 } });
   expect(made.status, JSON.stringify(made.body)).toBe(201);
-  script(calls);
-  const ran = await team.as(token, "POST", `/api/routines/${made.body.routine.id}/run`);
-  const end = Date.now() + 90_000;
-  for (;;) {
-    const run = ((await team.as(token, "GET", "/api/routines")).body.runs as Array<{ id: string; status: string; error?: string; partial?: boolean; threadId?: string }>).find((candidate) => candidate.id === ran.body.run.id);
-    if (run && ["completed", "failed"].includes(run.status)) return run;
-    if (Date.now() > end) throw new Error(`the run did not end: ${JSON.stringify(run)}`);
-    await sleep(200);
-  }
+  const restore = grantFixture(join(team.home, ".openmausbot"), { routineId: made.body.routine.id }, ["mcp:agents:coordinate_bots"]);
+  try {
+    script(calls);
+    const ran = await team.as(token, "POST", `/api/routines/${made.body.routine.id}/run`);
+    const end = Date.now() + 90_000;
+    for (;;) {
+      const run = ((await team.as(token, "GET", "/api/routines")).body.runs as Array<{ id: string; status: string; error?: string; partial?: boolean; threadId?: string }>).find((candidate) => candidate.id === ran.body.run.id);
+      if (run && ["completed", "failed"].includes(run.status)) return run;
+      if (Date.now() > end) throw new Error(`the run did not end: ${JSON.stringify(run)}`);
+      await sleep(200);
+    }
+  } finally { restore(); }
 }
 const inbox = async (token: string) => ((await team.as(token, "GET", "/api/inbox")).body.rows ?? []) as Array<{ kind: string; text: string }>;
 const lines = async (token: string, threadId: string) => ((await team.as(token, "GET", `/api/threads/${threadId}/messages?limit=200`)).body.messages ?? []) as Array<{ role: string; text?: string }>;

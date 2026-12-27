@@ -5,6 +5,7 @@ import { createInterface } from "node:readline";
 import { expect, it } from "vitest";
 import { launchVerificationServer, runControlOmb } from "../scripts/control-omb.ts";
 import { waitForExit } from "./testing/cleanup.ts";
+import { setBotAccess } from "./host/turn-access.ts";
 
 it("bounds a real roster, retrieves its tail, isolates owners and expires stopped capabilities", async () => {
   const fixture = await launchVerificationServer({ FAKE_CLAUDE_MODE: "hang" });
@@ -23,11 +24,14 @@ it("bounds a real roster, retrieves its tail, isolates owners and expires stoppe
   };
   const dumpFile = join(fixture.info.dataDir, "fake-claude-dump.json");
   const held = async (bot: any, threadId = bot.activeTaskId) => {
+    setBotAccess(join(fixture.info.dataDir, "turn-access.json"), true, { action: "set", bot_id: bot.id,
+      access: { allow: ["mcp:agents:list_bots", "mcp:agents:tool_result_read"] } });
     rmSync(dumpFile, { force: true });
     await cli("send", "--bot", bot.id, "--task", threadId, "--text", "Hold this isolated verification turn open.");
     await expect.poll(() => existsSync(dumpFile), { timeout: 15_000 }).toBe(true);
     const mounted = JSON.parse(readFileSync(dumpFile, "utf8")).mcpConfig.mcpServers.agents;
-    expect(mounted.env.OMB_THREAD_ID).toBe(threadId);
+    const upstream = JSON.parse(mounted.env.OMB_GATE_UPSTREAM).env;
+    expect(upstream.OMB_THREAD_ID).toBe(threadId);
     const proxy = spawn(mounted.command, mounted.args, { cwd: process.cwd(),
       env: { ...mounted.env, PATH: process.env.PATH, HOME: fixture.info.dataDir }, stdio: ["pipe", "pipe", "pipe"] });
     proxies.push(proxy);
@@ -46,7 +50,7 @@ it("bounds a real roster, retrieves its tail, isolates owners and expires stoppe
       proxy.stdin!.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
     });
     await rpc("initialize", { protocolVersion: "2024-11-05" });
-    return { token: mounted.env.OMB_COMMS_TOKEN as string,
+    return { token: upstream.OMB_COMMS_TOKEN as string,
       tool: async (name: string, args = {}) => (await rpc("tools/call", { name, arguments: args })).result };
   };
   try {

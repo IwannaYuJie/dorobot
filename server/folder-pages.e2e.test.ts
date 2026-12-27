@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 // End-to-end on the fakes: a scripted bot shows a dashboard folder (index.html, a script and a Parquet file) inline,
 // its frame's files load through the token route with no sign-in, another bot can't show that folder, and publishing the
 // folder gives the same card its link. One loopback stub stands in for the pages service; no model is called.
@@ -64,6 +65,7 @@ it("shows a dashboard folder inline, serves its Parquet to the frame by token on
     return evidence(bot.id).at(-1).evidence.filter((entry: any) => entry.step).map((entry: any) => entry.response.result.content[0].text as string);
   };
   const analyst = (await cli("new-bot", "--name", "Analyst")).bot;
+  grantFixture(fixture.info.dataDir, { botId: analyst.id }, ["mcp:agents:show_html", "mcp:agents:publish_page"]);
   const dash = join(fixture.info.dataDir, "workspaces", analyst.id, "dash");
   mkdirSync(dash, { recursive: true });
   writeFileSync(join(dash, "index.html"), "<!doctype html><h1>Sales</h1><script src=\"app.js\"></script>");
@@ -97,6 +99,7 @@ it("shows a dashboard folder inline, serves its Parquet to the frame by token on
   expect((await realFetch(`${base.replace(/\/api\/page-files\/[^/]+\//, `/api/page-files/${"A".repeat(43)}/`)}data.parquet`)).status).toBe(404);
 
   const other = (await cli("new-bot", "--name", "Other")).bot;
+  grantFixture(fixture.info.dataDir, { botId: other.id }, ["mcp:agents:show_html"]);
   writeFileSync(planPath, JSON.stringify({ [other.id]: { steps: [{ tool: "show_html", arguments: { path: dash, title: "Not mine" }, expectError: true }], reply: "No." } }));
   await cli("send", "--bot", other.id, "--task", other.activeTaskId, "--text", "Show me their dashboard.");
   expect((await cli("wait", "--bot", other.id, "--task", other.activeTaskId, "--timeout", "30")).status).toBe("settled");
@@ -125,6 +128,7 @@ it("streams a folder's video to the card by byte range, leaves it out of a publi
     return reply(bot.id);
   };
   const bot = (await cli("new-bot", "--name", "Film")).bot;
+  grantFixture(fixture.info.dataDir, { botId: bot.id }, ["mcp:agents:show_html", "mcp:agents:publish_page"]);
   const folder = join(fixture.info.dataDir, "workspaces", bot.id, "film");
   const movie = randomBytes(3 * 1024 * 1024);
   mkdirSync(folder, { recursive: true });

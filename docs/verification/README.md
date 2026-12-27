@@ -6,6 +6,15 @@ tools in `scripts/mcp-server.ts`, so verification uses the same URL
 validation, task pinning, bounded transcripts, wait states, and redaction as
 external MCP clients and scripts.
 
+## Running server tests
+
+Run `node scripts/run-vitest.mjs run server/person-replies.test.ts server/setup-request.test.ts`
+from the repository root. From another directory, use the absolute path to that
+checkout's script. It starts Vitest in the checkout and clears inherited server
+data paths before loading the suite. Each test file gets a temporary home.
+A data directory error means the test setup or temporary path needs checking.
+Keep the test data separate from any installed server.
+
 ## Launch
 
 Start a fixture in one terminal:

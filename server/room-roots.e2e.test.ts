@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,14 +16,14 @@ import { ownTurnText } from "./testing/room-handoff-agent.ts";
 import { withAnswer } from "./testing/your-computer.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
-const RERUN_NOTE = "OpenMausBot restarted while your previous turn here was running";
+const RERUN_NOTE = "DoroBot restarted while your previous turn here was running";
 const RERUN_CHIP = "Resuming after a restart";
-const SECRET_PROVIDED = "OpenMausBot credential update: the user securely provided";
+const SECRET_PROVIDED = "DoroBot credential update: the user securely provided";
 const SEAT_FREE = "the computer this conversation waited for is free again";
-const INTERRUPTED_OUTWARD = "Interrupted by an OpenMausBot restart after it already";
+const INTERRUPTED_OUTWARD = "Interrupted by a DoroBot restart after it already";
 const SETTLED = "Your downstream room requests have settled.";
 const GOAL_RUN_ENDED = "The goal run this step belonged to ended with the restart.";
-const INTERRUPTED_LINE = "turn interrupted — OpenMausBot restarted";
+const INTERRUPTED_LINE = "turn interrupted — DoroBot restarted";
 
 const jsonl = (path: string): any[] => existsSync(path)
   ? readFileSync(path, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
@@ -87,6 +88,7 @@ async function scenario(test: (f: any) => Promise<void>, options: { fake?: Recor
     const planPath = join(dataDir, "room-plan.json");
     const plan: Record<string, { script: unknown[] }> = { [clive.id]: { script: [] } };
     const script = (botId: string, ...entries: unknown[]) => {
+      grantFixture(dataDir, { botId }, ["mcp:agents:list_room_targets", "agents:coordinate_bots", "mcp:agents:request_credential"]);
       (plan[botId] ??= { script: [] }).script.push(...entries);
       writeFileSync(planPath, JSON.stringify(plan));
     };
@@ -176,7 +178,7 @@ it("R1 runs each responder of a person's room message as a root in the room thre
   expect(f.turns().map((record: any) => record.planKey).sort()).toEqual(["C0", "M0"]);
 }), hostTimeout(60_000));
 
-it("R2 a member's coordinate_bots reuses its turn's root, and a Chief's Full reaches the teammate's row and turn", () => scenario(async (f) => {
+it("R2 a member's coordinate_bots reuses its turn's root, and Full assignments keep both room turns scoped", () => scenario(async (f) => {
   const mira = await f.bot("Mira", "Engineering");
   expect((await f.api("PATCH", `/api/bots/${f.clive.id}`, { chiefOfStaff: true, managedSections: ["Engineering"], acknowledgePeerScope: true })).status).toBe(200);
   // Full on the Chief is the operator's grant, seeded on the stored record while the server is down.
@@ -203,8 +205,11 @@ it("R2 a member's coordinate_bots reuses its turn's root, and a Chief's Full rea
     assignee: { botId: mira.id, destination: { kind: "room_thread", groupId: room.id, threadId: room.threadId } },
     requester: { kind: "bot_turn", botId: f.clive.id, threadId: room.threadId, chief: true } });
   expect(f.db().events.find((event: any) => event.assignmentId === child.id && event.kind === "started")?.detail).toContain("level full");
-  expect(f.turn("C0").permissionMode).toBe("bypassPermissions");
-  expect(f.turn("M0").permissionMode).toBe("bypassPermissions");
+  for (const key of ["C0", "M0", "C1"]) {
+    const turn = f.turn(key);
+    expect(turn.permissionMode).toBe("dontAsk");
+    for (const name of ["composio", "computer", "phone"]) expect(turn.mounts).not.toContain(name);
+  }
   expect(f.turns().map((record: any) => record.planKey)).toEqual(["C0", "M0", "C1"]);
   expect(nothingLive(f)).toEqual([]);
 }), hostTimeout(120_000));
@@ -285,7 +290,7 @@ it("R4 Stop in the room cancels the parked root and stops the card; providing af
 
 // The host desktop fallback exists on macOS and Windows only.
 const itHost = process.platform === "linux" ? it.skip : it;
-itHost("R5 queues a member's root on the computer seat at the wait ceiling, FIFO with a direct root, and continues it when the seat frees", async () => {
+itHost("R5 parks and continues the direct waiter while a local room member runs without the computer", async () => {
   const CEILING_MS = 1_500;
   const home = mkdtempSync(join(tmpdir(), "omb-room-roots-seat-"));
   const data = join(home, "data");
@@ -337,7 +342,7 @@ itHost("R5 queues a member's root on the computer seat at the wait ceiling, FIFO
     writeFileSync(join(home, "user-data", "cua-connection.json"), JSON.stringify({
       mode: "embedded", status: "ready", socketPath: join(home, "cua.sock"), mcpCommand: "/fixture/cua-driver", mcpArgs: ["mcp"], mcpEnv: {},
     }), { mode: 0o600 });
-    writeFileSync(join(data, "config.json"), JSON.stringify({ instances: { claude: {
+    writeFileSync(join(data, "config.json"), JSON.stringify({ signIn: { members: ["member@fixture.test"] }, instances: { claude: {
       driver: "claudeAgent", config: { cli: join(ROOT, "server/testing/fake-claude-cli.ts") },
       environment: { FAKE_CLAUDE_MODE: "slow", FAKE_CLAUDE_DUMP: dumpFile, FAKE_CLAUDE_SLOW_FINISH_GATE: finishFile },
     } } }));
@@ -360,13 +365,15 @@ itHost("R5 queues a member's root on the computer seat at the wait ceiling, FIFO
     }, Boolean);
 
     const { bot: holder } = await apiOk("POST", "/api/bots", { name: "Seat Holder", settings: { approvalMode: "ask" } });
-    const { task: held } = await apiOk("POST", `/api/bots/${holder.id}/tasks`, {});
+    await apiOk("PATCH", `/api/bots/${holder.id}`, { chiefOfStaff: true, acknowledgePeerScope: true, approvalMode: "ask", applyToAllThreads: true });
+    const held = { threadId: holder.threadId };
     await apiOk("POST", `/api/bots/${holder.id}/messages`, { text: "Hold the screen slowly.", threadId: held.threadId });
     await until(() => taskOf(holder.id, held.threadId), (task) => task?.busy === true);
     // Below Full access (these bots ask), the person is asked once before each turn first uses their computer.
     expect(await withAnswer(base, held.threadId, gate(await dumpFor(holder.id)))).toEqual({ held: false, helpOpen: false });
     const { bot: waiter } = await apiOk("POST", "/api/bots", { name: "Seat Waiter", settings: { approvalMode: "ask" } });
-    const { task: wait } = await apiOk("POST", `/api/bots/${waiter.id}/tasks`, {});
+    await apiOk("PATCH", `/api/bots/${waiter.id}`, { chiefOfStaff: true, acknowledgePeerScope: true, approvalMode: "ask", applyToAllThreads: true });
+    const wait = { threadId: waiter.threadId };
     await apiOk("POST", `/api/bots/${waiter.id}/messages`, { text: "R5-DIRECT: use the screen too.", threadId: wait.threadId });
     await until(() => taskOf(waiter.id, wait.threadId), (task) => task?.busy === true);
     expect((await withAnswer(base, wait.threadId, gate(await dumpFor(waiter.id)))).held).toBe(true);
@@ -374,47 +381,40 @@ itHost("R5 queues a member's root on the computer seat at the wait ceiling, FIFO
     expect(direct).toMatchObject({ status: "queued", continuation: { note: expect.stringContaining(SEAT_FREE), count: 1 } });
     rmSync(dumpFile, { force: true });
     const { bot: member } = await apiOk("POST", "/api/bots", { name: "Seat Member" });
-    // A room turn reaches a desktop only through the member's own setting (no Auto fallback in a room).
     await apiOk("PATCH", `/api/bots/${member.id}`, { computer: "local" });
     const { group: room } = await apiOk("POST", "/api/groups", { name: "Screen room", memberIds: [member.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: member.id } } });
     await apiOk("POST", `/api/groups/${room.id}/messages`, { text: "R5-ROOM: use the screen in the room.", threadId: room.threadId });
     await until(() => botOf(member.id), (bot) => bot?.busy === true);
-    const memberLaunch = await dumpFor(member.id).catch(async (error) => {
-      throw new Error(`${error instanceof Error ? error.message : String(error)}\nroom chat: ${JSON.stringify((await chat(room.threadId)).map((message) => [message.kind, message.from?.name, chipText(message)]))}`);
-    });
-    expect((await gate(memberLaunch)).held).toBe(true);
-    const root = (await until(() => rootIn(room.threadId), (row) => row?.status === "queued"))!;
-    expect(root).toMatchObject({ status: "queued", executions: 1, continuation: { note: expect.stringContaining(SEAT_FREE), count: 1 },
+    expect((await botOf(member.id)).computer).toBe("local");
+    const launch = await until(() => {
+      try { return JSON.parse(readFileSync(dumpFile, "utf8")); } catch { return null; }
+    }, (sent) => JSON.stringify(sent?.prompt ?? "").includes("R5-ROOM"));
+    expect(launch.mcpConfig?.mcpServers?.computer).toBeUndefined();
+    const root = rootIn(room.threadId)!;
+    expect(root).toMatchObject({ status: "running", executions: 1,
       assignee: { botId: member.id, destination: { kind: "room_thread", groupId: room.id, threadId: room.threadId } } });
-    expect(eventsOf(root.id)).toContain("continued");
     expect(root.createdAt).toBeGreaterThan(direct.createdAt);
-    await until(() => botOf(member.id), (bot) => bot?.busy === false);
-    const parkedChip = (await chat(room.threadId)).find((message) => chipText(message).includes("Parked — it continues automatically when the computer is free"));
-    expect(parkedChip, JSON.stringify((await chat(room.threadId)).map(chipText))).toBeDefined();
-    expect(chipText(parkedChip)).toContain("Seat Holder");
-    expect((await roomOf(room.id)).busyBotId).toBeNull();
     await new Promise((resolve) => setTimeout(resolve, 1_500));
-    expect([rootIn(wait.threadId)!.status, rootIn(room.threadId)!.status]).toEqual(["queued", "queued"]);
+    expect([rootIn(wait.threadId)!.status, rootIn(room.threadId)!.status]).toEqual(["queued", "running"]);
+    expect((await taskOf(holder.id, held.threadId)).busy).toBe(true);
+    expect((await taskOf(waiter.id, wait.threadId)).activity).toBe("parked.computer");
+    const parked = (await chat(wait.threadId)).filter((message) => chipText(message).includes("Parked — it continues automatically when the computer is free"));
+    expect(parked).toHaveLength(1);
+    expect(chipText(parked[0])).toContain("Seat Holder");
     for (const id of [direct.id, root.id]) expect(eventsOf(id).filter((kind) => ["settled", "cancelled", "budget", "refused"].includes(kind))).toEqual([]);
     writeFileSync(finishFile, "finish");
     await until(() => taskOf(holder.id, held.threadId), (task) => task?.busy === false);
     const continuedDirect = await until(() => rootIn(wait.threadId), (row) => row?.status === "completed", 45_000);
-    expect(continuedDirect).toMatchObject({ status: "completed", outcome: "done", executions: 2 });
-    const continuedRoom = await until(() => rootIn(room.threadId), (row) => row?.status === "completed", 45_000);
-    expect(continuedRoom).toMatchObject({ id: root.id, status: "completed", outcome: "done", executions: 2 });
-    expect(eventsOf(root.id)).toEqual(expect.arrayContaining(["started", "continued", "started", "settled"]));
-    const events = readRuntimeDb(data).events;
-    const secondStart = (id: string) => events.findIndex((event, index) => event.assignmentId === id && event.kind === "started"
-      && events.slice(0, index).some((prior) => prior.assignmentId === id && prior.kind === "started"));
-    expect(secondStart(direct.id)).toBeGreaterThan(-1);
-    expect(secondStart(direct.id)).toBeLessThan(secondStart(root.id));
-    // Read from the transcript, not the fake's launch dump: the dump keeps only the latest launch, and the continuations launch in parallel.
+    expect(continuedDirect).toMatchObject({ id: direct.id, status: "completed", outcome: "done", executions: 2 });
+    expect(eventsOf(direct.id).filter(kind => ["started", "continued", "settled"].includes(kind))).toEqual(["started", "continued", "started", "settled"]);
+    expect(JSON.stringify((await dumpFor(waiter.id)).prompt)).toContain(SEAT_FREE);
+    const completedRoom = await until(() => rootIn(room.threadId), (row) => row?.status === "completed", 45_000);
+    expect(completedRoom).toMatchObject({ id: root.id, status: "completed", outcome: "done", executions: 1 });
+    expect(eventsOf(root.id)).not.toContain("continued");
     const rows = await chat(room.threadId);
     const replies = rows.filter((message) => message.role === "bot" && message.kind === "text" && message.from?.botId === member.id);
-    const shown = JSON.stringify(rows.map((message) => [message.kind, message.from?.name, message.turnId, chipText(message).slice(0, 80)]));
-    expect(new Set(replies.map((message) => message.turnId)).size, shown).toBe(2);
-    expect(replies.some((message) => String(message.text).includes(SEAT_FREE)), shown).toBe(true);
-    expect(rows.filter((message) => chipText(message).includes("Parked — it continues automatically")).length).toBe(1);
+    expect(new Set(replies.map((message) => message.turnId)).size).toBe(1);
+    expect(rows.some((message) => chipText(message).includes("Parked — it continues automatically"))).toBe(false);
     await until(() => roomOf(room.id), (group) => group?.working === false && group.busyBotId === null);
     await until(() => botOf(member.id), (bot) => bot?.busy === false);
   } finally {
@@ -534,6 +534,9 @@ it("R7 a goal step the watchdog stops after it posted a credential card fails as
   const card = (await messages()).find((message) => message.kind === "secret")!;
   const step = f.roomRoots(room.threadId)[0];
   expect(step).toMatchObject({ status: "running", goalRunId: expect.any(String) });
+  const chief = (await f.bots()).find((bot: any) => bot.chiefOfStaff);
+  await expect.poll(() => f.roots().filter((row: Row) => row.assignee.botId === chief.id).map((row: Row) => row.status),
+    { timeout: 15_000 }).toEqual(["completed"]);
   writeFileSync(join(f.dataDir, "stall-turns"), "now");
   try { await expect.poll(() => f.roomRoots(room.threadId)[0]?.status, { timeout: 20_000 }).toBe("failed"); } finally { rmSync(join(f.dataDir, "stall-turns"), { force: true }); }
   expect(f.roomRoots(room.threadId)[0]).toMatchObject({ id: step.id, status: "failed", outcome: "stalled", executions: 1 });
@@ -542,7 +545,7 @@ it("R7 a goal step the watchdog stops after it posted a credential card fails as
   // The run retries a stalled step once: that attempt ends without a decision, and so does the run.
   f.open("step");
   await expect.poll(async () => (await messages()).find((message) => message.kind === "goal.run")?.goalRun?.status, { timeout: 30_000 }).not.toBe("working");
-  expect(nothingLive(f)).toEqual([]);
+  await expect.poll(() => nothingLive(f), { timeout: 15_000 }).toEqual([]);
 }, { fake: { OMB_TEST_STALL_CLOCK: "1" } }), hostTimeout(60_000));
 
 it("R8 runs a chained @mention as a root of its own, with the hop recorded", () => scenario(async (f) => {

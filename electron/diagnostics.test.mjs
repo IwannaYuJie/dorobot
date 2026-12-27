@@ -26,6 +26,9 @@ describe("credential env parity with server/credential-env.ts", () => {
     expect(match).not.toBeNull();
     const names = [...match[1].matchAll(/"([A-Z0-9_]+)"/g)].map((m) => m[1]);
     expect(CREDENTIAL_ENV_NAMES).toEqual(names);
+    for (const name of ["AGENT_DATA_DIR", "OMB_DATA_DIR", "OPENMAUSBOT_HOME"]) {
+      expect(redactSecretsInLine(`${name}=/private/fixture/state`)).not.toContain("/private/fixture/state");
+    }
   });
 });
 

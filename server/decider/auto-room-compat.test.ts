@@ -1,4 +1,5 @@
-import { readFileSync, rmSync } from "node:fs";
+import { resetTestDataDir } from "../testing/cleanup.ts";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { beforeEach, describe, expect, it } from "vitest";
@@ -92,7 +93,7 @@ describe("packages", () => {
 });
 
 describe("team backups", () => {
-  beforeEach(() => rmSync(DATA_DIR, { recursive: true, force: true }));
+  beforeEach(() => resetTestDataDir(DATA_DIR));
 
   const setup = (defaultResponder: GroupRecord["defaultResponder"]) => {
     const store = new Store(() => ({ instanceId: "fixture", model: "fixture-model" }));

@@ -3,7 +3,7 @@
 // and, on a bot that asks before acting, a call that stops at the approval nobody outside may give.
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync, realpathSync } from "node:fs";
 import { connect, type Socket } from "node:net";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -115,7 +115,7 @@ it.each(["ask", "full", "auto"])("a bot at %s stops at the approval: nothing ans
   expect(JSON.stringify(launch.systemPrompt)).toContain("through this bot's API");
   // Whatever the bot's own level: confined, and no tool of OpenMausBot's, so it can start, schedule or change nothing.
   expect(launch.argv).toContain("--restricted");
-  expect(launch.argv[launch.argv.indexOf("--tools") + 1]).toBe("Read,Grep,Glob,Edit,Write,WebSearch");
+  expect(launch.argv[launch.argv.indexOf("--tools") + 1]).toBe("");
   expect(Object.keys(launch.mcpConfig.mcpServers)).toEqual(["ogb"]);
   socket = connect(launch.mcpConfig.mcpServers.ogb.args.at(-1));
   await new Promise<void>((resolve, reject) => { socket!.once("connect", resolve); socket!.once("error", reject); });
@@ -185,6 +185,7 @@ it("tells the model nothing about the person or their work, works in no folder o
   mkdirSync(project, { recursive: true });
   const bot = (await runControlOmb(["new-bot", "--name", "Fenced", "--url", url]) as any).bot;
   await api("PATCH", `/api/bots/${bot.id}`, { approvalMode: "full", applyToAllThreads: true, cwd: project, soul: "Answer in one line, standing-instruction-marker." });
+  writeFileSync(join(dataDir, "turn-access.json"), JSON.stringify({ bot_id: { [bot.id]: { allow: ["mcp:agents:list_bots", "mcp:data:*"] } } }));
   await api("PATCH", "/api/config", { profile: { name: "Ada", aboutMe: "about-the-person-marker" } });
   const read = () => JSON.parse(readFileSync(join(dataDir, "fake-claude-dump.json"), "utf8"));
 

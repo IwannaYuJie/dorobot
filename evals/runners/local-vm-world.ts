@@ -97,7 +97,8 @@ export class LocalVmWorld extends BaseWorld {
       const created = await this.api.post("/api/bots", { name: bot.name });
       if (created.status >= 300) throw new Error("bot create failed: " + JSON.stringify(created.body));
       this.bots.set(bot.key, { id: created.body.bot.id, threadId: created.body.bot.threadId });
-      const patch: Record<string, unknown> = {};
+      // The computer belongs to an owner's main chat. Keep simultaneous holders in separate sections.
+      const patch: Record<string, unknown> = { section: created.body.bot.id, chiefOfStaff: true };
       if (bot.computer !== undefined) patch.computer = bot.computer;
       if (bot.browser !== undefined) patch.browser = bot.browser;
       if (Object.keys(patch).length > 0) {

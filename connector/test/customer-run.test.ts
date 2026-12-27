@@ -306,7 +306,7 @@ describe("a customer-run server: the home its owner installed", () => {
   it("attaches to the Compose install, and says in plain words why it cannot when there is none or it was built here", async () => {
     const fixture = await server();
     expect(await standaloneServerPresent(fixture.docker)).toBe(false);
-    expect(await findInstall(fixture.docker)).toEqual({ ok: false, why: "MausBot is not installed on this server yet. Install it first with the server's install command, then connect it." });
+    expect(await findInstall(fixture.docker)).toEqual({ ok: false, why: "DoroBot is not installed on this server yet. Install it first with the server's install command, then connect it." });
     await fixture.install();
     expect(await standaloneServerPresent(fixture.docker)).toBe(true);
     expect(await findInstall(fixture.docker)).toMatchObject({ ok: true, install: { dataDir: fixture.dataDir } });
@@ -318,10 +318,10 @@ describe("a customer-run server: the home its owner installed", () => {
   it("will not be enrolled as a server MausBot runs where its owner's MausBot is already installed: that would start a second one", async () => {
     const fixture = await server();
     expect(await enrolmentRefusal("operated", fixture.docker)).toBeNull();
-    expect(await enrolmentRefusal("customer-run", fixture.docker)).toContain("MausBot is not installed on this server yet.");
+    expect(await enrolmentRefusal("customer-run", fixture.docker)).toContain("DoroBot is not installed on this server yet.");
     await fixture.install();
     expect(await enrolmentRefusal("operated", fixture.docker)).toBe(
-      "MausBot already runs on this server, installed by its owner. Connecting it this way would start a second MausBot beside it. Run the install command again and it connects the one that is here, keeping its data.",
+      "DoroBot already runs on this server, installed by its owner. Connecting it this way would start a second DoroBot beside it. Run the install command again and it connects the one that is here, keeping its data.",
     );
     expect(await enrolmentRefusal("customer-run", fixture.docker)).toBeNull();
   });
@@ -603,7 +603,7 @@ describe("a customer-run server: MausBot's requests", () => {
     const { admin, record, refusals, handled } = await connected();
     admin.send({ job: admin.signJob(record.boxId, { id: "x1", type: "export-disk", args: {} }) });
     expect(await admin.replyTo("x1", 5_000)).toEqual({
-      id: "x1", ok: false, error: { code: "refused_by_mode", message: "This server is run by its owner, and this is not a job MausBot may run on it. The server's admin can read the reason with: mausbot-connector audit" },
+      id: "x1", ok: false, error: { code: "refused_by_mode", message: "This server is run by its owner, and this is not a job DoroBot may run on it. The server's admin can read the reason with: mausbot-connector audit" },
     });
     admin.send({ job: admin.signJob(record.boxId, { id: "x2", type: "import-disk", args: { url: "https://storage.example.test/d.tar.gz" } }) });
     expect(await admin.replyTo("x2", 5_000)).toMatchObject({ ok: false, error: { code: "refused_by_mode" } });

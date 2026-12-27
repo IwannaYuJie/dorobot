@@ -4,6 +4,7 @@ import type { RequestOutcome, SendTurnInput } from "../../contracts.ts";
 import type { spawnCli } from "../../procs.ts";
 import { noticeFailure } from "../../chat-notices.ts";
 import { errorReplyFailure, type ErrorReplyFailure } from "../engine-errors.ts";
+import { toolFailureMessage } from "../tool-failure.ts";
 import type { AcpConfig } from "./core.ts";
 import type { AcpHost, AcpLink } from "./host.ts";
 import type { AcpTurnSteering } from "./steer.ts";
@@ -30,6 +31,7 @@ export interface AcpTurn {
     cancelling: boolean;
   };
   acknowledge: () => void;
+  denials?: string[];
   asks: Map<string, AcpAskFinish>;
   /** Tool calls started and not yet finished: a tool such as `sleep` sends nothing while it runs. */
   runningTools: Set<string>;
@@ -95,6 +97,10 @@ export function endTurn(current: AcpTurn, ok: boolean, stopReason: string | null
   if (errorReply) {
     const { stopReason: failed, ...error } = errorReply;
     return { ok: false, stopReason: failed, error };
+  }
+  if (ok && (ended || stopReason === "cancelled") && !current.state.stopped && current.denials?.length && !current.state.repliedText) {
+    if (current.turn.hasTurnDelivery?.(current.turnId)) return { ok, stopReason: null };
+    return { ok: false, stopReason: "tool_error", error: { message: toolFailureMessage([], current.denials) } };
   }
   if (ended && !current.state.producedItem) return { ok: false, stopReason: "empty_turn", error: noticeFailure("chat.notice.acpEmpty", { provider: ai }) };
   return { ok, stopReason };

@@ -1,5 +1,6 @@
 // The model's steps are scripted (the room-plan agent through the real agents tools, and FAKE_CLAUDE_TEXT_ROUTES for the
 // memory learner), so this proves what the server does with them, not what a model chooses to say.
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -57,6 +58,7 @@ it("remembers at once, learns only what the person said, forgets everywhere, and
   try {
     await api("/api/config", "PUT", { memory: { captureQuietMs: 1_000 } });
     const { bot } = await cli("new-bot", "--name", "Memo");
+    grantFixture(fixture.info.dataDir, { botId: bot.id }, ["mcp:agents:memory_update", "mcp:agents:show_widget", "mcp:agents:create_trigger"]);
 
     // Every bot is told how to talk: the preview and a real turn's prompt both carry it, with the memory habits.
     const preview = await api<{ sections: Array<{ id: string; text: string }> }>(`/api/bots/${bot.id}/system-prompt`);
@@ -105,6 +107,7 @@ it("remembers at once, learns only what the person said, forgets everywhere, and
     // 5. Remember and forget in one breath: the learner reads both and still keeps nothing.
     await api("/api/config", "PUT", { memory: { captureQuietMs: 8_000 } });
     const { bot: second } = await cli("new-bot", "--name", "Memo Two");
+    grantFixture(fixture.info.dataDir, { botId: second.id }, ["mcp:agents:memory_update"]);
     const sinceRace = await captured(second.id);
     await turn(second, "Remember: I prefer short answers and I'm in India (IST).", [
       { tool: "memory_update", arguments: { action: "append", text: "The person prefers short answers" } },

@@ -1,6 +1,6 @@
 // ~/.openmausbot/config.json, with env vars overriding its credentials.
 import { readFileSync, mkdirSync, existsSync, renameSync } from "node:fs";
-import { dataHome } from "./data-dir.ts";
+import { checkedDataDir, dataHome } from "./data-dir.ts";
 import { signInFromEnv } from "./sign-in-env.ts";
 export { signInFromEnv };
 import { join } from "node:path";
@@ -798,11 +798,11 @@ function defaultDataDir(): string {
   return agentData;
 }
 
-export const DATA_DIR =
+export const DATA_DIR = checkedDataDir(
   process.env.AGENT_DATA_DIR ||
   process.env.OPENMAUSBOT_HOME ||
-  process.env.OMB_DATA_DIR ||
-  defaultDataDir();
+  process.env.OMB_DATA_DIR || defaultDataDir(),
+);
 const LEGACY_DATA_DIR = join(dataHome(), ".opengrokbot");
 export const EVENTS_DIR = join(DATA_DIR, "events");
 export const NATIVE_DIR = join(DATA_DIR, "native");

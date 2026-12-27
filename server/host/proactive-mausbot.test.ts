@@ -1,4 +1,5 @@
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { resetTestDataDir } from "../testing/cleanup.ts";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 
@@ -77,7 +78,7 @@ function existingInstall() {
 describe("MausBot keeps an eye on the day", () => {
   beforeEach(() => {
     closeMessageDb();
-    rmSync(DATA_DIR, { recursive: true, force: true });
+    resetTestDataDir(DATA_DIR);
   });
 
   it("on a new install, its MausBot is the Chief and gets the one watch, once", () => {
@@ -287,7 +288,7 @@ describe("MausBot keeps an eye on the day", () => {
 
     // My Cloud: its own MausBot and its own watch, then this computer's bots, then its automations, as a move sends them.
     closeMessageDb();
-    rmSync(DATA_DIR, { recursive: true, force: true });
+    resetTestDataDir(DATA_DIR);
     const cloud = start();
     cloud.store.seedIfEmpty();
     const starter = ensureDefaultBot(cloud.store, { dataDir: DATA_DIR })!;

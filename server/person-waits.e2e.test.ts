@@ -1,6 +1,7 @@
 // A bot asks for a password and ends its turn. Real server and agents tools on the fake engine: the person hears about
 // it, every surface says the conversation waits on them, and only settling the card ends that. Nothing here reaches the
 // user's data or port 8799.
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -28,6 +29,7 @@ async function fixture(server: RestartableServer) {
   };
   const bot = (await api("/api/bots", { name: "Postie" })).bot;
   const chief = (await api("/api/bots", { name: "Clive" })).bot;
+  grantFixture(server.dataDir, { botId: bot.id }, ["mcp:agents:request_credential"]);
   const task = async (threadId: string, botId = bot.id) => (await api("/api/bots?messages=0")).bots.find((one: any) => one.id === botId).tasks.find((row: any) => row.threadId === threadId);
   const owner = async (botId = bot.id) => (await api("/api/bots?messages=0")).bots.find((one: any) => one.id === botId);
   const notes = async () => (await api("/api/notifications")).notifications as any[];
@@ -92,6 +94,7 @@ it("a card in work a bot handed on reaches the person, and saving it carries the
       { key: "any", match: [], repeat: true, reply: "OK" },
     ] },
   });
+  grantFixture(f.server.dataDir, { botId: f.chief.id }, ["agents:coordinate_bots"]);
   await f.say(f.chief.threadId, "GET-MAIL please", f.chief.id);
   let work: any;
   await expect.poll(async () => {
@@ -140,6 +143,7 @@ it("a card a webhook's run asks for reaches the person, and its report is not ca
     { key: "any", match: [], repeat: true, reply: "OK" },
   ] } });
   const hook = await f.api("/api/webhooks", { name: "New mail", prompt: "new-mail-signal: check the mailbox", botId: f.bot.id });
+  grantFixture(f.server.dataDir, { routineId: hook.webhook.id }, ["mcp:agents:request_credential"]);
   const fired = await fetch(hook.credential.url, { method: "POST", headers: { authorization: `Bearer ${hook.credential.secret}`, "content-type": "application/json" }, body: "{}" });
   expect(fired.status).toBe(202);
   await expect.poll(() => f.notesOf("secret"), { timeout: 20_000 }).toHaveLength(1);
@@ -172,6 +176,7 @@ it("work queued for a bot busy elsewhere does not blame a card that holds no slo
   await f.say(task.threadId, "BUSY for a while");
   await expect.poll(async () => (await f.task(task.threadId))?.busy, { timeout: 15_000 }).toBe(true);
 
+  grantFixture(f.server.dataDir, { botId: f.chief.id }, ["agents:coordinate_bots"]);
   await f.say(f.chief.threadId, "GET-MAIL please", f.chief.id);
   await f.said(f.chief.threadId, "HANDED: Postie is on it.");
   await new Promise((resolve) => setTimeout(resolve, 1_500));

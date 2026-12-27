@@ -1,4 +1,5 @@
-import { rmSync, writeFileSync } from "node:fs";
+import { resetTestDataDir } from "../testing/cleanup.ts";
+import { writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -23,7 +24,7 @@ const servers: Server[] = [];
 
 beforeEach(() => {
   closeMessageDb();
-  rmSync(DATA_DIR, { recursive: true, force: true });
+  resetTestDataDir(DATA_DIR);
 });
 afterEach(async () => {
   vi.restoreAllMocks();

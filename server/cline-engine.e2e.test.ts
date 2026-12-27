@@ -1,9 +1,10 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { grantFixture } from "./testing/turn-access-fixture.ts";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { launchVerificationServer, runControlOmb } from "../scripts/control-omb.ts";
 
-it("offers configured Cline to Chief team setup and runs a Cline specialist in the isolated server", async () => {
+it("offers configured Cline to Chief team setup and runs it only where native tools need no narrowing", async () => {
   const fixture = await launchVerificationServer({}, undefined, undefined, undefined, undefined, { scripted: true }, ["cline"]);
   const { url, dataDir } = fixture.info;
   const plan = join(dataDir, "room-plan.json");
@@ -27,10 +28,20 @@ it("offers configured Cline to Chief team setup and runs a Cline specialist in t
     expect(catalog.instances).toContainEqual(expect.objectContaining({ instanceId: "cline", driverKind: "clineAgent", state: "available",
       models: expect.objectContaining({ default: "cline-default" }) }));
     const specialist = (await cli("new-bot", "--name", "Cline specialist")).bot;
+    grantFixture(dataDir, { botId: specialist.id }, ["mcp:agents:list_room_targets"]);
     await api("PATCH", `/api/bots/${specialist.id}`, { modelSelection: { instanceId: "cline", model: "cline-default" } });
     await cli("send", "--bot", specialist.id, "--task", specialist.activeTaskId, "--text", "Hello from the Cline specialist");
-    expect((await cli("wait", "--bot", specialist.id, "--task", specialist.activeTaskId, "--timeout", "25")).status).toBe("settled");
-    const messages = (await api("GET", `/api/threads/${specialist.activeTaskId}/messages?limit=50`)).messages;
+    const completion = await cli("wait", "--bot", specialist.id, "--task", specialist.activeTaskId, "--timeout", "25");
+    expect(completion.status).toBe("failed");
+    const refusal = (await api("GET", `/api/threads/${specialist.activeTaskId}/messages?limit=50`)).messages.at(-1);
+    expect(refusal).toMatchObject({ role: "bot", turnSucceeded: false,
+      tool: { ok: false, name: expect.stringContaining("Cline: native tool selection is not supported by this engine.") } });
+    expect(existsSync(join(dataDir, "cline-launch.json.session.json"))).toBe(false);
+
+    await api("PATCH", `/api/bots/${chief.id}`, { modelSelection: { instanceId: "cline", model: "cline-default" } });
+    await cli("send", "--bot", chief.id, "--task", chief.activeTaskId, "--text", "Hello from the Cline main chat");
+    expect((await cli("wait", "--bot", chief.id, "--task", chief.activeTaskId, "--timeout", "25")).status).toBe("settled");
+    const messages = (await api("GET", `/api/threads/${chief.activeTaskId}/messages?limit=50`)).messages;
     expect(messages.some((message: any) => message.role === "bot" && message.text?.includes("hello from fake acp"))).toBe(true);
     const session = JSON.parse(readFileSync(join(dataDir, "cline-launch.json.session.json"), "utf8"));
     expect(session.mcpServers).toEqual(expect.arrayContaining([expect.objectContaining({ name: "agents" })]));

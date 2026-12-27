@@ -134,6 +134,14 @@ it("saves every kind of credential, reads it back and shows it masked to its las
       for (const sent of geminiModelKeys) expect(sent, `${entry.id}${storage} verification key`).toBe(key);
 
       const config = (await call("GET", "/api/config")).body;
+      if (entry.id === "box") {
+        expect(savedState(entry, config as never)).toEqual({ configured: false });
+        expect(JSON.stringify(config)).not.toContain(key);
+        expect(readFileSync(join(fixture.info.dataDir, "config.json"), "utf8")).not.toContain(key);
+        expect((await call("PUT", `/api/config${storage}`, patch(""))).status).toBe(200);
+        expect(savedState(entry, (await call("GET", "/api/config")).body as never)).toEqual({ configured: false });
+        continue;
+      }
       expect(savedState(entry, config as never), `${entry.id}${storage}`).toEqual({ configured: true, last4 });
       if (storage) expect(readFileSync(join(fixture.info.dataDir, "config.json"), "utf8"), `${entry.id} config.json`).not.toContain(key);
       expect(JSON.stringify(config), entry.id).not.toContain(key);
@@ -147,8 +155,9 @@ it("saves every kind of credential, reads it back and shows it masked to its las
       expect(savedState(entry, (await call("GET", "/api/config")).body as never), `${entry.id}${storage} removed`).toEqual({ configured: false });
     }
   }
+  expect(stubCalls).not.toContain("GET /sandboxes");
   expect(stubCalls).toEqual(expect.arrayContaining([
-    "GET /sandboxes", "POST /composio/tool_router/session", "GET /eleven/voices", "GET /fish/model", "POST /jev/v1/systemone", "POST /alpha/decisions", "POST /postiz/mcp",
+    "POST /composio/tool_router/session", "GET /eleven/voices", "GET /fish/model", "POST /jev/v1/systemone", "POST /alpha/decisions", "POST /postiz/mcp",
   ]));
 }, hostTimeout(180_000));
 

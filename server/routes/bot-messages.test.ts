@@ -1,6 +1,6 @@
 // accept and replyTarget stand in for acceptDirectSend and resolveReplyTarget, which live in server/index.ts (a route
 // module never imports it); accept keeps only the receipt contract and starts no turn.
-import { rmSync } from "node:fs";
+import { resetTestDataDir } from "../testing/cleanup.ts";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -28,7 +28,7 @@ const SEND = "send-0123456789abcdef";
 const OTHER_SEND = "send-fedcba9876543210";
 const servers: Server[] = [];
 
-beforeEach(() => rmSync(DATA_DIR, { recursive: true, force: true }));
+beforeEach(() => resetTestDataDir(DATA_DIR));
 afterEach(async () => {
   await Promise.all(servers.splice(0).map((server) => new Promise((done) => server.close(done))));
 });

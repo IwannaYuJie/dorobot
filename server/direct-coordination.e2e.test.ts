@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
@@ -37,6 +38,8 @@ async function fixtureSession(test: (f: any) => Promise<void>, fakeEnv: NodeJS.P
     const lead = (await cli("new-bot", "--name", "Engineering lead", "--section", "Engineering")).bot;
     const specialist = (await cli("new-bot", "--name", "Reviewer", "--section", "Engineering")).bot;
     await api(`/api/bots/${chief.id}`, { chiefOfStaff: true, managedSections: ["Engineering"], acknowledgePeerScope: true }, "PATCH");
+    grantFixture(session.info.dataDir, { botId: lead.id }, ["mcp:agents:list_room_targets", "mcp:agents:coordinate_bots", "mcp:agents:assignment_status"]);
+    grantFixture(session.info.dataDir, { botId: specialist.id }, ["mcp:agents:list_room_targets"]);
     const planPath = join(session.info.dataDir, "room-plan.json");
     const plan: Record<string, any> = {
       [chief.id]: { steps: [{ arguments: { bot_ids: [lead.id], message: "Implement and independently verify the CSV export" } }], reply: "Assigned to Engineering", resumeReply: "The requested CSV export is implemented and verified" },
@@ -55,7 +58,7 @@ async function fixtureSession(test: (f: any) => Promise<void>, fakeEnv: NodeJS.P
     const messages = async (threadId: string) => (await api(`/api/threads/${threadId}/messages`)).messages;
     const start = async () => { save(); return cli("send", "--bot", chief.id, "--task", chief.activeTaskId, "--text", "Please have Engineering build and independently verify a CSV export. Own the result."); };
     const wait = () => cli("wait", "--bot", chief.id, "--task", chief.activeTaskId, "--timeout", "30");
-    await test({ session, cli, api, chief, lead, specialist, plan, save, start, wait, nodes, eventsOf, evidence, messages });
+    await test({ session, cli, api, chief, lead, specialist, plan, planPath, save, start, wait, nodes, eventsOf, evidence, messages });
   } finally { await session.close(); }
 }
 
@@ -209,7 +212,9 @@ it("coordinates a lead and its specialist from ordinary chat, returns to Clive, 
   const chiefTools = f.evidence()[0].evidence[0].result.tools;
   const selfThread = chiefTools.find((tool: any) => tool.name === "start_thread");
   expect(selfThread.description).toContain("separate job on yourself");
-  expect(selfThread.inputSchema.properties.bot_id).toBeUndefined();
+  expect(Object.keys(selfThread.inputSchema.properties)).toEqual(["temporary_tool_grant", "title", "message", "folder", "model_selection", "bot_id", "report_back"]);
+  expect(selfThread.inputSchema.properties.bot_id.type).toBe("string");
+  expect(selfThread.description).toContain("pass bot_id and model_selection");
   expect(bots.find((bot: any) => bot.id === f.lead.id).tasks.find((task: any) => task.threadId === receipt.threadRef.threadId).openedBy)
     .toMatchObject({ botId: f.chief.id, name: "Clive" });
   expect(turn.system).toContain("only an actual coordinate_bots result proves that teammate participated");
@@ -238,7 +243,25 @@ it("shows a settled delegation and its resume in the parent thread, and notifies
   } finally { stream.close(); }
 }), 45_000);
 
-it.each(["resume", "stop", "failed resume", "failed root"] as const)("keeps a guarded Chief request exact through coordination and %s", action => fixture(async f => {
+it("tracks a guarded request without granting teammate tools or dispatching work", () => fixture(async f => {
+  const threadId = f.chief.activeTaskId;
+  const sendId = randomUUID();
+  f.save();
+  await f.api(`/api/bots/${f.chief.id}/tasks/${threadId}`, { approvalMode: "ask" }, "PATCH");
+  const before = await f.api(`/api/threads/${threadId}/messages`);
+  const accepted = await f.api(`/api/bots/${f.chief.id}/messages/guarded`, {
+    threadId, sendId, text: "Ask Engineering to check the export.", expectedActiveLeafId: before.activeLeafId,
+  });
+  await f.wait();
+  const result = await f.api(`/api/bots/${f.chief.id}/requests/${sendId}?threadId=${threadId}`);
+  expect(result).toMatchObject({ messageId: accepted.message.id, phase: "settled", activeTurnId: null });
+  expect(result.messages[0]).toMatchObject({ id: accepted.message.id, sendId, role: "user", relayed: true });
+  expect(result.messages.some((m: any) => m.turnTerminal && m.text?.includes("Handled without teammate tools:"))).toBe(true);
+  expect(f.nodes().filter((n: any) => n.parentId)).toEqual([]);
+  expect(f.evidence()).toEqual([]);
+}), 45_000);
+
+it.each(["resume", "stop", "failed resume", "failed root"] as const)("keeps a direct Chief request exact through coordination and %s", action => fixture(async f => {
   const threadId = f.chief.activeTaskId;
   const sendId = randomUUID();
   const route = `/api/bots/${f.chief.id}/requests/${sendId}`;
@@ -259,7 +282,7 @@ it.each(["resume", "stop", "failed resume", "failed root"] as const)("keeps a gu
     f.plan[f.chief.id].failResumed = action === "failed resume";
     f.save();
     const before = await api("GET", `/api/threads/${threadId}/messages`);
-    const accepted = await api("POST", `/api/bots/${f.chief.id}/messages/guarded`, {
+    const accepted = await api("POST", `/api/bots/${f.chief.id}/messages`, {
       threadId, sendId, text: "Coordinate the gated CSV export check and own the result.", expectedActiveLeafId: before.activeLeafId,
     }, 202);
     const snapshot = () => api("GET", `${route}?threadId=${threadId}`);
@@ -433,50 +456,55 @@ it("lets a bot rename only the thread it is working in", () => fixture(async f =
 }), 45_000);
 
 it("does not treat self-opened work or an abandoned human branch as new human authority", () => fixture(async f => {
-  await f.api("/api/config", { threads: { maxConcurrentPerBot: 1 } }, "PUT");
-  const room = (await f.cli("new-channel", "--name", "Updates", "--members", f.chief.id, "--section", "Leadership")).channel;
-  const post = (message: string, expectError = false) => ({ tool: "post_to_room", arguments: { group_id: room.id, message }, expectError });
-  f.plan[f.chief.id] = { turns: [
-    { steps: [post("First update"), post("Second update"), { tool: "start_thread", arguments: { title: "Independent job", message: "Continue the separate check." } }], reply: "Opened the independent job" },
-    { steps: [post("A self-opened job is not another human answer", true), { tool: "request_credential", arguments: { credential_id: "ttsKey", reason: "Fixture continuation" } }], reply: "Waiting for the fixture credential decision" },
-    { reply: "This alternative human branch will be abandoned" },
-    { reply: "Continuing only the original self-opened job" },
-    { steps: [post("A real user explicitly asked for this update")], reply: "Posted the requested update" },
-  ] };
-  f.save();
-  await f.cli("send", "--bot", f.chief.id, "--task", f.chief.activeTaskId, "--text", "Post two updates and open one independent check.");
-  await expect.poll(() => f.evidence().length, { timeout: 20_000 }).toBe(2);
-  const chief = (await f.api("/api/bots")).bots.find((bot: any) => bot.id === f.chief.id);
-  const child = chief.tasks.find((task: any) => task.title === "Independent job");
-  expect(child).toBeDefined();
-  const childWait = () => f.cli("wait", "--bot", f.chief.id, "--task", child.threadId, "--timeout", "20");
-  const providerFinished = async (turns: number) => {
-    await expect.poll(() => f.evidence().length, { timeout: 20_000 }).toBe(turns);
-    await expect.poll(async () => (await f.api("/api/bots")).bots.find((bot: any) => bot.id === f.chief.id)
-      .tasks.find((task: any) => task.threadId === child.threadId).busy).toBe(false);
-  };
-  await providerFinished(2);
-  expect((await childWait()).status).toBe("needs-user");
-  const attempt = f.evidence()[1].evidence.find((entry: any) => entry.step?.tool === "post_to_room");
-  expect(attempt.response.result.isError).toBe(true);
-  expect(attempt.response.result.content[0].text).toContain("nobody has answered");
-  expect((await f.messages(room.activeTaskId)).filter((message: any) => message.peerPost)).toHaveLength(2);
-  const secret = (await f.messages(child.threadId)).find((message: any) => message.kind === "secret");
-  expect(secret).toBeDefined();
-  const opening = (await f.messages(child.threadId)).find((message: any) => message.peerAsk?.botId === f.chief.id);
-  await f.api(`/api/bots/${f.chief.id}/messages/${opening.id}/edit`, { threadId: child.threadId, text: "An alternative human request." });
-  await providerFinished(3);
-  await f.api(`/api/bots/${f.chief.id}/active-branch`, { threadId: child.threadId, messageId: secret.id });
-  expect((await f.messages(child.threadId)).some((message: any) => message.text === "An alternative human request.")).toBe(true);
-  await f.api(`/api/bots/${f.chief.id}/secret-cards/${secret.id}/dismiss`, { threadId: child.threadId });
-  await providerFinished(4);
-  expect((await childWait()).status).toBe("settled");
-  expect(f.evidence().at(-1).evidence[0].result.tools.find((tool: any) => tool.name === "start_thread").inputSchema.properties.bot_id).toBeUndefined();
-  expect((await f.api("/api/bots")).bots.find((bot: any) => bot.id === f.chief.id).tasks).toHaveLength(2);
-  await f.cli("send", "--bot", f.chief.id, "--task", child.threadId, "--text", "Now I want you to post one new update.");
-  await providerFinished(5);
-  expect((await childWait()).status).toBe("settled");
-  expect((await f.messages(room.activeTaskId)).filter((message: any) => message.peerPost)).toHaveLength(3);
+  const member = f.specialist;
+  const restore = grantFixture(f.session.info.dataDir, { botId: member.id },
+    ["mcp:agents:post_to_room", "mcp:agents:start_thread", "mcp:agents:request_credential"]);
+  try {
+    await f.api("/api/config", { threads: { maxConcurrentPerBot: 1 } }, "PUT");
+    const room = (await f.cli("new-channel", "--name", "Updates", "--members", member.id, "--section", "Engineering")).channel;
+    const post = (message: string, expectError = false) => ({ tool: "post_to_room", arguments: { group_id: room.id, message }, expectError });
+    f.plan[member.id] = { turns: [
+      { steps: [post("First update"), post("Second update"), { tool: "start_thread", arguments: { title: "Independent job", message: "Continue the separate check." } }], reply: "Opened the independent job" },
+      { steps: [post("A self-opened job is not another human answer", true), { tool: "request_credential", arguments: { credential_id: "ttsKey", reason: "Fixture continuation" } }], reply: "Waiting for the fixture credential decision" },
+      { reply: "This alternative human branch will be abandoned" },
+      { reply: "Continuing only the original self-opened job" },
+      { steps: [post("A real user explicitly asked for this update")], reply: "Posted the requested update" },
+    ] };
+    f.save();
+    await f.cli("send", "--bot", member.id, "--task", member.activeTaskId, "--text", "Post two updates and open one independent check.");
+    await expect.poll(() => f.evidence().length, { timeout: 20_000 }).toBe(2);
+    const current = (await f.api("/api/bots")).bots.find((bot: any) => bot.id === member.id);
+    const child = current.tasks.find((task: any) => task.title === "Independent job");
+    expect(child).toBeDefined();
+    const childWait = () => f.cli("wait", "--bot", member.id, "--task", child.threadId, "--timeout", "20");
+    const providerFinished = async (turns: number) => {
+      await expect.poll(() => f.evidence().length, { timeout: 20_000 }).toBe(turns);
+      await expect.poll(async () => (await f.api("/api/bots")).bots.find((bot: any) => bot.id === member.id)
+        .tasks.find((task: any) => task.threadId === child.threadId).busy).toBe(false);
+    };
+    await providerFinished(2);
+    expect((await childWait()).status).toBe("needs-user");
+    const attempt = f.evidence()[1].evidence.find((entry: any) => entry.step?.tool === "post_to_room");
+    expect(attempt.response.result.isError).toBe(true);
+    expect(attempt.response.result.content[0].text).toContain("nobody has answered");
+    expect((await f.messages(room.activeTaskId)).filter((message: any) => message.peerPost)).toHaveLength(2);
+    const secret = (await f.messages(child.threadId)).find((message: any) => message.kind === "secret");
+    expect(secret).toBeDefined();
+    const opening = (await f.messages(child.threadId)).find((message: any) => message.peerAsk?.botId === member.id);
+    await f.api(`/api/bots/${member.id}/messages/${opening.id}/edit`, { threadId: child.threadId, text: "An alternative human request." });
+    await providerFinished(3);
+    await f.api(`/api/bots/${member.id}/active-branch`, { threadId: child.threadId, messageId: secret.id });
+    expect((await f.messages(child.threadId)).some((message: any) => message.text === "An alternative human request.")).toBe(true);
+    await f.api(`/api/bots/${member.id}/secret-cards/${secret.id}/dismiss`, { threadId: child.threadId });
+    await providerFinished(4);
+    expect((await childWait()).status).toBe("settled");
+    expect(f.evidence().at(-1).evidence[0].result.tools.find((tool: any) => tool.name === "start_thread").inputSchema.properties.bot_id).toBeUndefined();
+    expect((await f.api("/api/bots")).bots.find((bot: any) => bot.id === member.id).tasks).toHaveLength(2);
+    await f.cli("send", "--bot", member.id, "--task", child.threadId, "--text", "Now I want you to post one new update.");
+    await providerFinished(5);
+    expect((await childWait()).status).toBe("settled");
+    expect((await f.messages(room.activeTaskId)).filter((message: any) => message.peerPost)).toHaveLength(3);
+  } finally { restore(); }
 }), 45_000);
 
 it("returns a nested coordinated result after Claude retries a transient provider exit", async () => {
@@ -521,7 +549,7 @@ it("uses recipient bot defaults for its new task, never the sender's or its sele
   const lead = (await f.api("/api/bots")).bots.find((bot: any) => bot.id === f.lead.id);
   expect(lead.tasks.find((task: any) => task.threadId === f.lead.activeTaskId)).toMatchObject({ modelSelection: { model: selected.id }, approvalMode: "edits" });
   expect(lead.tasks.find((task: any) => task.threadId === node.threadId)).toMatchObject({ modelSelection: f.lead.modelSelection, approvalMode: "full" });
-  expect(f.evidence().filter((turn: any) => turn.botId === f.lead.id).every((turn: any) => turn.model === f.lead.modelSelection.model && turn.permissionMode === "bypassPermissions")).toBe(true);
+  expect(f.evidence().filter((turn: any) => turn.botId === f.lead.id).every((turn: any) => turn.model === f.lead.modelSelection.model && turn.permissionMode === "dontAsk")).toBe(true);
 }), 45_000);
 
 const sendReceipts = (f: any, botId: string) => f.evidence().filter((turn: any) => turn.botId === botId)
@@ -816,38 +844,42 @@ it("parks a message behind outstanding teammate work when the bot opts in, then 
 
 it("runs a teammate's hand-off to the Chief in the Chief's work thread for that sender, cancelling no live coordination", () => fixture(async f => {
   const ops = (await f.cli("new-bot", "--name", "Ops", "--section", "Leadership")).bot;
-  const assign = structuredClone(f.plan[f.chief.id].steps);
-  f.plan[f.lead.id] = { delayMs: 6000, reply: "CSV export implemented" };
-  // Turns whose order nothing pins pick their entry by what they were asked.
-  f.plan[f.chief.id] = { script: [
-    { key: "assign", match: ["Please have Engineering build"], steps: assign, reply: "Assigned to Engineering" },
-    { key: "note", match: ["Nightly note: confirm the export owner."], reply: "The export owner is Engineering." },
-    { key: "review", match: ["Your downstream room requests have settled."], reply: "The requested CSV export is implemented and verified" },
-  ] };
-  f.plan[ops.id] = { script: [
-    { key: "send", match: ["Send the nightly note."], steps: [{ arguments: { bot_ids: [f.chief.id], message: "Nightly note: confirm the export owner." } }], reply: "Delegated the nightly note" },
-    { key: "resume", match: ["Your downstream room requests have settled."], reply: "Recorded the outcome of the nightly note" },
-  ] };
-  await f.start();
-  await expect.poll(() => f.nodes().find((node: any) => node.parentId)?.status, { timeout: 15_000 }).toBe("running");
-  const assignment = f.nodes().find((node: any) => node.parentId);
+  const restoreOps = grantFixture(f.session.info.dataDir, { botId: ops.id }, ["agents:coordinate_bots", "mcp:agents:list_room_targets"]);
+  const restoreChief = grantFixture(f.session.info.dataDir, { botId: f.chief.id }, ["mcp:agents:list_room_targets"]);
+  try {
+    const assign = structuredClone(f.plan[f.chief.id].steps);
+    f.plan[f.lead.id] = { delayMs: 6000, reply: "CSV export implemented" };
+    // Turns whose order nothing pins pick their entry by what they were asked.
+    f.plan[f.chief.id] = { script: [
+      { key: "assign", match: ["Please have Engineering build"], steps: assign, reply: "Assigned to Engineering" },
+      { key: "note", match: ["Nightly note: confirm the export owner."], reply: "The export owner is Engineering." },
+      { key: "review", match: ["Your downstream room requests have settled."], reply: "The requested CSV export is implemented and verified" },
+    ] };
+    f.plan[ops.id] = { script: [
+      { key: "send", match: ["Send the nightly note."], steps: [{ arguments: { bot_ids: [f.chief.id], message: "Nightly note: confirm the export owner." } }], reply: "Delegated the nightly note" },
+      { key: "resume", match: ["Your downstream room requests have settled."], reply: "Recorded the outcome of the nightly note" },
+    ] };
+    await f.start();
+    await expect.poll(() => f.nodes().find((node: any) => node.parentId)?.status, { timeout: 15_000 }).toBe("running");
+    const assignment = f.nodes().find((node: any) => node.parentId);
 
-  const { routine } = await f.api("/api/routines", { name: "Nightly note", prompt: "Send the nightly note.", botId: ops.id,
-    enabled: false, schedule: { type: "interval", everyMinutes: 60, anchorAt: Date.now() + 3_600_000 } });
-  await f.api(`/api/routines/${routine.id}/run`, {});
-  await expect.poll(() => f.evidence().some((turn: any) => turn.planKey === "note"), { timeout: 25_000 }).toBe(true);
-  const note = f.evidence().find((turn: any) => turn.planKey === "note");
-  expect(note.threadId).not.toBe(f.chief.activeTaskId);
-  const chief = (await f.api("/api/bots")).bots.find((bot: any) => bot.id === f.chief.id);
-  expect(chief.tasks.find((task: any) => task.threadId === note.threadId)).toMatchObject({ title: "@Ops · work", openedBy: { botId: ops.id, kind: "work" } });
-  expect((await f.messages(f.chief.activeTaskId)).some((message: any) => message.peerAsk?.botId === ops.id || String(message.text ?? "").includes("Nightly note"))).toBe(false);
-  expect(f.nodes().find((node: any) => node.id === assignment.id).status).not.toBe("cancelled");
+    const { routine } = await f.api("/api/routines", { name: "Nightly note", prompt: "Send the nightly note.", botId: ops.id,
+      enabled: false, schedule: { type: "interval", everyMinutes: 60, anchorAt: Date.now() + 3_600_000 } });
+    await f.api(`/api/routines/${routine.id}/run`, {});
+    await expect.poll(() => f.evidence().some((turn: any) => turn.planKey === "note"), { timeout: 25_000 }).toBe(true);
+    const note = f.evidence().find((turn: any) => turn.planKey === "note");
+    expect(note.threadId).not.toBe(f.chief.activeTaskId);
+    const chief = (await f.api("/api/bots")).bots.find((bot: any) => bot.id === f.chief.id);
+    expect(chief.tasks.find((task: any) => task.threadId === note.threadId)).toMatchObject({ title: "@Ops · work", openedBy: { botId: ops.id, kind: "work" } });
+    expect((await f.messages(f.chief.activeTaskId)).some((message: any) => message.peerAsk?.botId === ops.id || String(message.text ?? "").includes("Nightly note"))).toBe(false);
+    expect(f.nodes().find((node: any) => node.id === assignment.id).status).not.toBe("cancelled");
 
-  await expect.poll(() => f.nodes().find((node: any) => node.id === assignment.id)?.status, { timeout: 25_000 }).toBe("completed");
-  await expect.poll(async () => (await f.messages(f.chief.activeTaskId)).some((message: any) => message.tool?.name === "Engineering lead replied"), { timeout: 15_000 }).toBe(true);
-  await expect.poll(() => f.evidence().map((turn: any) => turn.planKey).filter(Boolean).sort(), { timeout: 20_000 }).toEqual(["assign", "note", "resume", "review", "send"]);
-  // The last settlement lands a tick after its turn's end.
-  await expect.poll(() => f.nodes().every((node: any) => node.status === "completed"), { timeout: 10_000 }).toBe(true);
+    await expect.poll(() => f.nodes().find((node: any) => node.id === assignment.id)?.status, { timeout: 25_000 }).toBe("completed");
+    await expect.poll(async () => (await f.messages(f.chief.activeTaskId)).some((message: any) => message.tool?.name === "Engineering lead replied"), { timeout: 15_000 }).toBe(true);
+    await expect.poll(() => f.evidence().map((turn: any) => turn.planKey).filter(Boolean).sort(), { timeout: 20_000 }).toEqual(["assign", "note", "resume", "review", "send"]);
+    // The last settlement lands a tick after its turn's end.
+    await expect.poll(() => f.nodes().every((node: any) => node.status === "completed"), { timeout: 10_000 }).toBe(true);
+  } finally { restoreChief(); restoreOps(); }
 }), 60_000);
 
 it("keeps a waiting ordinary request and its teammate working in a separate chat after Stop", () => fixture(async f => {
@@ -947,6 +979,7 @@ it("retains returned direct reports for follow-up turns but rechecks reach befor
 
 it("runs the owed direct follow-up while the same bot works in another thread", () => fixture(async f => {
   const gate = join(f.session.info.dataDir, "hold-gate");
+  writeFileSync(`${f.planPath}.gates.json`, JSON.stringify([{ promptIncludes: "Run the long independent check.", gateFile: gate }]));
   // The hold's turn starts while the assigning turn is still open, so each turn picks its plan by its own text.
   f.plan[f.chief.id] = { script: [
     { key: "assign", match: ["Assign the check, then open an independent job"], steps: [
@@ -969,6 +1002,10 @@ it("runs the owed direct follow-up while the same bot works in another thread", 
   expect(tasks.find((task: any) => task.threadId === f.chief.activeTaskId).busy).toBe(false);
   writeFileSync(gate, "");
   await expect.poll(holdBusy, { timeout: 10_000 }).toBe(false);
+  const hold = tasks.find((task: any) => task.title === "Independent hold");
+  expect((await f.messages(hold.threadId)).some((m: any) => m.role === "bot" && m.text?.includes("Handled without teammate tools:"))).toBe(true);
+  expect(f.nodes().some((n: any) => n.parentId && n.threadId === hold.threadId)).toBe(false);
+  expect(f.evidence().some((turn: any) => turn.threadId === hold.threadId)).toBe(false);
   expect((await f.messages(f.chief.activeTaskId)).some((message: any) => message.text === "The follow-up ran while the hold worked")).toBe(true);
 }), 45_000);
 

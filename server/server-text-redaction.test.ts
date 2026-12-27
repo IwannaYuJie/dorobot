@@ -1,4 +1,4 @@
-import { rmSync } from "node:fs";
+import { resetTestDataDir } from "./testing/cleanup.ts";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { failedNoticeTool, noticeTool } from "./chat-notices.ts";
@@ -11,7 +11,7 @@ const SECRET = `sk-ant-${"a1B2".repeat(8)}`;
 
 beforeEach(() => {
   closeMessageDb();
-  rmSync(DATA_DIR, { recursive: true, force: true });
+  resetTestDataDir(DATA_DIR);
 });
 
 describe("a notice's params are scrubbed like its English", () => {

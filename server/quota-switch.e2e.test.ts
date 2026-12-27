@@ -42,7 +42,7 @@ async function withQuotaFixture(
       claude: engine(LIMITED, { FAKE_CLAUDE_MODE: "usage-limit" }),
       ...(options.otherSignInOnly
         ? { backup: engine(OTHER_SIGN_IN, { FAKE_CLAUDE_MODE: "happy", FAKE_CLAUDE_PROMPTS: backupFile, FAKE_CLAUDE_TOOL_CALLS: "[]" }) }
-        : { codex: { driver: "codex", config: { cli: FAKE_CODEX }, environment: { FAKE_CODEX_DUMP: backupFile } } }),
+        : { codex: { driver: "codex", config: { cli: FAKE_CODEX }, environment: { FAKE_CODEX_MCP_OVERRIDES: "1", FAKE_CODEX_DUMP: backupFile } } }),
     },
   }));
   const evidence: unknown[] = [{ url, options }];

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Code2, Download, Eye, LoaderCircle, RotateCcw } from "lucide-react";
-import { requestMessageFile, useLocalFileSave, type MessageAttachmentContext } from "./AttachmentPreview";
+import { requestMessageFile, useLocalFileSave } from "./message-file";
+import type { MessageAttachmentContext } from "@/lib/attachment-preview";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { readTableResponse } from "./TableFilePreview";
 import { t } from "@/lib/i18n";

@@ -57,7 +57,7 @@ describe.skipIf(process.platform === "win32")("Codex browser turns with a minima
       features: { browser: true },
       instances: Object.fromEntries(["default", "absolute"].map((id) => [id, {
         driver: "codex",
-        environment: { FAKE_CODEX_DUMP: join(home, `${id}.json`) },
+        environment: { FAKE_CODEX_MCP_OVERRIDES: "1", FAKE_CODEX_DUMP: join(home, `${id}.json`) },
         config: { cli: id === "default" ? "codex" : codex },
       }])),
     }));
@@ -66,7 +66,7 @@ describe.skipIf(process.platform === "win32")("Codex browser turns with a minima
     child = spawn(process.execPath, [join(SERVER_DIR, "index.ts")], {
       cwd: join(SERVER_DIR, ".."),
       env: {
-        PATH: FINDER_PATH, HOME: home, OMB_DATA_DIR: data, OMB_PORT: String(port),
+        PATH: FINDER_PATH, HOME: home, OMB_TEST_HOME: home, OMB_DATA_DIR: data, OMB_PORT: String(port),
         OMB_AGENT_BROWSER_PATH: browser, VITEST: "1",
       },
       stdio: ["ignore", "pipe", "pipe"],
@@ -98,6 +98,7 @@ describe.skipIf(process.platform === "win32")("Codex browser turns with a minima
     });
     expect(created.status).toBe(201);
     const botId = created.body.bot.id;
+    writeFileSync(join(home, ".openmausbot", "turn-access.json"), JSON.stringify({ bot_id: { [botId]: { allow: ["browser", "mcp:data:*"] } } }));
     const since = events.frames.length;
     expect((await api("POST", `/api/bots/${botId}/messages`, { text: "Check the browser integration." })).status).toBe(202);
     const started = await events.until((frame) => events.frames.indexOf(frame) >= since && frame.kind === "bot" && frame.bot?.id === botId && frame.bot?.busy === true);
@@ -106,25 +107,31 @@ describe.skipIf(process.platform === "win32")("Codex browser turns with a minima
     await events.until((frame) => events.frames.indexOf(frame) > events.frames.indexOf(started) && frame.kind === "bot" && frame.bot?.id === botId && frame.bot?.busy === false);
     const bot = (await api("GET", "/api/bots")).body.bots.find((item: any) => item.id === botId);
     const replies = bot.messages.filter((message: any) => message.role === "bot").map((message: any) => message.text);
-    expect(replies, JSON.stringify(replies)).toContain("done from fake codex");
+    expect(replies, JSON.stringify(bot.messages)).toContain("done from fake codex");
     const dump = JSON.parse(readFileSync(join(home, `${instanceId}.json`), "utf8"));
     // Linux may provide /usr/bin/node, so completion alone cannot prove the
     // absolute CLI retained access to the user's discovered runtime directory.
     expect(dump.env.PATH.split(":")).toContain(bin);
     expect(dump.env.PATH).toContain(FINDER_PATH);
     expect(dump.argv).toContain(`mcp_servers.browser.command=${JSON.stringify(process.execPath)}`);
-    expect(dump.argv.some((arg: string) => arg.startsWith("mcp_servers.browser.args=") && arg.includes("harness-mcp-proxy.ts") && arg.includes('"browser"'))).toBe(true);
-    // Codex starts every MCP server from one shared environment and passes
-    // each only the names in its env_vars. A token name two servers share
-    // holds the last mount's value, and the browser was refused.
-    const envVars = (server: string) => JSON.parse(dump.argv.find((arg: string) => arg.startsWith(`mcp_servers.${server}.env_vars=`))?.split("=").slice(1).join("=") ?? "[]") as string[];
-    const browserToken = envVars("browser").filter((name) => name.startsWith("OMB_MCP_TOKEN"));
-    const dataToken = envVars("data").filter((name) => name.startsWith("OMB_MCP_TOKEN"));
-    expect(browserToken).toHaveLength(1);
-    expect(dataToken).toHaveLength(1);
-    expect(browserToken[0]).not.toBe(dataToken[0]);
-    expect(dump.env[browserToken[0]]).toBeTruthy();
-    expect(dump.env[browserToken[0]]).not.toBe(dump.env[dataToken[0]]);
+    // Scoped mounts each pass a private gate configuration to Codex.
+    const mount = (name: string) => {
+      const option = (field: string) => JSON.parse(dump.argv.find((arg: string) => arg.startsWith(`mcp_servers.${name}.${field}=`)).split("=").slice(1).join("="));
+      const configs = option("env_vars").filter((key: string) => key.startsWith("OMB_GATE_CONFIG_"));
+      expect(configs).toHaveLength(1);
+      expect(option("args")).toEqual([expect.stringMatching(/mcp-gate\.ts$/), "--config-env", configs[0]]);
+      const gate = JSON.parse(dump.env[configs[0]]);
+      expect(gate.OMB_GATE_NAME).toBe(name);
+      const upstream = JSON.parse(gate.OMB_GATE_UPSTREAM);
+      expect(upstream.args).toEqual([expect.stringMatching(/harness-mcp-proxy\.ts$/), name]);
+      const tokens = Object.keys(upstream.env).filter(key => key.startsWith("OMB_MCP_TOKEN"));
+      expect(tokens).toHaveLength(1);
+      expect(upstream.env[tokens[0]]).toBeTruthy();
+      return { config: configs[0], token: upstream.env[tokens[0]] };
+    };
+    const browser = mount("browser"), data = mount("data");
+    expect(browser.config).not.toBe(data.config);
+    expect(browser.token).not.toBe(data.token);
     expect(dump.env.AGENT_BROWSER_SESSION).toBeUndefined();
     expect(dump.env.AGENT_BROWSER_ENCRYPTION_KEY).toBeUndefined();
     expect(dump.calls.some((call: any) => call.method === "turn/start")).toBe(true);

@@ -1,4 +1,4 @@
-import { rmSync } from "node:fs";
+import { resetTestDataDir } from "./testing/cleanup.ts";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { queuedChannelMessage, queueChannelMessage } from "./channel-queue.ts";
@@ -14,7 +14,7 @@ import { Store, type Message } from "./store.ts";
 const sonnet: ModelSelection = { instanceId: "claude", model: "claude-sonnet-5" };
 const OWNER: RequestAuth = { kind: "loopback", scopes: ["admin", "client"] };
 
-beforeEach(() => rmSync(DATA_DIR, { recursive: true, force: true }));
+beforeEach(() => resetTestDataDir(DATA_DIR));
 
 function fixture(options: { busy?: boolean; roomWorking?: boolean } = {}) {
   const store = new Store(() => sonnet);

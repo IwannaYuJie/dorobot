@@ -2,6 +2,7 @@
 // points at part of it and asks for a change, the bot replaces it with update_html, and the person shares it from the
 // page's card. One loopback stub stands in for the Admin's token route and the pages Worker; no model is called and
 // no external service is reached.
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -70,6 +71,7 @@ it("shows a jsx page, takes what the person pointed at to the bot as records, re
   };
   const planPath = join(fixture.info.dataDir, "room-plan.json");
   const bot = (await cli("new-bot", "--name", "Designer")).bot;
+  grantFixture(fixture.info.dataDir, { botId: bot.id }, ["mcp:agents:show_html", "mcp:agents:update_html"]);
   const threadId = bot.activeTaskId as string;
   const evidence = () => (existsSync(`${planPath}.evidence.jsonl`) ? readFileSync(`${planPath}.evidence.jsonl`, "utf8").trim().split("\n").filter(Boolean) : [])
     .map((line) => JSON.parse(line)).filter((entry: any) => entry.botId === bot.id);
@@ -105,6 +107,7 @@ it("shows a jsx page, takes what the person pointed at to the bot as records, re
   expect(sent.status, JSON.stringify(sent.body)).toBe(202);
   expect(sent.body.message).toMatchObject({ role: "user", text: "Make this one stand out", pointed: [{ appId, label: "“Pro $49 Choose”" }] });
   await settled();
+  expect(evidence()).toHaveLength(2);
   const turn = evidence().at(-1);
   expect(results(turn)).toEqual([`Updated app ${appId}.`]);
   const prompt = JSON.stringify(turn.prompt);
@@ -137,4 +140,27 @@ it("shows a jsx page, takes what the person pointed at to the bot as records, re
   // Sharing gives the page's own card the link; no second card is posted.
   const cards = (await transcript()).filter((message) => message.publishedPage);
   expect(cards.map((message) => [message.id, message.publishedPage.state])).toEqual([[appId, "live"]]);
+
+  // Neither the app itself nor a paired visitor can use the designer's page tools.
+  const pair = await api("/api/auth/pairing", { method: "POST", body: JSON.stringify({ label: "Page guest", scopes: ["client"] }) });
+  const guest = await api("/api/auth/pair", { method: "POST", body: JSON.stringify({ code: pair.body.code }) });
+  expect(guest.body.token).toBeTruthy();
+  for (const [text, token, input] of [
+    ["App edit request", null, { appMessage: { messageId: appId, text: "App edit request" } }],
+    ["Guest edit request", guest.body.token, { text: "Guest edit request", pointed: [{ ...pointed, rev: 1 }] }],
+  ] as const) {
+    const response = await realFetch(`${fixture.info.url}/api/bots/${bot.id}/messages`, {
+      method: "POST", headers: { "content-type": "application/json", origin: fixture.info.url,
+        ...(token ? { authorization: `Bearer ${token}` } : { "x-openmausbot-desktop-owner": owner }) },
+      body: JSON.stringify({ threadId, sendId: randomBytes(16).toString("hex"), ...input }),
+    });
+    expect(response.status).toBe(202);
+    await settled();
+    const rows = await transcript();
+    const reply = rows.findLast(m => m.role === "bot" && m.kind === "text");
+    expect(reply.text).toContain("Handled without teammate tools:");
+    expect(reply.text).toContain(text);
+    expect(evidence()).toHaveLength(2);
+    expect(rows.find(m => m.id === appId).app.rev).toBe(1);
+  }
 }, 120_000);

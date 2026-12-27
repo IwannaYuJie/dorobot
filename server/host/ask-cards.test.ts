@@ -401,6 +401,14 @@ describe("askToolName", () => {
   const bot = (toolScope?: BotRecord["toolScope"]) => ({ modelSelection: { instanceId: "claude", model: "m" }, toolScope }) as BotRecord;
   const claude = () => ({ kind: "mcp" as const, server: "ogb", name: "ask_user" });
 
+  it("only advertises a question tool available to both the bot and this turn", () => {
+    const selected = { allow: ["mcp:ogb:ask_user"] };
+    expect(askToolName(bot(), claude, { allow: [] })).toBeUndefined();
+    expect(askToolName(bot(), claude, { allow: ["mcp:agents:*"] })).toBeUndefined();
+    expect(askToolName(bot({ allow: [] }), claude, selected)).toBeUndefined();
+    expect(askToolName(bot(), claude, selected)).toBe("mcp__ogb__ask_user");
+  });
+
   it("names the engine's question tool as its model calls it, unless the bot's tool selection leaves it out", () => {
     expect(askToolName(bot(), claude)).toBe("mcp__ogb__ask_user");
     expect(askToolName(bot(), () => ({ kind: "native", name: "AskQuestion" }))).toBe("AskQuestion");

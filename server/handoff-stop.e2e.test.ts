@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 // The person stops one teammate's work on their request, end to end on the scripted engine. Other work waiting in that
 // teammate's thread still runs to the end, and another request in the same words, open in another conversation, can still
 // hand the teammate work afterwards: the stop holds only for the request it stopped.
@@ -20,6 +21,8 @@ it("stops one hand-off and leaves the next request in that teammate's thread goi
   try {
     const asker = (await cli("new-bot", "--name", "Post")).bot;
     const research = (await cli("new-bot", "--name", "Research")).bot;
+    grantFixture(session.info.dataDir, { botId: asker.id }, ["agents:coordinate_bots"]);
+    grantFixture(session.info.dataDir, { botId: research.id }, ["mcp:agents:list_room_targets"]);
     const { task: second } = await request(`/api/bots/${asker.id}/tasks`, { method: "POST", body: JSON.stringify({ title: "Second chat" }) }, session.info.url) as any;
     const planPath = join(session.info.dataDir, "room-plan.json");
     const started = join(session.info.dataDir, "research-started");

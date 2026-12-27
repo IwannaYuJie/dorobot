@@ -10,11 +10,12 @@ const marker = join(dataDir, 'expire-approvals');
 registerHooks({
   load(url, context, nextLoad) {
     const result = nextLoad(url, context);
-    if (!url.endsWith('/server/drivers/claude.ts')) return result;
+    const acp = url.endsWith('/server/drivers/acp/core.ts');
+    if (!acp && !url.endsWith('/server/drivers/claude.ts')) return result;
     const source = String(result.source);
-    // The broker's one timer is the only setTimeout in its scope.
-    const anchor = 'const timeoutMs = opts.timeoutMs ?? 15 * 60_000;';
-    if (source.split(anchor).length !== 2) throw new Error('Claude permission broker timer seam changed');
+    const anchor = acp ? 'const timer = setTimeout(() => {\n            emit({ ...base(threadId, current.turnId), type: "runtime.error", message: DENY_TIMEOUT_NOTE });'
+      : 'const timeoutMs = opts.timeoutMs ?? 15 * 60_000;';
+    if (source.split(anchor).length !== 2) throw new Error('Permission timer seam changed: ' + url);
     return { ...result, source: `
       import { existsSync as approvalMarkerExists } from 'node:fs';
       function approvalFixtureTimeout(callback, _delay) {
@@ -25,6 +26,6 @@ registerHooks({
         }, 25);
         return timer;
       }
-    ` + source.replace(anchor, `${anchor} const setTimeout = approvalFixtureTimeout;`) };
+    ` + source.replace(anchor, acp ? anchor.replace('setTimeout', 'approvalFixtureTimeout') : `${anchor} const setTimeout = approvalFixtureTimeout;`) };
   },
 });

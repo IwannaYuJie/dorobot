@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { launchRestartableServer } from "./testing/restartable-server.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
@@ -24,6 +25,7 @@ it("returns and reads the waiting thread page while the single-window bot stays 
       return await response.json() as any;
     };
     const bot = (await api("/api/bots", { name: "Review" })).bot;
+    grantFixture(server.dataDir, { botId: bot.id }, ["mcp:agents:request_credential"]);
     const path = "/api/bots/" + bot.id;
     const side = (await api(path + "/tasks", { title: "Request" })).task.threadId;
     writeFileSync(server.planPath, JSON.stringify({ [bot.id]: { script: [{

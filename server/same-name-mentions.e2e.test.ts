@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 // Two bots on a Team Cloud share a name, end to end. In a room with both, the one a person picks from the @ list is the
 // one that answers, also when the line waits behind a running turn; the same name typed with no pick is refused in plain
 // words before anything is queued; a name only one bot has still works. In a one-to-one chat the picked teammate is the
@@ -60,6 +61,8 @@ beforeAll(async () => {
   lead = await create({ name: "Tessaly", title: "Support lead", reportsTo: OLIVE.email });
   analyst = await create({ name: "Marlowe", title: "Analyst", reportsTo: OLIVE.email });
   chief = await create({ name: "Marlowe", reportsTo: OLIVE.email });
+  grantFixture(join(team.home, ".openmausbot"), { botId: lead.id }, ["mcp:agents:post_to_room", "agents:coordinate_bots", "mcp:agents:list_room_targets"]);
+  for (const bot of [analyst, chief]) grantFixture(join(team.home, ".openmausbot"), { botId: bot.id }, ["mcp:agents:list_room_targets"]);
   expect((await team.as(olive, "PATCH", `/api/bots/${chief.id}`, { chiefOfStaff: true })).status).toBe(200);
   const made = await team.as(olive, "POST", "/api/groups", { name: "Launch", memberIds: [lead.id, analyst.id, chief.id],
     setup: { bulletin: "", defaultResponder: { kind: "member", botId: lead.id } } });

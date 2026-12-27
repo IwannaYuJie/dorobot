@@ -1,3 +1,5 @@
+import { restartWithAcp } from "./testing/question-engine.ts";
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 // What a Chief sends a teammate that already has its work goes into that work, on one server of the person's own with the
 // scripted fake engine (docs/runtime-contract.md §2 and §9). Clive, a Chief of Staff, hands Mira work. A question Mira ends
 // on comes back to Clive, and Clive's reply to her thread, in any later turn and without naming the question, answers it:
@@ -41,6 +43,7 @@ const askScenario = (test: (f: any) => Promise<void>) => scenario(test, true);
 async function scenario(test: (f: any) => Promise<void>, shared = false) {
   const session = await launchVerificationServer({ ...process.env }, undefined, undefined, undefined, undefined, { scripted: true, shared });
   const { url, dataDir } = session.info;
+  let questions: Awaited<ReturnType<typeof restartWithAcp>> | undefined;
   try {
     const api = async (method: string, path: string, body?: unknown) => {
       const response = await fetch(`${url}${path}`, { method, headers: { "content-type": "application/json", origin: url },
@@ -57,11 +60,16 @@ async function scenario(test: (f: any) => Promise<void>, shared = false) {
     const planPath = join(dataDir, "room-plan.json");
     const plan: Record<string, { script: unknown[] }> = { [clive.id]: { script: [] }, [mira.id]: { script: [] } };
     const script = (botId: string, ...entries: unknown[]) => {
+      grantFixture(dataDir, { botId }, ["agents:coordinate_bots", "mcp:agents:list_room_targets"]);
       (plan[botId] ??= { script: [] }).script.push(...entries);
       writeFileSync(planPath, JSON.stringify(plan));
     };
     writeFileSync(planPath, JSON.stringify(plan));
-    const askMeFirst = async () => {
+    const askMeFirst = async (nativeQuestion = true) => {
+      if (nativeQuestion) {
+        questions = await restartWithAcp(session, mira.id, "question");
+        expect((await api("PATCH", `/api/bots/${mira.id}`, { modelSelection: questions.modelSelection, approvalMode: "ask", applyToAllThreads: true })).status).toBe(200);
+      }
       for (const id of [clive.id, mira.id]) expect((await api("PATCH", `/api/bots/${id}`, { approvalMode: "ask", applyToAllThreads: true })).status).toBe(200);
     };
     const say = async (botId: string, threadId: string, text: string) => {
@@ -87,7 +95,7 @@ async function scenario(test: (f: any) => Promise<void>, shared = false) {
     const open = (name: string) => writeFileSync(gate(name), "open");
     const ready = (name: string) => join(dataDir, `${name}.ready`);
     try {
-      await test({ api, bot, clive, mira, job: clive.activeTaskId as string, script, askMeFirst, say, roots, children, turns, keys, turn, told, given, replies,
+      await test({ api, bot, dataDir, clive, mira, job: clive.activeTaskId as string, script, askMeFirst, say, roots, children, turns, keys, turn, told, given, replies,
         messages, said, tasks, gate, open, ready });
     } catch (error) {
       const names: Record<string, string> = { [clive.id]: "Clive", [mira.id]: "Mira" };
@@ -101,12 +109,13 @@ async function scenario(test: (f: any) => Promise<void>, shared = false) {
     }
     expect(turns(clive.id).concat(turns(mira.id)).filter((record) => record.unplanned).map((record) => ownTurnText(record.prompt).slice(0, 300))).toEqual([]);
   } finally {
+    await questions?.close();
     await session.close();
   }
 }
 
 it("Q1 takes Clive's later reply to Mira's thread as the answer to the question her work waits on, not as new work", () => askScenario(async (f) => {
-  await f.askMeFirst();
+  await f.askMeFirst(false);
   f.script(f.clive.id,
     { key: "C0", match: ["Q1-JOB"], steps: [{ arguments: { bot_ids: [f.mira.id], message: "Q1-BRIEF: tag the release and report the tag." } }], reply: "C0: Mira is tagging it." },
     { key: "C-ASKED", match: [QUESTION_FROM_MIRA, "which repository?"], reply: "C-ASKED: Mira asks which repository; I asked you." },
@@ -144,7 +153,7 @@ it("Q2 takes Clive's reply to Mira's thread as the answer to the card her ask to
     { key: "C-REPLY", match: ["Q2-SAG"], steps: [{ arguments: { bot_ids: [f.mira.id], message: "Only the footer text" } }], reply: "C-REPLY: passed on." },
     { key: "C1", match: [SETTLED, REPORT_FROM_MIRA], reply: "Q2-FINAL: the fix is in." });
   f.script(f.mira.id, { key: "M1", match: ["Q2-BRIEF"], timeoutMs: 90_000,
-    steps: [{ server: "ogb", tool: "ask_user", arguments: { question, choices: ["Only the footer text", "The footer and the welcome text"] }, capture: { answer: "([\\s\\S]+)" } }],
+    question, choices: ["Only the footer text", "The footer and the welcome text"],
     reply: "Q2-RESULT: done with {{answer}}" });
   await f.say(f.clive.id, f.job, "Q2-JOB: have Mira apply the fix.");
   await expect.poll(() => f.children()[0]?.status, { timeout: 30_000 }).toBe("running");
@@ -246,7 +255,7 @@ it("F4 keeps a second assignment Clive hands Mira in the same turn its own job, 
 
 const PERSON_QUESTION = "Keep the old pricing page as a backup?";
 const askThePerson = (f: any, key: string) => f.script(f.mira.id, { key: "M1", match: [key], timeoutMs: 90_000,
-  steps: [{ server: "ogb", tool: "ask_user", arguments: { question: PERSON_QUESTION, choices: ["Keep it", "Delete it"] }, capture: { answer: "([\\s\\S]+)" } }],
+  question: PERSON_QUESTION, choices: ["Keep it", "Delete it"],
   reply: `${key}-RESULT: done with {{answer}}` });
 const asking = async (f: any, chat: string) => (await f.messages(chat)).find((message: any) => message.card?.subtitle === PERSON_QUESTION)?.card;
 
@@ -324,6 +333,7 @@ it("P4 keeps Mira's question from a Clive turn a webhook started: it is not list
 
   const hook = await f.api("POST", "/api/webhooks", { name: "P4", prompt: "P4-HOOK: tell Mira to keep it.", botId: f.clive.id, runOn: "maus" });
   expect(hook.status, JSON.stringify(hook.body)).toBe(201);
+  grantFixture(f.dataDir, { routineId: hook.body.webhook.id }, ["agents:coordinate_bots"]);
   const delivered = await fetch(hook.body.credential.url, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
   expect(delivered.status).toBe(202);
   await expect.poll(() => f.keys(f.clive.id), { timeout: 30_000 }).toEqual(["C-HOOK"]);
@@ -343,6 +353,7 @@ it("P7 keeps Mira's question from a Clive turn a scheduled routine started: it i
 
   const routine = await f.api("POST", "/api/routines", { name: "P7", prompt: "P7-ROUTINE: tell Mira to keep it.", botId: f.clive.id, schedule: { type: "daily", time: "09:00", weekdays: [1] } });
   expect(routine.status, JSON.stringify(routine.body)).toBe(201);
+  grantFixture(f.dataDir, { routineId: routine.body.routine.id }, ["agents:coordinate_bots"]);
   expect((await f.api("POST", `/api/routines/${routine.body.routine.id}/run`)).status).toBe(201);
   await expect.poll(() => f.keys(f.clive.id), { timeout: 30_000 }).toEqual(["C-ROUTINE"]);
   expect(f.given("C-ROUTINE")).not.toContain("Teammates you manage wait on the person's answer");

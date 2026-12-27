@@ -143,7 +143,8 @@ export class ProviderRegistry {
     this.manifestWatched = true;
     modelManifest().onChange(() => {
       for (const instance of this.instances()) {
-        if (MANIFEST_REBUILT_DRIVERS.has(instance.driverKind)) void this.refreshModels(instance.instanceId).catch(() => {});
+        // A catalog update changes the model list, not the CLI or sign-in being probed.
+        if (MANIFEST_REBUILT_DRIVERS.has(instance.driverKind)) void instance.refreshModels?.().catch(() => {});
       }
     });
     startModelManifestRefresh();

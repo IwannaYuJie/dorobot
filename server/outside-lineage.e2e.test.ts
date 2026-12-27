@@ -33,6 +33,14 @@ const turnWith = (marker: string, where: "prompt" | "systemPrompt" = "prompt") =
 const confined = (turn: { argv: string[] }) => turn.argv.includes("--restricted");
 const skillNamed = (name: string) => ({ name, description: "Write the digest.", source: "local:test", enabled: true, text: `---\nname: ${name}\ndescription: Write the digest.\n---\n\nWrite the digest.\n` });
 const atFull = (turn: { argv: string[] }) => turn.argv[turn.argv.indexOf("--permission-mode") + 1] === "bypassPermissions";
+// Only the chief's main owner turn is unscoped. A normal turn without a grant
+// must be unconfined and still expose no native tools, including after a handoff.
+function expectScoped(turn: { argv: string[] }) {
+  expect(confined(turn)).toBe(false);
+  expect(turn.argv[turn.argv.indexOf("--permission-mode") + 1]).toBe("dontAsk");
+  expect(turn.argv[turn.argv.indexOf("--tools") + 1]).toBe("");
+  expect(turn.argv).not.toContain("--permission-prompt-tool");
+}
 
 let fx: CloudSendFixture, team: CloudTeamFixture, ada: string;
 beforeAll(async () => {
@@ -118,7 +126,7 @@ describe("a Team Cloud", () => {
     expect((await team.as(ada, "POST", `/api/routines/${id}/run`)).status).toBe(201);
     const saved = await turnWith("routine-saved-by-a-person");
     expect(confined(saved)).toBe(false);
-    expect(atFull(saved)).toBe(true);
+    expectScoped(saved);
     await finish(scout.id);
   }, hostTimeout(120_000));
 
@@ -259,7 +267,7 @@ describe("a Team Cloud", () => {
     expect((await team.as(ada, "POST", `/api/bots/${scout.id}/messages`, { text: "person-new-chat", threadId: mine })).status).toBe(202);
     const turn = await turnWith("person-new-chat");
     expect(confined(turn)).toBe(false);
-    expect(atFull(turn)).toBe(true);
+    expectScoped(turn);
     await finish(scout.id);
   }, hostTimeout(120_000));
 
@@ -482,7 +490,7 @@ describe("a Team Cloud", () => {
     const handed = await internal(chief.id, chief.threadId, "/api/internal/coordinate-bots", { botIds: [mate.id], message: "person-handed-work", reply: "none" }, capability);
     const handedTurn = await turnWith("person-handed-work");
     expect(confined(handedTurn)).toBe(false);
-    expect(atFull(handedTurn)).toBe(true);
+    expectScoped(handedTurn);
     expect((await internal(chief.id, chief.threadId, "/api/internal/post-to-room", { groupId: room.id, message: "person-room-post" }, capability)).status).toBe(201);
     expect(((await internal(chief.id, chief.threadId, "/api/internal/memory", { action: "append", text: "person-note" }, capability)).body as any)?.state).not.toBe("pending");
     expect((await internal(chief.id, chief.threadId, "/api/internal/manage-room", { roomId: room.id, action: "set_bulletin", bulletin: "person-bulletin" }, capability)).status).toBe(200);
@@ -612,7 +620,7 @@ describe("a desktop", () => {
     const port = Number(new URL(fx.desktopBase).port) + 1;
     expect((await fetch(`http://127.0.0.1:${port}/hooks/${hook.webhook.endpointId}/${encodeURIComponent(hook.credential.secret)}`, { method: "POST", headers: { "content-type": "application/json", "idempotency-key": randomBytes(6).toString("hex") }, body: JSON.stringify({ text: "marker-desk-skill please run /desk-digest now" }) })).status).toBe(202);
     const turn = await turnWith("marker-desk-skill");
-    expect(atFull(turn)).toBe(true);
+    expectScoped(turn);
     expect(JSON.stringify(turn.prompt)).not.toContain("The user ran your desk-digest skill");
     writeFileSync(release, "");
     await sleep(1_500);
@@ -628,12 +636,12 @@ describe("a desktop", () => {
     const hook = (await local("POST", "/api/webhooks", { name: "Desk hook", prompt: "Handle the event.", botId: chief.id })).body;
     const port = Number(new URL(fx.desktopBase).port) + 1;
     expect((await fetch(`http://127.0.0.1:${port}/hooks/${hook.webhook.endpointId}/${encodeURIComponent(hook.credential.secret)}`, { method: "POST", headers: { "content-type": "application/json", "idempotency-key": randomBytes(6).toString("hex") }, body: JSON.stringify({ text: "marker-desktop" }) })).status).toBe(202);
-    expect(atFull(await turnWith("marker-desktop"))).toBe(true);
+    expectScoped(await turnWith("marker-desktop"));
     const thread = ((await local("GET", "/api/routines")).body.runs as any[]).find((run) => run.webhookId === hook.webhook.id).threadId as string;
     const minted = await (await fetch(`${fx.desktopBase}/api/testing/internal-capability`, { method: "POST", headers: { "content-type": "application/json", "x-openmausbot-test-capability": KEY }, body: JSON.stringify({ botId: chief.id, threadId: thread }) })).json() as any;
     const sent = await fetch(`${fx.desktopBase}/api/internal/coordinate-bots?fromBotId=${chief.id}`, { method: "POST", headers: { authorization: `Bearer ${minted.token}`, "content-type": "application/json" }, body: JSON.stringify({ fromBotId: chief.id, fromThreadId: thread, botIds: [mate.id], message: "brief-desktop", reply: "none" }) });
     expect(sent.status).toBe(200);
-    expect(atFull(await turnWith("brief-desktop"))).toBe(true);
+    expectScoped(await turnWith("brief-desktop"));
     expect((await local("GET", "/api/bots")).body.bots.find((row: any) => row.id === mate.id).approvalMode).toBe("ask");
     writeFileSync(release, "");
     await sleep(1_500);

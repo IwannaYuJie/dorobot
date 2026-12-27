@@ -1,3 +1,4 @@
+import { resetTestDataDir } from "./testing/cleanup.ts";
 import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync, StatementSync } from "node:sqlite";
@@ -49,7 +50,7 @@ const msg = (id: string, text: string, extra: Partial<Message> = {}): Message =>
 describe("message-db", () => {
   beforeEach(() => {
     closeMessageDb();
-    rmSync(DATA_DIR, { recursive: true, force: true });
+    resetTestDataDir(DATA_DIR);
     mkdirSync(DATA_DIR, { recursive: true });
   });
 
@@ -488,7 +489,7 @@ describe("message-db", () => {
 describe("latestPersonLineAts", () => {
   beforeEach(() => {
     closeMessageDb();
-    rmSync(DATA_DIR, { recursive: true, force: true });
+    resetTestDataDir(DATA_DIR);
     mkdirSync(DATA_DIR, { recursive: true });
   });
 
@@ -509,7 +510,7 @@ describe("latestPersonLineAts", () => {
 describe("messages_thread_at", () => {
   beforeEach(() => {
     closeMessageDb();
-    rmSync(DATA_DIR, { recursive: true, force: true });
+    resetTestDataDir(DATA_DIR);
     mkdirSync(DATA_DIR, { recursive: true });
   });
 
@@ -561,7 +562,7 @@ describe("describeMissingFts5", () => {
 describe("recall of digest rows", () => {
   beforeEach(() => {
     closeMessageDb();
-    rmSync(DATA_DIR, { recursive: true, force: true });
+    resetTestDataDir(DATA_DIR);
     mkdirSync(DATA_DIR, { recursive: true });
   });
 
@@ -579,7 +580,7 @@ describe("recall of digest rows", () => {
 describe("notification_log", () => {
   beforeEach(() => {
     closeMessageDb();
-    rmSync(DATA_DIR, { recursive: true, force: true });
+    resetTestDataDir(DATA_DIR);
     mkdirSync(DATA_DIR, { recursive: true });
   });
 
@@ -655,7 +656,7 @@ describe("attachment-name index for threadsReferencing", () => {
 
   beforeEach(() => {
     closeMessageDb();
-    rmSync(DATA_DIR, { recursive: true, force: true });
+    resetTestDataDir(DATA_DIR);
     mkdirSync(DATA_DIR, { recursive: true });
   });
 

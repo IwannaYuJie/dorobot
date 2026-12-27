@@ -1,3 +1,4 @@
+import { grantFixture } from "../testing/turn-access-fixture.ts";
 // A burst end to end on the scripted engine: proposed by the bot's tool, started only by the person's press, fanned out, and merged in the parent chat.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -14,6 +15,7 @@ it("previews, runs only on Run, and writes one merged result", async () => {
     request(path, body === undefined ? {} : { method, body: JSON.stringify(body) }, session.info.url) as Promise<any>;
   try {
     const bot = (await cli("new-bot", "--name", "Researcher")).bot;
+    grantFixture(session.info.dataDir, { botId: bot.id }, ["mcp:agents:burst"]);
     const planPath = join(session.info.dataDir, "room-plan.json");
     writeFileSync(planPath, JSON.stringify({
       [bot.id]: { script: [

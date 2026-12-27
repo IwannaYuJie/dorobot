@@ -1,4 +1,5 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { resetTestDataDir } from "./testing/cleanup.ts";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -28,7 +29,7 @@ function engine(instanceId: string, driverKind: string, displayName: string, ove
 }
 
 describe("quotaSwitchEnabled", () => {
-  afterEach(() => rmSync(DATA_DIR, { recursive: true, force: true }));
+  afterEach(() => resetTestDataDir(DATA_DIR));
 
   it("is on unless OMB_QUOTA_SWITCH=0 switches it off", () => {
     // On by default: the card is only an offer, and nothing changes until it is answered.
@@ -170,7 +171,7 @@ describe("quota switch", () => {
 
   afterEach(() => {
     closeMessageDb();
-    rmSync(DATA_DIR, { recursive: true, force: true });
+    resetTestDataDir(DATA_DIR);
   });
 
   describe("carrying on by itself", () => {

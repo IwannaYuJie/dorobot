@@ -153,11 +153,22 @@ export function useTranscriptViewport<T extends { id: string; role?: string }>({
   const keepOnScreen = (next: TranscriptWindowBounds): TranscriptWindowBounds => {
     const el = scrollRef.current, list = transcriptRef.current;
     if (!el || !list) return next;
-    const shown = rowsInView(el, list, restingCardId.current)
-      .map((row) => messages.findIndex((message) => message.id === row.rowId))
-      .filter((index) => index >= 0);
-    if (shown.length === 0) return next;
-    return holdRows(next, messages.length, { first: Math.min(...shown), last: Math.max(...shown) }, Infinity)!;
+    const rows = rowsInView(el, list, restingCardId.current);
+    if (rows.length === 0) return next;
+    let first = -1, last = -1;
+    if (rows.length === 1) {
+      const id = rows[0]!.rowId;
+      first = messages.findIndex((message) => message.id === id);
+      last = first;
+    } else {
+      const remaining = new Set(rows.map((row) => row.rowId));
+      for (let index = 0; index < messages.length && remaining.size; index++) {
+        if (!remaining.delete(messages[index]!.id)) continue;
+        if (first < 0) first = index;
+        last = index;
+      }
+    }
+    return first < 0 ? next : holdRows(next, messages.length, { first, last }, Infinity)!;
   };
   const readingBottom = () => {
     const el = scrollRef.current;

@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -21,6 +22,7 @@ it("reads, edits and verifies long automation instructions through the real MCP 
     ? readFileSync(evidencePath, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
   try {
     const { bot } = await control("new-bot", "--name", "Instruction fixture");
+    grantFixture(fixture.info.dataDir, { botId: bot.id }, ["mcp:agents:trigger", "mcp:agents:trigger_info"]);
     const tool = async (name: string, args: unknown, expectError = false) => {
       const count = turns().length;
       writeFileSync(planPath, JSON.stringify({ [bot.id]: { steps: [{ tool: name, arguments: args, expectError }], reply: "Fixture complete." } }));

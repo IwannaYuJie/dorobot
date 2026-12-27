@@ -1661,6 +1661,40 @@ describe("RuntimeCoordinator: every turn a root (beginTurn, endTurn, answerRoot,
     expect(w.coordinator.activeDirect("chief-chat")).toBe(false);
   });
 
+  it("queues capped room roots and continues them in FIFO order in the same room threads", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "room-continuations-"));
+    const w = world(undefined, {}, dir);
+    const note = "The computer is free again. Continue where you left off.";
+    const ids = ["z-first", "a-second"];
+    try {
+      for (const id of ids) {
+        begun(w, inRoom(id, `group-${id}`, `room-${id}`), id);
+        w.coordinator.endTurn(id, { ok: true, text: "half", cap: { note } });
+        expect(w.coordinator.status(id)!.assignment).toMatchObject({
+          assignee: { botId: id, destination: { kind: "room_thread", groupId: `group-${id}`, threadId: `room-${id}` } },
+          status: "queued", executions: 1, continuation: { note, count: 1 },
+        });
+        if (id === ids[0]) await sleep(5);
+      }
+      w.coordinator.tick();
+      await flush();
+      expect(w.host.runs.map(run => run.node.id)).toEqual(ids);
+      const db = new DatabaseSync(join(dir, "runtime.db"), { readOnly: true });
+      try {
+        const events = db.prepare("SELECT kind FROM assignment_events WHERE assignment_id = ? ORDER BY id");
+        for (const { node, composed } of w.host.runs) {
+          expect(node).toMatchObject({ groupId: `group-${node.id}`, threadId: `room-${node.id}` });
+          expect(composed).toMatchObject({ turn: "continued", note });
+          expect(w.coordinator.status(node.id)!.assignment).toMatchObject({ status: "completed", outcome: "done", executions: 2 });
+          expect(events.all(node.id).map(row => row.kind)).toEqual(["enqueued", "started", "continued", "admitted", "started", "settled", "reported"]);
+        }
+      } finally { db.close(); }
+    } finally {
+      w.coordinator.close();
+      await removeTempDir(dir);
+    }
+  });
+
   it("endTurn with cap continues the root in place: the continued turn carries the note and the handoff path, and a cap from host.run continues it again", async () => {
     const w = world((node, text) => node.id === "gen-1" && text.includes("/handoffs/1.md")
       ? { ok: true, text: "more", cap: { note: "The step cap was reached again.", handoffPath: "/handoffs/2.md" } } : undefined);
@@ -2228,4 +2262,122 @@ it("uses one live read and distinguishes waiting from needs_input before project
   } finally {
     coordinator.close();
   }
+});
+
+describe("incremental resume", () => {
+  const start = (targets = [builder, tester], routine = false) => {
+    const w = world(() => "hold");
+    const c = w.coordinator;
+    begun(w, chief, "root", "Ship", routine ? { opener: {
+      requester: { kind: "routine_run", runId: "scheduled" }, origin: { kind: "routine", source: "routine" },
+    } } : {});
+    const jobs = targets.map(t => send(w, chief, "root", undefined, t, t.botId).node);
+    ended(w, "root");
+    c.tick();
+    const replies = () => w.host.runs.filter(r => r.node.id === "root").map(r => r.text);
+    const finish = (id: string, text = "done") => w.host.release(id, { ok: true, text });
+    return { c, jobs, replies, finish, host: w.host };
+  };
+
+  it("names the outstanding sibling and delivers only new reports on each turn", async () => {
+    const { c, jobs: [a, b], replies, finish } = start();
+    await finish(a!.id, "first artifact");
+    c.tick();
+    expect(replies()[0]).toContain(`report on assignment ${a!.id}`);
+    expect(replies()[0]).toContain(`@tester (${b!.id}, running)`);
+    expect(replies()[0]).not.toContain("one final answer");
+    await finish("root");
+    c.tick();
+    expect(replies()).toHaveLength(1);
+    await finish(b!.id, "second artifact");
+    c.tick();
+    expect(replies()[1]).toContain("second artifact");
+    expect(replies()[1]).not.toContain("first artifact");
+    expect(replies()[1]).not.toContain("Still pending");
+    await finish("root");
+    c.tick();
+    expect(c.node("root")?.status).toBe("completed");
+    expect(c.status("root")?.inbox.filter(i => !i.deliveredAt)).toEqual([]);
+    expect(replies()).toHaveLength(2);
+  });
+
+  it("queues two finishes during a routine resume until the current turn ends", async () => {
+    const { c, jobs: [a, b, d], replies, finish } = start([builder, tester, { botId: "ops", threadId: "ops-work" }], true);
+    await finish(a!.id, "one");
+    c.tick();
+    expect(replies()).toHaveLength(1);
+    const pending = () => c.hasPendingChildren(c.node("root")!);
+    expect(pending()).toBe(true);
+    await Promise.all([finish(b!.id, "two"), finish(d!.id, "three")]);
+    c.tick();
+    expect(pending()).toBe(true);
+    expect(replies()).toHaveLength(1);
+    expect(c.status("root")?.inbox.filter(i => !i.deliveredAt)).toHaveLength(2);
+    await finish("root");
+    c.tick();
+    expect(pending()).toBe(false);
+    expect(replies()[1]).not.toContain(a!.id);
+    for (const id of [b!.id, d!.id]) expect(replies()[1]!.split(id)).toHaveLength(2);
+    await finish("root");
+    c.tick();
+    expect(replies()).toHaveLength(2);
+    expect(c.node("root")?.status).toBe("completed");
+  });
+
+  it.each(["failed", "cancelled", "interrupt_bot"])("returns %s without ending the other work", async outcome => {
+    const { c, jobs: [a, b], replies, host } = start();
+    if (outcome === "failed") await host.release(a!.id, { ok: false, text: "failed build" });
+    else if (outcome === "cancelled") c.stopHandoff(a!.id);
+    else expect(c.interruptHandoff(a!.id, { byBotId: chief.botId, byBotName: "Chief", fromThreadId: chief.threadId, reason: "Pause" })).toBe("interrupted");
+    c.tick();
+    expect(c.node(b!.id)?.status).toBe("running");
+    expect(replies()[0]).toContain(`report on assignment ${a!.id}`);
+  });
+
+  it("combines near-simultaneous results held behind a busy requester", async () => {
+    const { c, jobs, replies, finish, host } = start();
+    host.busyAnswer = node => node.id === "root";
+    await finish(jobs[0]!.id);
+    c.tick();
+    await finish(jobs[1]!.id);
+    c.tick();
+    expect(replies()).toEqual([]);
+    host.busyAnswer = () => false;
+    c.tick();
+    expect(replies()).toHaveLength(1);
+    expect(replies()[0]).not.toContain("Still pending");
+    for (const job of jobs) expect(replies()[0]!.split(job.id)).toHaveLength(2);
+  });
+
+  it("keeps a single reply concise and ignores reply none", async () => {
+    const w = world(() => "hold");
+    const job = send(w, chief, "root", undefined, builder, "Build").node;
+    const notice = w.coordinator.enqueue(chief, "root", undefined, tester, "FYI", { reply: "none" }).node;
+    ended(w, "root");
+    w.coordinator.tick();
+    await w.host.release(job.id, { ok: true, text: "Built" });
+    w.coordinator.tick();
+    const text = w.host.runs.at(-1)!.text;
+    expect(text).toContain(job.id);
+    expect(text).not.toContain(notice.id);
+    expect(text).not.toContain("Still pending");
+    await w.host.release("root", { ok: true, text: "Final" });
+    expect(w.coordinator.node("root")?.status).toBe("completed");
+  });
+
+  it("answers a parked question without replaying its sibling's earlier result", async () => {
+    const { c, jobs: [a, b], replies, finish } = start();
+    await finish(a!.id, "NEEDS INPUT: Which region?");
+    await finish(b!.id, "older result");
+    c.tick();
+    expect(replies()[0]).toContain("Which region?");
+    expect(replies()[0]).toContain("older result");
+    expect(c.answerNode(a!.id, "West", { kind: "bot", botId: "chief" })).toBe(true);
+    await finish("root");
+    c.tick();
+    await finish(a!.id, "West done");
+    c.tick();
+    expect(replies()[1]).toContain("West done");
+    expect(replies()[1]).not.toContain("older result");
+  });
 });

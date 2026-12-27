@@ -49,6 +49,12 @@ export interface E2EOriginDeadlines {
   requestMs: number;
 }
 
+// Destroying one side of duplexPair alone can leave its peer waiting for EOF.
+function expireRequest(socket: Duplex) {
+  socket.end();
+  socket.destroy();
+}
+
 /** Each stream must send complete request headers within `headersMs` of opening or of its last response, and a request's
  * whole body within `requestMs`; otherwise the stream is destroyed. */
 function enforceDeadlines(server: ReturnType<typeof createServer>, deadlines: E2EOriginDeadlines) {
@@ -59,7 +65,7 @@ function enforceDeadlines(server: ReturnType<typeof createServer>, deadlines: E2
     guard.clear();
     // Only an unfinished request: a handler that never reads a GET (an event stream, a download) leaves it unconsumed.
     const body = setTimeout(() => {
-      if (!req.complete) req.socket.destroy();
+      if (!req.complete) expireRequest(req.socket);
     }, deadlines.requestMs);
     body.unref?.();
     const done = () => clearTimeout(body);
@@ -79,7 +85,7 @@ function enforceDeadlines(server: ReturnType<typeof createServer>, deadlines: E2
     };
     const arm = () => {
       clear();
-      timer = setTimeout(() => socket.destroy(), deadlines.headersMs);
+      timer = setTimeout(() => expireRequest(socket), deadlines.headersMs);
       timer.unref?.();
     };
     socket.once("close", clear);

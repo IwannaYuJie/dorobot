@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { existsSync, openSync, closeSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { setBotAccess } from "./host/turn-access.ts";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import { launchVerificationServer, runControlOmb, verificationServerEnvironment } from "../scripts/control-omb.ts";
@@ -95,6 +96,8 @@ it.each(["direct", "preview", "room", "goal"] as const)("keeps a corrupt persist
     const storedBot = bots.find((row: { id: string }) => row.id === bot.id);
     storedBot.toolScope = { allow: "all" };
     writeFileSync(file, JSON.stringify(bots));
+    // Dispatch reads the access ledger. The legacy bot setting remains visible for migration.
+    writeFileSync(join(fixture.info.dataDir, "turn-access.json"), JSON.stringify({ bot_id: { [bot.id]: storedBot.toolScope } }));
     restarted = spawn(process.execPath, ["--experimental-strip-types", fileURLToPath(new URL("./index.ts", import.meta.url))], {
       env: verificationServerEnvironment(process.env, fixture.info.dataDir, Number(new URL(fixture.info.url).port)),
       stdio: ["ignore", log, log],
@@ -165,20 +168,23 @@ it("refuses selection changes during direct and room turns and requires a truste
   });
 }, 60_000);
 
-it("carries the latest original tool selection into fresh direct and room MCP connections", async () => {
-  await withFixture("happy", async ({ api, control, dump }) => {
+it("carries the latest ledger selection into fresh direct and room MCP connections", async () => {
+  await withFixture("happy", async ({ api, control, dump, dataDir }) => {
     const server = { name: "notes", command: process.execPath, args: ["--experimental-strip-types", fileURLToPath(new URL("./testing/fake-mcp-server.ts", import.meta.url))], enabled: true };
     expect((await api("POST", "/api/mcp/servers", server)).status).toBe(201);
     expect((await api("PATCH", "/api/mcp/servers/notes", { enabled: true })).status).toBe(200);
     const { bot } = await control(["new-bot", "--name", "Scope dispatch fixture"]);
-    const direct = { allow: ["native:*", "mcp:notes:read_notes"] };
+    const ledger = join(dataDir, "turn-access.json");
+    const direct = { allow: ["native:read", "mcp:notes:read_notes"] };
+    setBotAccess(ledger, true, { action: "set", bot_id: bot.id, access: direct });
     expect((await api("PATCH", `/api/bots/${bot.id}`, { toolScope: direct })).status).toBe(200);
     await control(["send", "--bot", bot.id, "--text", "Reply once."]);
     const first = await dump();
     expect(JSON.parse(first.mcpConfig.mcpServers.notes.env.OMB_GATE_TOOL_SCOPE)).toEqual(direct);
     await control(["wait", "--bot", bot.id, "--timeout", "30"]);
-    const roomScope = { deny: ["mcp:notes:write_notes"] };
-    expect((await api("PATCH", `/api/bots/${bot.id}`, { toolScope: roomScope })).status).toBe(200);
+    const roomScope = { allow: ["mcp:notes:read_notes"] };
+    setBotAccess(ledger, true, { action: "set", bot_id: bot.id, access: roomScope });
+    expect((await api("PATCH", `/api/bots/${bot.id}`, { toolScope: { deny: ["mcp:notes:write_notes"] } })).status).toBe(200);
     const { channel } = await control(["new-channel", "--name", "Scope dispatch room", "--members", bot.id]);
     await control(["send-channel", "--channel", channel.id, "--text", "Reply once in this room."]);
     const second = await dump();

@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -120,6 +121,8 @@ rooms:
     expect(new Set(room.memberIds)).toEqual(new Set([lead.id, priya.id, marcus.id]));
 
     // Scripted: the Chief hands the site to both visitors and writes the report once both reported; each saves a screenshot.
+    grantFixture(session.info.dataDir, { botId: priya.id }, ["mcp:agents:list_room_targets"]);
+    grantFixture(session.info.dataDir, { botId: marcus.id }, ["mcp:agents:list_room_targets"]);
     writeFileSync(join(session.info.dataDir, "room-plan.json"), JSON.stringify({
       [lead.id]: { turns: [
         { steps: [{ arguments: { bot_ids: [priya.id, marcus.id], message: "Visit https://example.com as yourself and report what stopped you." } }], reply: "Briefed both visitors." },
@@ -212,10 +215,11 @@ rooms:
     expect(JSON.stringify(await botsNow())).toBe(before);
   }, 120_000);
 
-  it("stops a job whose teammate hangs when its time runs out, the teammate included", async () => {
+  it("stops the hanging teammate on timeout and reports its cancellation once", async () => {
     const never = join(dir, "never-opened");
     writeFileSync(join(session.info.dataDir, "room-plan.json"), JSON.stringify({
-      [lead.id]: { turns: [{}, {}, { steps: [{ arguments: { bot_ids: [priya.id], message: "Hold the line until told." } }], reply: "Asked Priya to hold." }] },
+      [lead.id]: { turns: [{}, {}, { steps: [{ arguments: { bot_ids: [priya.id], message: "Hold the line until told." } }], reply: "Asked Priya to hold." },
+        { reply: "Priya was stopped." }] },
       [priya.id]: { turns: [{}, { readyFile: join(dir, "priya-holding"), gateFile: never, reply: "Released." }] },
     }));
     const run = await cli(["run", "Room Lead", "Hold the line.", "--timeout", "4s", "--on-timeout", "stop", "--json"]);
@@ -225,8 +229,15 @@ rooms:
     expect(result).toMatchObject({ ok: false, exitCode: 4, status: "timed-out", stopped: [{ botName: "Priya" }] });
     await expect.poll(async () => {
       const after = json(await cli(["wait", "--thread", result.threadId, "--since", String(result.since), "--json"]));
-      return { state: after.state, nodes: after.job.nodes.map((node: any) => [node.botName, node.status]) };
-    }, { timeout: 20_000, interval: 500 }).toEqual({ state: "failed", nodes: [["Room Lead", "cancelled"], ["Priya", "cancelled"]] });
+      return { state: after.state, nodes: after.job.nodes };
+    }, { timeout: 20_000, interval: 500 }).toMatchObject({ state: "completed", nodes: [
+      { botName: "Room Lead", status: "completed", executions: 2, result: "Priya was stopped." },
+      { botName: "Priya", status: "cancelled", executions: 1, outcome: "stopped", result: "Stopped by user" },
+    ] });
+    const reports = readFileSync(join(session.info.dataDir, "room-plan.json.evidence.jsonl"), "utf8").trim().split("\n")
+      .map(line => JSON.parse(line)).filter(turn => turn.botId === lead.id && turn.threadId === result.threadId && turn.resumed);
+    expect(reports).toHaveLength(1);
+    expect(JSON.stringify(reports[0].prompt)).toMatch(/stopped|cancelled/i);
     await expect.poll(async () => (await botsNow()).find((bot) => bot.id === priya.id)?.busy, { timeout: 20_000, interval: 500 }).toBe(false);
   }, 120_000);
 });

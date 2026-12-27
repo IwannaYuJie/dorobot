@@ -1,4 +1,4 @@
-import { rmSync } from "node:fs";
+import { resetTestDataDir } from "../testing/cleanup.ts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CUSTOM_SECRET_TARGET } from "../../shared/credential-request.ts";
 import { parseOptionsCardInput } from "../../shared/options-card.ts";
@@ -316,7 +316,7 @@ describe("the card a bot's lock raises in its own chat", () => {
 });
 
 describe("Allow on the card, in a conversation whose waiting state follows its open cards", () => {
-  beforeEach(() => rmSync(DATA_DIR, { recursive: true, force: true }));
+  beforeEach(() => resetTestDataDir(DATA_DIR));
 
   function conversation({ stopped = false, rejects = false } = {}) {
     const store = new Store(() => ({ instanceId: "claude", model: "claude-sonnet-5" }));

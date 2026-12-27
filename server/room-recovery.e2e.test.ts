@@ -6,6 +6,8 @@ import { expect, it } from "vitest";
 import { launchVerificationServer, runControlOmb, verificationServerEnvironment } from "../scripts/control-omb.ts";
 import { handleToolCall, request } from "../scripts/mcp-server.ts";
 import { waitForExit } from "./testing/cleanup.ts";
+import { importLegacyHandoffs } from "./runtime/import-legacy.ts";
+import { openRuntimeStore } from "./runtime/store.ts";
 import { readHandoffs } from "./testing/handoff-rows.ts";
 
 it("boots, starts an interrupted routine once more, and reports it back to its source room", async () => {
@@ -82,6 +84,17 @@ it("keeps a routine waiting through a restart, reruns its cut teammate once, and
       { ...node, id: "cut-root", key: "root", botId: chief.id, threadId: chief.activeTaskId, text: "Have Engineering build the export", createdAt: at, status: "source", reported: true, executions: 1 },
       { ...node, id: "cut-work", parentId: "cut-root", key: "build", botId: mate.id, threadId: mate.activeTaskId, text: "Build the export", createdAt: at + 1, startedAt: at + 2, status: "running", reported: false },
     ]));
+    // Legacy trees predate run IDs. Import alone must never assign this chat to the run.
+    const runtime = openRuntimeStore(join(dataDir, "runtime.db"));
+    try {
+      expect(importLegacyHandoffs(runtime, join(dataDir, "room-handoffs.json"), at + 3)).toBe(2);
+      const root = runtime.get("cut-root")!;
+      expect(root.requester).toEqual({ kind: "person", botId: chief.id, threadId: chief.activeTaskId });
+      // Persist the explicit requester and origin used by a current routine before the simulated restart.
+      const origin = { kind: "routine", source: "routine", ref: "cut-routine" } as const;
+      runtime.update({ ...root, origin, requester: { kind: "routine_run", runId: "cut-run", botId: chief.id, threadId: chief.activeTaskId } });
+      runtime.update({ ...runtime.get("cut-work")!, origin });
+    } finally { runtime.close(); }
     const log = openSync(logPath, "a", 0o600);
     restarted = spawn(process.execPath, ["--experimental-strip-types", fileURLToPath(new URL("./index.ts", import.meta.url))], {
       cwd: fileURLToPath(new URL("..", import.meta.url)),

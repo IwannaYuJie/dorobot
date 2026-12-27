@@ -30,11 +30,11 @@ it("stops a room's turn once per stopId: a resent Stop leaves the turn that star
     await waitForExit(fixture.child, { signal: "SIGTERM" });
     const configPath = join(dataDir, "config.json");
     const config = JSON.parse(readFileSync(configPath, "utf8"));
-    config.instances.droid = {
-      driver: "droidAgent", displayName: "Droid fixture",
+    config.instances.grok = {
+      driver: "grokAgent", displayName: "Grok fixture",
       config: { cli: fileURLToPath(new URL("./testing/fake-acp-cli.ts", import.meta.url)) },
       environment: {
-        FACTORY_API_KEY: "fixture-only", FAKE_ACP_MODE: "echo-gated", FAKE_ACP_GATE_FILE: gate, FAKE_ACP_STARTED_FILE: secondStarted,
+        FAKE_ACP_GROK_VERSION: "1.0.41", FAKE_ACP_SESSION_MODELS: "fake-acp-model", FAKE_ACP_MODE: "echo-gated", FAKE_ACP_GATE_FILE: gate, FAKE_ACP_STARTED_FILE: secondStarted,
         FAKE_ACP_HANG_ON: "Hold this one", FAKE_ACP_HANG_ONCE_FILE: held, FAKE_ACP_CANCEL_STOP_REASON: "end_turn",
       },
     };
@@ -50,8 +50,7 @@ it("stops a room's turn once per stopId: a resent Stop leaves the turn that star
     }, { timeout: 20_000 }).toBe(true);
     stream = await openSse(`${url}/api/events`, { origin: url });
 
-    const droid = ((await api("GET", "/api/instances")).instances as any[]).find((instance) => instance.instanceId === "droid");
-    const { bot } = await api("POST", "/api/bots", { name: "Stopper", modelSelection: { instanceId: "droid", model: droid.models.default } }, 201);
+    const { bot } = await api("POST", "/api/bots", { name: "Stopper", modelSelection: { instanceId: "grok", model: "fake-acp-model" } }, 201);
     const { group } = await api("POST", "/api/groups", { name: "Stop room", memberIds: [bot.id] }, 201);
     await api("PATCH", `/api/groups/${group.id}/setup`, { action: "complete", cwd: null, bulletin: "", defaultResponder: { kind: "member", botId: bot.id } });
     const threadId = group.threadId;

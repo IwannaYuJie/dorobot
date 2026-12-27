@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -12,8 +13,11 @@ it("stops the person’s current turn and the waiting routine with its teammates
     request(path, body === undefined ? {} : { method, body: JSON.stringify(body) }, session.info.url) as Promise<any>;
   try {
     const post = (await cli("new-bot", "--name", "Post")).bot;
+    grantFixture(session.info.dataDir, { botId: post.id }, ["agents:coordinate_bots"]);
     const cos = (await cli("new-bot", "--name", "Chief of staff")).bot;
+    grantFixture(session.info.dataDir, { botId: cos.id }, ["mcp:agents:list_room_targets"]);
     const research = (await cli("new-bot", "--name", "Research")).bot;
+    grantFixture(session.info.dataDir, { botId: research.id }, ["mcp:agents:list_room_targets"]);
     const planPath = join(session.info.dataDir, "room-plan.json");
     const started = join(session.info.dataDir, "helpers-started");
     const personal = join(session.info.dataDir, "person-started");

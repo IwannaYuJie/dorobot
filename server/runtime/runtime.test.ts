@@ -90,6 +90,27 @@ type EnqueueResult = ReturnType<Runtime["enqueue"]>;
 const invariants = (w: World) => expect(checkInvariants(w.store, w.runner.live())).toEqual([]);
 
 describe("Runtime: one tree, one lane", () => {
+  it("delivers parallel reports as each sibling finishes, even across another turn in the same chat", async () => {
+    const w = world(a => a.assignee.botId === "slow" ? "hold" : undefined);
+    const root = w.runtime.begin(beginReq());
+    const slow = ok(w.runtime.enqueue(toBot("slow", root.id)));
+    const fast = ok(w.runtime.enqueue(toBot("fast", root.id)));
+    w.runtime.end(root.id, { ok: true, text: "" });
+    w.runtime.tick(); await flush();
+    const other = w.runtime.begin(beginReq({ brief: "Another question" }));
+    w.runtime.end(other.id, { ok: true, text: "Answered" });
+    w.runtime.tick(); await flush();
+    expect(w.store.get(root.id)?.status).toBe("waiting");
+    expect(w.store.inbox({ threadId: "chief-chat" }, true)).toEqual([]);
+    expect(w.runner.runs.at(-1)?.input.settled?.map(a => a.id)).toEqual([fast.id]);
+    await w.runner.release(slow.id, { kind: "completed", text: "done" });
+    w.runtime.tick(); await flush();
+    const runs = w.runner.runs.filter(row => row.a.id === root.id);
+    expect(runs.map(r => r.input.settled?.map(a => a.id))).toEqual([[fast.id], [slow.id]]);
+    expect(w.store.inbox({ threadId: "chief-chat" }, true)).toEqual([]);
+    invariants(w);
+  });
+
   it("runs a child, reports it once, then wakes the root with the settled children in one resume turn", async () => {
     const w = world();
     const root = w.runtime.begin(beginReq());
@@ -390,12 +411,13 @@ describe("Runtime: one tree, one lane", () => {
     second.runtime.answer(asker.id, "eu");
     second.runtime.tick(); await flush();
     second.runtime.tick();
-    const [rootAsked, rootResume] = second.runner.runs.filter(r => r.a.id === root.id);
+    const returns = second.runner.runs.filter(r => r.a.id === root.id);
+    const [rootAsked, rootResume] = returns;
     expect(rootAsked!.input.asked?.map(s => s.id)).toEqual([asker.id]);
     expect(rootAsked!.input.restartNote).toBe("");
     expect(rootResume!.input.resumed).toBe(true);
     expect(rootResume!.input.asked).toBeUndefined();
-    expect(rootResume!.input.settled?.map(s => s.id)).toEqual([solo.id, lead.id, asker.id]);
+    expect(returns.map(r => r.input.settled?.map(s => s.id))).toEqual([undefined, [solo.id], [lead.id], [asker.id]]);
     expect(rootResume!.input.restartNote).toMatch(/restarted before your previous turn here finished.*A restart cut these teammates' turns: solo \(resumed once in place/);
     await flush();
     expect(store.get(root.id)?.status).toBe("completed");
@@ -499,15 +521,15 @@ describe("Runtime: one tree, one lane", () => {
     expect(w.runner.reports.map(r => [r.a.id, r.parent?.id])).toEqual([[running.id, root.id]]);
     w.runner.canStartAnswer = true;
     w.runtime.tick();
-    expect(w.runner.runs.map(r => r.a.id)).toEqual([running.id, queued.id]);
+    expect(w.runner.runs.map(r => r.a.id)).toEqual([running.id, root.id, queued.id]);
+    expect(w.runner.runs[1]!.input.settled?.map(c => c.id)).toEqual([running.id]);
     await w.runner.release(queued.id, { kind: "completed", text: "queued done" });
     expect(w.store.inbox({ threadId: "chief-chat" }).map(i => i.assignmentId).sort()).toEqual([running.id, queued.id].sort());
-    // Both results came back: the stopped conversation takes them up in a resume turn and completes.
     w.runtime.tick(); await flush();
     const resume = w.runner.runs.at(-1)!;
     expect(resume.a.id).toBe(root.id);
     expect(resume.input.resumed).toBe(true);
-    expect(resume.input.settled?.map(c => c.id).sort()).toEqual([running.id, queued.id].sort());
+    expect(resume.input.settled?.map(c => c.id)).toEqual([queued.id]);
     expect(w.store.get(root.id)).toMatchObject({ status: "completed", outcome: "done" });
     expect(w.store.all({ nonTerminal: true })).toEqual([]);
     invariants(w);
@@ -854,6 +876,9 @@ describe("Runtime: a root's later executions (every turn a root)", () => {
 });
 
 describe("Runtime: a cut turn that already acted outward (contract §5)", () => {
+  const senderNote = "A restart cut these teammates' turns: sender (cut after an outward action, not resumed: see its result). Check their results as usual.\n";
+  const quietNote = "A restart cut these teammates' turns: quiet (resumed once in place and told to check what it had already done). Check their results as usual.\n";
+
   it("open() asks the host once per cut node, ends one that acted outward failed(interrupted) with what it did, and the requester's note names it", async () => {
     const store = openRuntimeStore(":memory:");
     const first = world(() => "hold", {}, store);
@@ -881,11 +906,67 @@ describe("Runtime: a cut turn that already acted outward (contract §5)", () => 
     second.runtime.tick(); await flush();
     expect(store.get(quiet.id)).toMatchObject({ status: "completed", restarts: 1 });
     second.runtime.tick();
-    const resume = second.runner.runs.find(r => r.a.id === root.id)!;
-    expect(resume.input.turn).toBe("resume");
-    expect(resume.input.settled?.map(s => [s.id, s.outcome])).toEqual([[sender.id, "interrupted"], [quiet.id, "done"]]);
-    expect(resume.input.restartNote).toBe("A restart cut these teammates' turns: sender (cut after an outward action, not resumed: see its result); quiet (resumed once in place and told to check what it had already done). Check their results as usual.\n");
+    const resumes = second.runner.runs.filter(r => r.a.id === root.id).map(r => r.input);
+    expect(resumes.map(input => input.turn)).toEqual(["resume", "resume"]);
+    expect(resumes.map(input => input.settled?.map(s => [s.id, s.outcome])))
+      .toEqual([[[sender.id, "interrupted"]], [[quiet.id, "done"]]]);
+    expect(resumes.map(input => input.restartNote)).toEqual([senderNote, quietNote]);
     await flush();
+    expect(store.get(root.id)?.status).toBe("completed");
+    invariants(second);
+    store.close();
+  });
+
+  it("reports the requester cut once when a queued sibling finishes before the restarted teammate", async () => {
+    const first = world(() => "hold");
+    const { store } = first;
+    const root = first.runtime.begin(beginReq());
+    const quiet = ok(first.runtime.enqueue(toBot("quiet", root.id)));
+    first.runtime.tick();
+    const queued = ok(first.runtime.enqueue(toBot("queued", root.id)));
+    first.runtime.close();
+
+    const second = world(a => a.id === quiet.id ? "hold" : undefined, {}, store);
+    expect(store.get(root.id)?.restart).toBe("cut");
+    second.runtime.tick(); await flush();
+    second.runtime.tick(); await flush();
+    expect(store.get(root.id)?.restart).toBeUndefined();
+    await second.runner.release(quiet.id, { kind: "completed", text: "done" });
+    second.runtime.tick(); await flush();
+    const resumes = second.runner.runs.filter(r => r.a.id === root.id).map(r => r.input);
+    expect(resumes.map(input => input.settled?.map(c => c.id))).toEqual([[queued.id], [quiet.id]]);
+    expect(resumes.map(input => input.restartNote)).toEqual([
+      "DoroBot restarted before your previous turn here finished, after it sent work to teammates. Check what that turn already did before repeating any of it.\n",
+      quietNote,
+    ]);
+    expect(store.get(root.id)?.status).toBe("completed");
+    invariants(second);
+    store.close();
+  });
+
+  it("reports an outward interruption immediately alongside a sibling question", async () => {
+    const first = world(() => "hold");
+    const { store } = first;
+    const root = first.runtime.begin(beginReq());
+    const sender = ok(first.runtime.enqueue(toBot("sender", root.id)));
+    const asker = ok(first.runtime.enqueue(toBot("asker", root.id)));
+    first.runtime.end(root.id, { ok: true, text: "handed out" });
+    first.runtime.tick();
+    await first.runner.release(asker.id, { kind: "needs_input", question: "Region?" });
+    first.runtime.close();
+
+    const second = world(undefined, {}, store, { outward: a => a.id === sender.id ? ["GMAIL_SEND_EMAIL"] : [] });
+    second.runtime.tick(); await flush();
+    const resume = second.runner.runs.find(r => r.a.id === root.id)!.input;
+    expect(resume.asked?.map(c => c.id)).toEqual([asker.id]);
+    expect(resume.settled?.map(c => [c.id, c.outcome])).toEqual([[sender.id, "interrupted"]]);
+    expect(resume.restartNote).toBe(senderNote);
+    expect(second.runtime.answer(asker.id, "eu-west")).toBe(true);
+    second.runtime.tick(); await flush();
+    second.runtime.tick(); await flush();
+    const resumes = second.runner.runs.filter(r => r.a.id === root.id).map(r => r.input);
+    expect(resumes.map(input => input.settled?.map(c => c.id))).toEqual([[sender.id], [asker.id]]);
+    expect(resumes[1]!.restartNote).toBe("");
     expect(store.get(root.id)?.status).toBe("completed");
     invariants(second);
     store.close();
@@ -949,7 +1030,7 @@ describe("Runtime: a teammate's question reaches the requester waiting on it", (
     : a.assignee.botId === "tester" ? "hold" : undefined;
   const runsOf = (w: World, id: string) => w.runner.runs.filter(r => r.a.id === id);
 
-  it("resumes the requester once with the question, keeps the sibling awaited, and resumes it again only when everything settled", async () => {
+  it("resumes the requester with the question, then each result as it arrives", async () => {
     const w = world(asks);
     const root = w.runtime.begin(beginReq());
     const builder = ok(w.runtime.enqueue(toBot("builder", root.id)));
@@ -977,17 +1058,17 @@ describe("Runtime: a teammate's question reaches the requester waiting on it", (
     expect(runsOf(w, builder.id).at(-1)?.input).toMatchObject({ turn: "answered", answer: "eu-west" });
     expect(w.store.get(builder.id)?.status).toBe("completed");
     w.runtime.tick(); await flush();
-    expect(runsOf(w, root.id)).toHaveLength(1);
+    expect(runsOf(w, root.id)[1]!.input.settled?.map(a => a.id)).toEqual([builder.id]);
     expect(w.store.get(root.id)?.status).toBe("waiting");
 
     await w.runner.release(tester.id, { kind: "completed", text: "tested" });
     w.runtime.tick();
-    const final = runsOf(w, root.id)[1]!.input;
-    expect(final.settled?.map(a => a.id)).toEqual([builder.id, tester.id]);
+    const final = runsOf(w, root.id)[2]!.input;
+    expect(final.settled?.map(a => a.id)).toEqual([tester.id]);
     expect(final.asked).toBeUndefined();
     await flush();
     expect(w.store.get(root.id)?.status).toBe("completed");
-    expect(w.store.events(root.id).filter(e => e.kind === "resume_due").map(e => e.detail)).toEqual(["resume: a teammate asks", "resume"]);
+    expect(w.store.events(root.id).filter(e => e.kind === "resume_due").map(e => e.detail)).toEqual(["resume: a teammate asks", "resume", "resume"]);
     invariants(w);
   });
 
@@ -1011,7 +1092,7 @@ describe("Runtime: a teammate's question reaches the requester waiting on it", (
 
     const third = world(asks, {}, store);
     third.runtime.tick(); await flush(); third.runtime.tick(); await flush();
-    expect(runsOf(third, root.id)).toEqual([]);
+    expect(runsOf(third, root.id).map(r => [r.input.asked, r.input.settled?.map(c => c.outcome)])).toEqual([[undefined, ["interrupted"]]]);
     expect(store.get(root.id)?.status).toBe("waiting");
     expect(store.get(builder.id)?.status).toBe("needs_input");
     expect(third.runner.parks.map(p => p.a.id)).toEqual([builder.id]);
@@ -1040,7 +1121,7 @@ describe("Runtime: a teammate's question reaches the requester waiting on it", (
     expect(w.store.get(builder.id)).toMatchObject({ status: "completed", outcome: "done" });
     w.runtime.tick(); await flush();
     expect(runsOf(w, root.id)).toHaveLength(2);
-    expect(runsOf(w, root.id)[1]!.input.settled?.map(a => a.id)).toEqual([builder.id, tester.id]);
+    expect(runsOf(w, root.id)[1]!.input.settled?.map(a => a.id)).toEqual([builder.id]);
     expect(w.store.get(root.id)?.status).toBe("completed");
     invariants(w);
   });
@@ -1077,7 +1158,7 @@ describe("Runtime: a teammate's question reaches the requester waiting on it", (
     w.runner.canStartAnswer = true;
     w.runtime.tick(); await flush(); w.runtime.tick(); await flush();
     expect(w.store.get(builder.id)?.status).toBe("completed");
-    expect(runsOf(w, root.id)).toEqual([]);
+    expect(runsOf(w, root.id).map(r => [r.input.asked, r.input.settled?.map(a => a.id)])).toEqual([[undefined, [builder.id]]]);
     expect(w.store.get(root.id)?.status).toBe("waiting");
     invariants(w);
   });
@@ -1278,7 +1359,7 @@ describe("Runtime: at Full access a question is its requester's to answer, and o
     expect(w.runtime.answer(builder.id, "The person finished signing in to notion.so.")).toBe(true);
     w.runtime.tick(); await flush(); w.runtime.tick(); await flush();
     expect(runsOf(w, root.id)).toHaveLength(2);
-    expect(runsOf(w, root.id)[1]!.input.settled?.map(a => a.id)).toEqual([builder.id, tester.id]);
+    expect(runsOf(w, root.id)[1]!.input.settled?.map(a => a.id)).toEqual([builder.id]);
     expect(w.store.get(root.id)?.status).toBe("completed");
     invariants(w);
   });

@@ -959,7 +959,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             await killCliTree(stopped.child)) await stopped.closed;
         if (active.has(threadId)) throw new Error("a turn is already running on this thread");
       }
-      const permissionMode = scoped && !turn.guestConfined ? "dontAsk" : turn.approvalMode === undefined
+      const permissionMode = scoped && !turn.guestConfined && !turn.strictAskGate ? "dontAsk" : turn.approvalMode === undefined
         ? config.permissionMode
         : turn.approvalMode === "full" ? "bypassPermissions"
           : turn.approvalMode === "auto" ? "auto"
@@ -993,9 +993,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       if (turn.guestConfined && permissionMode !== "default") {
         throw new Error("A guest's turn on this Cloud runs only in Ask.");
       }
-      if (scoped) args.push("--tools", claudeNativeTools(scoped).join(","));
-      else if (turn.guestConfined) args.push("--restricted", "--tools", GUEST_CLAUDE_TOOLS.join(","));
-      else if (config.tools !== undefined) args.push("--tools", config.tools.join(","));
+      if (turn.guestConfined) args.push("--restricted");
+      const tools = scoped ? claudeNativeTools(scoped) : turn.guestConfined ? GUEST_CLAUDE_TOOLS : config.tools;
+      if (tools) args.push("--tools", tools.filter(name => !turn.guestConfined || GUEST_CLAUDE_TOOLS.some(tool => tool === name)).join(","));
       const turnEnvironment = environment();
       const launchCli = findCliCandidates(config.cli, turnEnvironment.PATH ?? "")[0]; await ensureCliVersion(turnEnvironment);
       for (let tries = 0; tries < 2 && cliVersionChecked && cliProbedAt !== launchCli; tries++) await ensureCliVersion(turnEnvironment); // another copy's late check landed while this turn waited
@@ -1104,9 +1104,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // Full access keeps ask_user: native bypass skips permission prompts, not questions.
       let broker: Awaited<ReturnType<typeof createPermissionBroker>> | undefined;
       const socketPath = permissionSocketPath(threadId, botId);
-      if (!scoped && permissionMode !== "bypassPermissions") {
-        args.push("--permission-prompt-tool", "mcp__ogb__approve");
-      }
+      const useBroker = !scoped || turn.guestConfined || turn.strictAskGate;
+      if (useBroker && permissionMode !== "bypassPermissions") args.push("--permission-prompt-tool", "mcp__ogb__approve");
       const permissionEnv = { ...NODE_ENV_FLAG, ...(turn.toolScope !== undefined ? { OMB_PERMISSION_TOOL_SCOPE: JSON.stringify(turn.toolScope) } : {}) };
       if (scoped) {
         allowed.splice(0, allowed.length, ...claudeNativeTools(scoped));
@@ -1114,16 +1113,17 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           const [kind, server, tool] = selector.split(":");
           if (kind === "mcp" && Object.hasOwn(mcpServers, server)) allowed.push("mcp__" + server + (tool === "*" ? "" : "__" + tool));
         }
-      } else {
-      mcpServers.ogb = { command: process.execPath, args: [PERM_PROXY_PATH, socketPath], env: permissionEnv, alwaysLoad: true };
-      allowed.push("mcp__ogb", ...gateQueryTools(mcpServers));
+      }
+      if (useBroker) {
+        mcpServers.ogb = { command: process.execPath, args: [PERM_PROXY_PATH, socketPath], env: permissionEnv, alwaysLoad: true };
+        allowed.push("mcp__ogb", ...gateQueryTools(mcpServers));
       }
       // A guest pre-allows only harness tools; anything else (the browser can open file:) asks.
       if (turn.guestConfined) allowed.splice(0, allowed.length, ...allowed.filter((name) => name === "mcp__ogb" || name === "mcp__agents"));
       const env = withEndpointFolder(environment(config.endpointModels ? undefined : turnModel), config, () => retryState.delete(threadId)); env.PATH = turn.prependPath ? prependGuardPath(turnEnvironment.PATH, turn.prependPath) : turnEnvironment.PATH; // launch the copy this turn checked, not one a newer PATH finds
       // The MCP config carries credentials and argv is readable via `ps`: a 0600 file, removed at settle.
       let mcpConfigPath: string | null = null;
-      if (Object.keys(mcpServers).length) {
+      if (Object.keys(mcpServers).length || turn.integrations?.hooks) {
         mcpConfigPath = join(mkdtempSync(join(tmpdir(), "omb-mcp-")), "mcp.json");
         args.push("--mcp-config", mcpConfigPath);
       }
@@ -1235,7 +1235,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           writeFileSync(systemPromptPath, launchSystem, { mode: 0o600 });
           args.push("--append-system-prompt-file", systemPromptPath);
         }
-        if (socketPath && !scoped) {
+        if (socketPath && useBroker) {
           const askTools = new Map<string, string | undefined>();
           broker = await createPermissionBroker({
             socketPaths: brokerSocketCandidates(threadId, botId),

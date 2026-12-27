@@ -1,4 +1,4 @@
-import { rmSync } from "node:fs";
+import { resetTestDataDir } from "./testing/cleanup.ts";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import type { TeamSetupRequest } from "../shared/team-setup.ts";
@@ -22,7 +22,7 @@ const setup = (chief: BotRecord, botId: string): TeamSetupRequest => ({ version:
   ] });
 
 describe("how a new bot is shared", () => {
-  beforeEach(() => { rmSync(DATA_DIR, { recursive: true, force: true }); });
+  beforeEach(() => { resetTestDataDir(DATA_DIR); });
 
   it("the two rules: everyone unless restricted anywhere, the owner's until shared on a team", () => {
     expect(sharedUnlessRestricted(undefined, ADA)).toEqual({});

@@ -1,3 +1,4 @@
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 // A webhook automation's private address, end to end on a real server with the scripted engine: the bot that owns it gets
 // it when it creates the automation and on request, so it can set up the sending app itself; a Chief of Staff that reaches
 // it does too; a teammate, a Chief with another audience and a run an outside event started do not; the transcript masks it.
@@ -40,7 +41,9 @@ it("gives the address to the owning bot and its Chief, never to a teammate, anot
   const ask = (triggerId: string, forBotId?: string) => ({ tool: "list_triggers", arguments: { trigger_id: triggerId, include_address: true, ...(forBotId ? { for_bot_id: forBotId } : {}) } });
   try {
     const courier = (await cli("new-bot", "--name", "Courier", "--section", "Operations")).bot;
+    grantFixture(fixture.info.dataDir, { botId: courier.id }, ["mcp:agents:create_trigger", "mcp:agents:list_triggers", "mcp:agents:trigger", "mcp:agents:trigger_info"]);
     const ledger = (await cli("new-bot", "--name", "Ledger", "--section", "Operations")).bot;
+    grantFixture(fixture.info.dataDir, { botId: ledger.id }, ["mcp:agents:list_triggers", "mcp:agents:trigger_info"]);
     const clive = (await cli("new-bot", "--name", "Clive", "--section", "Operations")).bot;
     await api("PATCH", `/api/bots/${clive.id}`, { chiefOfStaff: true });
     // Another team's Chief that also manages Operations, but is shown to a different audience.
@@ -60,6 +63,7 @@ it("gives the address to the owning bot and its Chief, never to a teammate, anot
     expect(said(created, "create_trigger")).toContain("never repeat it in chat, notes, files or messages to other bots");
     const secret = address.split("/").at(-1)!;
     const webhookId = (await api("GET", "/api/webhooks")).webhooks.find((hook: any) => hook.botId === courier.id).id as string;
+    grantFixture(fixture.info.dataDir, { routineId: webhookId }, ["mcp:agents:list_triggers", "mcp:agents:trigger_info"]);
     await turn(courier, "Did it work?", [], `Connected the watcher to ${address}.`);
     const transcript = JSON.stringify((await api("GET", `/api/threads/${courier.activeTaskId}/messages?limit=200`)).messages);
     expect(transcript).toContain("Connected the watcher to");

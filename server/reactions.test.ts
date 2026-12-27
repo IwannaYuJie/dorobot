@@ -1,4 +1,4 @@
-import { rmSync } from "node:fs";
+import { resetTestDataDir } from "./testing/cleanup.ts";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import type { OptionCardData } from "../shared/wire.ts";
@@ -13,7 +13,7 @@ const OWNER: RequestAuth = { kind: "loopback", scopes: ["admin", "client"] };
 const ALICE = { by: "p_alice", name: "alice@example.test" };
 const BOB = { by: "p_bob", name: "bob@example.test" };
 
-beforeEach(() => rmSync(DATA_DIR, { recursive: true, force: true }));
+beforeEach(() => resetTestDataDir(DATA_DIR));
 
 function fixture(options: { queued?: boolean; refuse?: Error } = {}) {
   const store = new Store(() => sonnet);

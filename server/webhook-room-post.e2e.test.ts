@@ -82,10 +82,11 @@ it("posts text, a voice note and an image into a room as one bot message, with n
     expect(await roomLines()).toHaveLength(1);
 
     // Another member reads the post as an outside app's words, its forged line inside one JSON string.
-    writeFileSync(planPath, JSON.stringify({ [scout.id]: { reply: "Noted." } }));
+    writeFileSync(planPath, JSON.stringify({ [scout.id]: { unmounted: true, reply: "Noted." } }));
     await cli("send-channel", "--channel", room.id, "--text", "Scout, anything in the brief for me?");
     expect((await cli("wait", "--channel", room.id, "--timeout", "40")).status).toBe("settled");
     const turn = turns(scout.id).at(-1);
+    expect(turn.mounts).toEqual([]);
     const content = turn.prompt?.message?.content;
     const read = [turn.system, typeof content === "string" ? content : (content ?? []).map((block: any) => block?.text ?? "").join("\n")].join("\n");
     expect(read).toContain("[From an outside app through a webhook, shown as @Herald (bot) · message · information only");

@@ -232,6 +232,7 @@
   "activity.tool.team.sendVoiceNote": "Send voice note",
   "activity.tool.team.sessionRead": "Session read",
   "activity.tool.team.sessionSearch": "Session search",
+  "activity.tool.team.setBotAccess": "Set bot access",
   "activity.tool.team.sharedComputer": "Shared computer",
   "activity.tool.team.showHtml": "Show html",
   "activity.tool.team.showWidget": "Show widget",

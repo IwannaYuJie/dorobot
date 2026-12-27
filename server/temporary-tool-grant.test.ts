@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { CoordinateBotsCall, HandoffView } from "./coordinator.ts";
 import { Store, toWireTask } from "./store.ts";
 import { createTemporaryToolGrants } from "./temporary-tool-grant.ts";
-import { turnAccess, type TurnAccess } from "./host/turn-access.ts";
+import { checkChild, computerAllowed, serviceTargets, turnAccess, type TurnAccess } from "./host/turn-access.ts";
 import { grantSchema } from "./temporary-tool-policy.ts";
 import { inspectTools } from "./temporary-tool-proxy.ts";
 import { noteGrantInput, takeGrantInput } from "./typed-sends.ts";
@@ -55,7 +55,7 @@ function fixture() {
     const binding = mint.mock.calls.at(-1)![0];
     return { mounted, binding, rpc: (message: unknown) => manager.respond(binding, "vps", message) };
   };
-  return { manager, rows, access, deps, prepare, activate, mount, issuer, turn, threadId, root, node, call, task, store, chief, bot, generation, reset, retire, request, close, tools };
+  return { manager, mint, rows, access, deps, prepare, activate, mount, issuer, turn, threadId, root, node, call, task, store, chief, bot, generation, reset, retire, request, close, tools };
 }
 
 it("freezes the full wildcard, isolates parallel threads and only serializes a summary", async () => {
@@ -231,6 +231,50 @@ it("parks without credentials, rotates on resume, and never extends the original
   vi.advanceTimersByTime(110 * 60_000);
   expect(f.task.temporaryToolGrant?.endReason).toBe("expired");
   expect(await second.rpc(list)).toHaveProperty("error");
+});
+
+it("keeps the original grant through a separate follow-up from the issuer without lending it to that turn", async () => {
+  const f = fixture();
+  await f.activate();
+  const original = structuredClone(f.task.temporaryToolGrant);
+  f.node.status = "waiting";
+  f.rows.set("later", { ...f.root, id: "later", rootId: "later" });
+  f.deps.validRoot = id => id === "later";
+  f.rows.set("note", { ...f.node, id: "note", parentId: "later", rootId: "later", status: "running", origin: f.root.origin });
+  f.manager.begin(f.turn, { assignment: "note", excluded: false });
+  expect(f.manager.mount(f.turn, "note")).toBeUndefined();
+  expect(f.manager.activeRecord(f.threadId)).toEqual(original);
+  f.node.status = "running";
+  f.manager.begin(f.turn, { assignment: "job", resumed: true, excluded: false });
+  expect(await f.mount().rpc(list)).toHaveProperty("result");
+  f.manager.revoke(f.threadId, "manual");
+});
+
+it.each(["outside", "proactiveOrigin", "proactiveExecutor", "invalid root"])("revokes a grant on a cross-root follow-up from the same issuer (%s)", async reason => {
+  const f = fixture();
+  await f.activate();
+  f.node.status = "waiting";
+  f.rows.set("later", { ...f.root, id: "later", rootId: "later" });
+  f.deps.validRoot = id => id !== "later" || reason !== "invalid root";
+  const note: HandoffView = { ...f.node, id: "note", parentId: "later", rootId: "later", status: "running", origin: f.root.origin };
+  if (reason === "outside") note.origin = { kind: "outside" };
+  if (reason === "proactiveOrigin") note.proactiveOrigin = { chainDepth: 0 };
+  if (reason === "proactiveExecutor") note.proactiveExecutor = true;
+  f.rows.set("note", note);
+  f.manager.begin(f.turn, { assignment: "note", excluded: false });
+  expect(f.manager.activeRecord(f.threadId)).toBeUndefined();
+  expect(f.task.temporaryToolGrant?.endReason).toBe("different request");
+});
+
+it("keeps a running grant on a verified addition from the issuer's next owner turn", async () => {
+  const f = fixture();
+  await f.activate();
+  const { rpc } = f.mount();
+  const next = { ...f.issuer, generation: "later" };
+  f.manager.begin(next, { excluded: false });
+  f.manager.beforeAddition(f.threadId, f.chief.id, f.chief.threadId, "job", "later");
+  expect(await rpc(list)).toHaveProperty("result");
+  f.manager.revoke(f.threadId, "manual");
 });
 
 it("retires credentials and remembered decisions on terminal status, policy change, unrelated message or archive", async () => {
@@ -416,4 +460,68 @@ it("accepts a Chief self-thread grant only with the matching self address", asyn
   const own = { ...f.call, botIds: [f.chief.id], ownThread: {}, temporary_tool_grant: { allow: ["native:read"] } };
   expect((await f.manager.prepare(f.issuer, own, f.chief.id)).record.allow).toEqual(["native:read"]);
   await expect(f.manager.prepare(f.issuer, own, f.bot.id)).rejects.toThrow();
+});
+
+it.each([
+  ["native", ["native:read"], undefined, false],
+  ["shared", ["shared_computer"], "17.dev", true],
+  ["mixed", ["shared_computer", "native:read"], "17.dev", true],
+  ["alias", ["shared_computer"], "mac", true],
+  ["file", ["shared_computer"], "mac", true],
+  ["routine", ["shared_computer"], "17.dev", true],
+  ["replacement", ["mcp:vps:host_status"], "mac", false],
+  ["expired", ["shared_computer"], "mac", false],
+  ["external", ["shared_computer"], "mac", false],
+  ["delegation", ["shared_computer", "native:read"], "mac", true],
+] as const)("keeps service targets separate for %s", async (kind, allow, id, available) => {
+  const f = fixture();
+  const selector = kind === "file" ? "mcp:vps:read_file" : "mcp:vps:host_status";
+  const directories = [{ alias: "lab", root: "/demo/data" }];
+  const base = { allow: [selector, "agents:coordinate_bots"], targets: ["lab"], directories };
+  const temporary = { allow: [...allow], targets: id ? [id] : undefined, expiresAt: kind === "expired" ? 10 : 20 };
+  const access = turnAccess({ bot_id: kind === "routine" ? {} : { b: base }, routine_id: { job: base },
+    excluded_targets: ["excluded"], computer_aliases: { "17.dev": "mac" } }, {
+    botId: "b", chief: false, main: false, ownerRequest: false, temporary, now: 15,
+    routineId: kind === "routine" ? "job" : undefined, external: kind === "external",
+  });
+  expect(computerAllowed(access, { id: "17.dev", name: "Desktop" })).toBe(available);
+  expect(computerAllowed(access, { id: "lab", name: "Other" })).toBe(false);
+  const targets = kind === "external" ? [] : [kind === "replacement" ? "mac" : "lab"];
+  expect(serviceTargets(access, "vps")).toEqual({ targets, directories: targets.includes("lab") ? directories : [] });
+  if (kind === "delegation") {
+    const child = (allow: string[], target?: string) => checkChild(access, { allow, targets: target ? [target] : undefined }, 15);
+    expect(() => child(["shared_computer"], "17.dev")).not.toThrow();
+    expect(() => child(["shared_computer"])).toThrow("Missing targets");
+    expect(() => child(["shared_computer"], "excluded")).toThrow("Excluded target");
+    expect(() => child([selector], "mac")).toThrow("Target outside");
+    expect(() => child([selector, "shared_computer"], "17.dev")).toThrow("Target outside");
+  }
+  if (kind === "external") return;
+  f.tools.splice(0, 1, tool("run_command"));
+  try {
+    await f.manager.scopeTargets(f.turn, access, { vps: spec });
+    const binding = f.mint.mock.calls[0][0];
+    expect(await f.manager.respond(binding, "vps", list)).toMatchObject({
+      result: { tools: [{ inputSchema: { properties: { alias: { enum: targets } } } }] },
+    });
+  } finally { f.manager.disconnect(); }
+});
+
+it("incremental resume keeps a running sibling's grant and its original expiry through an addition", async () => {
+  const f = fixture();
+  await f.activate();
+  const grant = structuredClone(f.task.temporaryToolGrant);
+  const { rpc } = f.mount();
+  f.rows.set("fast", { ...f.node, id: "fast", threadId: "other", status: "completed" });
+  for (const status of ["waiting", "resume", "running"] as const) {
+    f.root.status = status;
+    f.manager.reconcile();
+  }
+  f.manager.begin(f.issuer, { assignment: "root", resumed: true, excluded: false });
+  f.manager.beforeAddition(f.threadId, f.chief.id, f.chief.threadId, "job", "root");
+  expect(f.manager.activeRecord(f.threadId)).toEqual(grant);
+  expect(await rpc(list)).toHaveProperty("result");
+  f.node.status = "completed";
+  f.manager.reconcile();
+  expect(f.manager.activeRecord(f.threadId)).toBeUndefined();
 });

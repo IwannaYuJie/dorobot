@@ -214,6 +214,13 @@ export class VisibleSet {
     for (const group of groups) this.groups.set(group.id, group);
   }
 
+  message(value: unknown): boolean {
+    if (this.everything || !value || typeof value !== "object") return true;
+    const message = value as { threadRef?: { threadId?: string }; peerAsk?: { incident?: { threadId?: string } } };
+    const source = message.threadRef?.threadId ?? message.peerAsk?.incident?.threadId;
+    return !source || this.thread(source);
+  }
+
   /** A non-admin session, even one that can see every bot: what only an admin reads still stays off its copy. */
   get member(): boolean {
     return this.viewer.kind === "member";
@@ -419,6 +426,8 @@ export interface FrameContext {
  * On a Team Cloud an admin gets the bot whole but, like a member, only the conversations they may read. */
 export function memberBot<T extends object>(bot: T, visible: VisibleSet): T {
   if (visible.everything) return visible.member ? withoutServerAlias(bot) : bot;
+  const messages = (bot as { messages?: unknown[] }).messages;
+  if (Array.isArray(messages)) bot = { ...bot, messages: messages.filter(m => visible.message(m)) };
   const shown = visible.filtersThreads ? withLevel(shownConversations(bot, visible), visible) : bot;
   if (!visible.member) return shown;
   const { visibility: _visibility, vpsAlias: _vpsAlias, ...rest } = shown as T & { visibility?: unknown; vpsAlias?: unknown };
@@ -550,8 +559,9 @@ export function frameForMember(payload: Record<string, unknown>, ctx: FrameConte
       return { ...payload, groupIds: groupIds.filter((id) => visible.group(id)) };
     }
     case "message":
-    case "message.patch":
     case "message.updated":
+      return visible.thread(str(payload.threadId)) && visible.message(payload.message) ? payload : undefined;
+    case "message.patch":
     case "message.deleted":
     case "bookmark.created":
     case "bookmark.updated":

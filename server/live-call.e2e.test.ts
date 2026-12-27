@@ -5,7 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { LIVE_COPY } from "../shared/live-approval.ts";
 import { cloudPairingSignature } from "./cloud-home.ts";
 import { CLOUD_HOME_PLACE } from "./system-prompt.ts";
@@ -51,7 +51,9 @@ posixOnly("Live call e2e", () => {
       method: "PATCH",
       headers: { "content-type": "application/json" },
       // On Ask: the calls read cards aloud, and the Slack-style relay expects Ask.
-      body: JSON.stringify({ modelSelection: { instanceId, model }, approvalMode: "ask" }),
+      // Exercise the owner's Ask cards on the main thread. Scoped turns have no native prompts.
+      body: JSON.stringify({ modelSelection: { instanceId, model }, approvalMode: "ask",
+        ...(["codexQueue", "asks", "questions"].includes(instanceId) ? { chiefOfStaff: true } : {}) }),
     });
     expect(res.status).toBe(200);
     return bot;
@@ -61,11 +63,17 @@ posixOnly("Live call e2e", () => {
     return bots.find((bot) => bot.id === botId)?.busy === true;
   };
   const spokenTurnsLogged = () => serverOutput().split("text=(spoken)").length - 1;
+  let activeCall: string | undefined;
+  afterEach(async () => {
+    if (activeCall) await post("/api/live/call/end", { callId: activeCall });
+    activeCall = undefined;
+  });
   const startCall = async (botId: string, client: LiveCallState["client"] = "desktop") => {
     const before = live.sessions.length;
     const started = await post("/api/live/session", { botId, sdp: SDP, client });
     expect(started.status).toBe(201);
     const { call } = started.body as { call: LiveCallState };
+    activeCall = call.callId;
     const session = live.sessions[before];
     expect(session).toBeDefined();
     return { started, call, session };
@@ -106,7 +114,7 @@ posixOnly("Live call e2e", () => {
             config: { cli: FAKE_CLAUDE, permissionMode: "bypassPermissions" },
           },
           // cannot steer and never finishes: a request made while it works waits in the queue
-          acp: { driver: "grokAgent", environment: { FAKE_ACP_MODE: "hang" }, config: { cli: FAKE_ACP, fullAuto: true } },
+          acp: { driver: "grokAgent", environment: { FAKE_ACP_GROK_VERSION: "1.0.41", FAKE_ACP_SESSION_MODELS: "fake-acp-model", FAKE_ACP_MODE: "hang" }, config: { cli: FAKE_ACP, fullAuto: true } },
           // parks its turn on a question and can steer, but refuses while queueSteerGate exists
           codexQueue: {
             driver: "codex",
@@ -114,8 +122,8 @@ posixOnly("Live call e2e", () => {
             config: { cli: FAKE_CODEX },
           },
           // every turn asks permission to run a command
-          asks: { driver: "grokAgent", environment: { FAKE_ACP_MODE: "permission" }, config: { cli: FAKE_ACP, fullAuto: false } },
-          questions: { driver: "grokAgent", environment: { FAKE_ACP_MODE: "question" }, config: { cli: FAKE_ACP, fullAuto: false } },
+          asks: { driver: "grokAgent", environment: { FAKE_ACP_GROK_VERSION: "1.0.41", FAKE_ACP_SESSION_MODELS: "fake-acp-model", FAKE_ACP_MODE: "permission" }, config: { cli: FAKE_ACP, fullAuto: false } },
+          questions: { driver: "grokAgent", environment: { FAKE_ACP_GROK_VERSION: "1.0.41", FAKE_ACP_SESSION_MODELS: "fake-acp-model", FAKE_ACP_MODE: "question" }, config: { cli: FAKE_ACP, fullAuto: false } },
         },
       }),
     );
@@ -163,7 +171,7 @@ posixOnly("Live call e2e", () => {
       expect(JSON.stringify(started.body)).not.toContain(LIVE_KEY);
       expect(call).toMatchObject({ botId: bot.id, threadId: bot.threadId, client: "desktop" });
       expect(session.body).toMatchObject({ session: { client: { data_channel: { allowed_client_events: ["session.close"] } } } });
-      expect((session.body.session as { instructions: string }).instructions).toContain("runs in OpenMausBot on the user's own computer.");
+      expect((session.body.session as { instructions: string }).instructions).toContain("runs in DoroBot on the user's own computer.");
       await live.waitForAttach(session.id);
       await sse.until((frame) => frame.kind === "live.call" && frame.call?.callId === call.callId && frame.call?.status === "live");
 
@@ -218,7 +226,7 @@ posixOnly("Live call e2e", () => {
   }, 40_000);
 
   it("queues a spoken request while the bot is busy, and the drained turn still keeps the words out of the log", async () => {
-    const bot = await createBot("acp", "fake-model");
+    const bot = await createBot("acp", "fake-acp-model");
     const sse = await openSse(`${base}/api/events`);
     try {
       expect((await post(`/api/bots/${bot.id}/messages`, { text: "first" })).status).toBe(202);
@@ -252,7 +260,7 @@ posixOnly("Live call e2e", () => {
   }, 60_000);
 
   it("stops waiting for a queued spoken request once it is cancelled in the chat", async () => {
-    const bot = await createBot("acp", "fake-model");
+    const bot = await createBot("acp", "fake-acp-model");
     const sse = await openSse(`${base}/api/events`);
     try {
       const { call, session } = await startCall(bot.id);
@@ -355,6 +363,7 @@ posixOnly("Live call e2e", () => {
       const started = await post("/api/live/session", { botId: bot.id, sdp: SDP, client: "ios" }, phone);
       expect(started.status).toBe(201);
       const { call } = started.body as { call: LiveCallState };
+      activeCall = call.callId;
       const session = live.sessions[before];
       await live.waitForAttach(session.id);
       await sse.until((frame) => frame.kind === "live.call" && frame.call?.callId === call.callId && frame.call?.status === "live");
@@ -408,7 +417,14 @@ posixOnly("Live call e2e", () => {
   }, 60_000);
 
   it("approves a card by voice and marks it as decided on the call", async () => {
-    const bot = await createBot("asks", "fake-model");
+    // Personal homes auto-approve native calls. Exercise the shared home's Ask flow.
+    const members = async (addresses: string[]) => {
+      const response = await fetch(`${base}/api/config`, { method: "PUT", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ signIn: { members: addresses } }) });
+      expect(response.status).toBe(200);
+    };
+    await members(["member@example.test"]);
+    const bot = await createBot("asks", "fake-acp-model");
     const { call, session } = await startCall(bot.id);
     try {
       await live.waitForAttach(session.id);
@@ -429,11 +445,12 @@ posixOnly("Live call e2e", () => {
       await expect.poll(decision, { timeout: 10_000 }).toMatchObject({ via: "call" });
     } finally {
       await post("/api/live/call/end", { callId: call.callId });
+      await members([]);
     }
   }, 60_000);
 
   it("reports a rejected question answer honestly and can retry it after the provider settles", async () => {
-    const bot = await createBot("questions", "fake-model");
+    const bot = await createBot("questions", "fake-acp-model");
     const { call, session } = await startCall(bot.id);
     try {
       await live.waitForAttach(session.id);
@@ -462,7 +479,7 @@ posixOnly("Live call e2e", () => {
   }, 40_000);
 
   it("delivers a spoken answer to a persistent question after its turn is stopped", async () => {
-    const bot = await createBot("questions", "fake-model");
+    const bot = await createBot("questions", "fake-acp-model");
     const { call, session } = await startCall(bot.id);
     try {
       await live.waitForAttach(session.id);

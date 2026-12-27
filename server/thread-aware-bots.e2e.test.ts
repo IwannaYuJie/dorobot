@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { readHandoffs } from "./testing/handoff-rows.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { openSse } from "./testing/sse.ts";
@@ -55,9 +56,13 @@ const promptsOf = (threadId: string): any[] => {
     return [];
   }
 };
+const agentsEnv = (key: string) => {
+  const env = dumpOf(key)?.mcpConfig?.mcpServers?.agents?.env;
+  return env?.OMB_GATE_UPSTREAM ? JSON.parse(env.OMB_GATE_UPSTREAM).env : env;
+};
 const liveToken = async (threadId: string): Promise<Record<string, string>> => {
-  await expect.poll(() => dumpOf(threadId)?.mcpConfig?.mcpServers?.agents?.env?.OMB_COMMS_TOKEN, { timeout: 15_000 }).toBeTruthy();
-  return { authorization: `Bearer ${dumpOf(threadId)!.mcpConfig.mcpServers.agents.env.OMB_COMMS_TOKEN}` };
+  await expect.poll(() => agentsEnv(threadId)?.OMB_COMMS_TOKEN, { timeout: 15_000 }).toBeTruthy();
+  return { authorization: `Bearer ${agentsEnv(threadId).OMB_COMMS_TOKEN}` };
 };
 /** A wake on that thread cannot start while this turn runs, so the token stays valid while the test holds the gate. */
 const heldTurn = async (bot: { id: string; threadId: string }, text: string): Promise<Record<string, string>> => {
@@ -130,6 +135,10 @@ const createBot = async (name: string, instanceId: string, model = "claude-sonne
   const created = (await api("POST", "/api/bots", {})).body.bot;
   const patched = await api("PATCH", `/api/bots/${created.id}`, { name, notifications: true, modelSelection: { instanceId, model } });
   expect(patched.status).toBe(200);
+  grantFixture(join(home, ".openmausbot"), { botId: created.id }, [
+    "agents:coordinate_bots", "mcp:agents:start_thread", "mcp:agents:list_threads", "mcp:agents:assignment_status",
+    "mcp:agents:post_to_thread", "mcp:agents:close_thread", "mcp:agents:select_computer", "mcp:agents:list_models",
+  ]);
   return patched.body.bot;
 };
 
@@ -146,6 +155,7 @@ beforeAll(async () => {
   const data = join(home, ".openmausbot");
   mkdirSync(data, { recursive: true });
   mkdirSync(gates, { recursive: true });
+  writeFileSync(join(gates, "auth.json"), "{}");
   // Every turn holds until its gate exists and dumps argv/env/prompt under its key: a [[gate:NAME]] marker, else the agents thread id (depth 0), else "peer".
   const gated = join(home, "gated-claude.mjs");
   writeFileSync(gated, [
@@ -158,7 +168,7 @@ beforeAll(async () => {
     "if (at >= 0) {",
     "  try {",
     '    const servers = JSON.parse(readFileSync(process.argv[at + 1], "utf8")).mcpServers ?? {};',
-    "    for (const server of Object.values(servers)) thread ??= server?.env?.OMB_THREAD_ID ?? null;",
+    "    for (const server of Object.values(servers)) thread ??= server?.env?.OMB_THREAD_ID ?? JSON.parse(server?.env?.OMB_GATE_UPSTREAM ?? \"{}\").env?.OMB_THREAD_ID ?? null;",
     "  } catch {}",
     "}",
     "const relay = new PassThrough();",
@@ -189,6 +199,7 @@ beforeAll(async () => {
   writeFileSync(join(data, "config.json"), JSON.stringify({
     // These tests compare whole conversations; a setup card refreshing after a rename would change under them.
     features: { smartSetupChoices: false },
+    signIn: { members: ["member@fixture.test"] },
     threads: { maxConcurrentPerBot: 2 },
     instances: {
       gated: {
@@ -197,16 +208,15 @@ beforeAll(async () => {
         config: { cli: gated },
       },
       plain: {
-        driver: "cursorAgent",
+        driver: "grokAgent",
         displayName: "Plain fixture",
-        // Answered the way cursor-agent answers: any other --version is another program behind the path, so the engine is unavailable.
-        environment: { FAKE_ACP_VERSION: "2026.10.22-27dcf5f" },
+        environment: { GROK_HOME: gates, FAKE_ACP_GROK_VERSION: "1.0.41", FAKE_ACP_MODELS: "grok-4.7", FAKE_ACP_SESSION_MODELS: "grok-4.7" },
         config: { cli: FAKE_ACP, fullAuto: true },
       },
       curious: {
         driver: "grokAgent",
         displayName: "Curious fixture",
-        environment: { FAKE_ACP_MODE: "question" },
+        environment: { FAKE_ACP_MODE: "question", FAKE_ACP_GROK_VERSION: "1.0.41", FAKE_ACP_SESSION_MODELS: "grok-4.7" },
         config: { cli: FAKE_ACP, fullAuto: true },
       },
     },
@@ -295,6 +305,7 @@ describe("Chief computer and model choices", () => {
       const created = await api("POST", "/api/routines", { name: "Set location", prompt: "Set the peer's location. [[gate:routine-place]]",
         botId: chief.id, enabled: false, schedule: { type: "interval", everyMinutes: 60, anchorAt: Date.now() + 3_600_000 } });
       expect(created.status).toBe(201);
+      grantFixture(join(home, ".openmausbot"), { routineId: created.body.routine.id }, ["mcp:agents:select_computer"]);
       expect((await api("POST", `/api/routines/${created.body.routine.id}/run`)).status).toBe(201);
       const token = await liveToken("routine-place");
       const saved = await api("POST", "/api/internal/computer/select", { targetBotId: peer.id, surface: "vm" }, token);
@@ -343,7 +354,7 @@ describe("Chief computer and model choices", () => {
       expect((await api("PATCH", `/api/bots/${chief.id}`, { chiefOfStaff: true, computer: "off" })).status).toBe(200);
       const check = async (gate: string, surface: string) => {
         const token = await liveToken(gate);
-        expect(dumpOf(gate)?.mcpConfig.mcpServers.agents.env.OMB_COMPUTER_SELECTION).toBe("1");
+        expect(agentsEnv(gate).OMB_COMPUTER_SELECTION).toBe("1");
         const path = "/api/internal/computer/select";
         const updated = await api("POST", path, { targetBotId: peer.id, surface }, token);
         expect(updated.body).toMatchObject({ status: "saved", computer: surface });
@@ -417,8 +428,7 @@ describe("start_thread on yourself", () => {
       expect(opening.text).toContain("[Thread you opened yourself from #Plan the QA round.");
       expect(opening.text).toContain("Review the login fix.");
       await liveToken(first.body.threadId);
-      const self = dumpOf(first.body.threadId)!.mcpConfig.mcpServers.agents;
-      expect(self.env.OMB_THREAD_ID).toBe(first.body.threadId);
+      expect(agentsEnv(first.body.threadId).OMB_THREAD_ID).toBe(first.body.threadId);
 
       release(first.body.threadId);
       await expect.poll(async () => (await taskOf(pm.id, second.body.threadId))?.busy, { timeout: 15_000 }).toBe(true);
@@ -600,12 +610,12 @@ describe("start_thread on another model, reporting back", () => {
       expect([signedOut.status, signedOut.body.error]).toEqual([400, row("curious").unusable]);
       expect((await botState(pm.id)).tasks).toHaveLength(1);
       const first = row("plain").models[0], selection = { instanceId: "plain", model: first.id ?? first };
-      const opened = await api("POST", "/api/internal/threads", { title: "Review: Cursor", message: "Review the diff.", modelSelection: selection, reportBack: true }, token);
+      const opened = await api("POST", "/api/internal/threads", { title: "Review: Plain", message: "Review the diff.", modelSelection: selection, reportBack: true }, token);
       expect(opened.status, JSON.stringify(opened.body)).toBe(201);
       expect(await taskOf(pm.id, opened.body.threadId)).toMatchObject({ modelSelection: selection });
       release(pm.threadId);
       await expect.poll(() => handoffs().find((node) => node.id === opened.body.requestId)?.status, { timeout: 15_000 }).toBe("completed");
-      await expect.poll(async () => (await messages(pm.threadId)).some((message) => message.tool?.name === "#Review: Cursor replied"), { timeout: 15_000 }).toBe(true);
+      await expect.poll(async () => (await messages(pm.threadId)).some((message) => message.tool?.name === "#Review: Plain replied"), { timeout: 15_000 }).toBe(true);
       expect((await messages(opened.body.threadId)).filter((message) => message.tool?.name?.startsWith("notice: This thread's model"))).toEqual([]);
       expect(await taskOf(pm.id, opened.body.threadId)).toMatchObject({ modelSelection: selection });
       await expect.poll(async () => (await botState(pm.id))?.busy, { timeout: 15_000 }).toBe(false);
@@ -882,7 +892,7 @@ describe("coordinate_bots on a teammate", () => {
 
   it("still buzzes when a coordinated thread asks the person a question, deep-linked to that thread", async () => {
     const pm = await createBot("Pam", "gated");
-    const sage = await createBot("Sage", "curious", "fake-model");
+    const sage = await createBot("Sage", "curious", "grok-4.7");
     // On "Ask me first" a teammate's question is the person's; at Full access the bot that handed the work on answers it.
     for (const bot of [pm, sage]) expect((await api("PATCH", `/api/bots/${bot.id}`, { approvalMode: "ask", applyToAllThreads: true })).status).toBe(200);
     const stream = await openSse(`${base}/api/events`);

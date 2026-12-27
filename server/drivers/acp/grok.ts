@@ -376,6 +376,17 @@ export const GROK_ASK_USER_QUESTION: AcpQuestionRequest = {
   },
 };
 
+// Only host-scoped turns use abstract grants. Grok needs both helpers to reach the selected MCP catalog.
+function grokNativeTools(native: string[], hasMcp: boolean): string[] {
+  const tools: string[] = [];
+  if (native.includes("native:read")) tools.push("native:read_file", "native:list_dir", "native:grep");
+  if (native.includes("native:workspace")) tools.push("native:search_replace", "native:write");
+  if (native.includes("native:command")) tools.push("native:run_terminal_command", "native:kill_command_or_subagent", "native:get_command_or_subagent_output");
+  if (native.includes("native:image")) tools.push("native:image_gen", "native:image_edit");
+  if (hasMcp) tools.push("native:search_tool", "native:use_tool");
+  return tools;
+}
+
 const support: AcpSupport = {
   driverKind: "grokAgent",
   questionRequests: {
@@ -426,7 +437,11 @@ const support: AcpSupport = {
 
   toolScopeSessionParams: (turn, init, hasMcp, { config, env, cwd }) => {
     if (!narrowsNativeTools(turn.toolScope)) return {};
-    const profile = grokToolScopeProfile(turn.toolScope, init, grokInheritedProfile(config.cli, env, cwd), hasMcp);
+    const effectiveScope = turn.nativeAccess === undefined ? turn.toolScope : {
+      ...turn.toolScope,
+      allow: [...(turn.toolScope?.allow ?? []).filter(item => !item.startsWith("native:")), ...grokNativeTools(turn.nativeAccess, hasMcp)],
+    };
+    const profile = grokToolScopeProfile(effectiveScope, init, grokInheritedProfile(config.cli, env, cwd), hasMcp);
       // Changing harnesses after session/new can discard an ACP profile and restore default tools.
     if (turn.model) profile.model = ensureGrokInjectSlug(turn.model, env);
     return { _meta: { agentProfile: profile } };

@@ -1,4 +1,4 @@
-import { rmSync } from "node:fs";
+import { resetTestDataDir } from "../testing/cleanup.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { beforeEach, describe, expect, it } from "vitest";
 import { SEES_EVERYTHING, VisibleSet } from "../bot-visibility.ts";
@@ -11,7 +11,7 @@ import { PASS, type RouteContext } from "./table.ts";
 
 beforeEach(() => {
   closeMessageDb();
-  rmSync(DATA_DIR, { recursive: true, force: true });
+  resetTestDataDir(DATA_DIR);
 });
 
 const NOW = new Date(2026, 9, 17, 15, 0).getTime();

@@ -67,6 +67,7 @@ it("offers DeepSeek thinking before a prompt and retains catalog and chosen effo
     expect(existsSync(`${dump}.selection.json`)).toBe(false);
     evidence.push({ catalogBeforeFirstPrompt: engine.models });
     const created = (await control("new-bot", "--name", "DeepSeek Thinking Fixture")).bot;
+    await api("PATCH", `/api/bots/${created.id}`, { chiefOfStaff: true });
     const threadId = created.activeTaskId ?? created.threadId;
     const selection = { instanceId: "deepseek", model: "deepseek-official/deepseek-v4-flash", variant: "low" };
     await api("PATCH", `/api/bots/${created.id}/tasks/${threadId}`, {

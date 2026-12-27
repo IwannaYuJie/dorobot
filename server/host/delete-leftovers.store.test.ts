@@ -1,3 +1,4 @@
+import { resetTestDataDir } from "../testing/cleanup.ts";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -50,7 +51,7 @@ function fixture(over: Partial<DeleteLeftoversDeps> = {}) {
 }
 
 describe("deleting through the store", () => {
-  beforeEach(() => rmSync(DATA_DIR, { recursive: true, force: true }));
+  beforeEach(() => resetTestDataDir(DATA_DIR));
 
   it("removes a deleted conversation's upload, engine session and box uploads, and keeps the files it made", async () => {
     const { store, bot, task, files, leftovers } = fixture();

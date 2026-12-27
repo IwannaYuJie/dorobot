@@ -6,7 +6,7 @@ import { expect, it } from "vitest";
 import { launchVerificationServer, runControlOmb, verificationServerEnvironment } from "../scripts/control-omb.ts";
 import { waitForExit } from "./testing/cleanup.ts";
 
-const MODEL = "fixture/context";
+const MODEL = "fake-acp-model";
 const REPORTED_WINDOW = 200_000;
 // Long enough that three exchanges are a few hundred tokens of transcript.
 const LINE = "Keep the quarterly report in the shared folder, name each chart after its source table, and say which figures changed since the last draft. ";
@@ -28,7 +28,7 @@ const api = async (method: string, path: string, body?: unknown) => {
 const reports = (...used: number[]) => writeFileSync(usageFile, JSON.stringify(used));
 const acpBot = async (name: string) => {
   const { bot } = await control("new-bot", "--name", name);
-  await control("set-model", "--bot", bot.id, "--instance", "opencodeGo", "--model", MODEL);
+  expect((await api("PATCH", "/api/bots/" + bot.id, { modelSelection: { instanceId: "grok", model: MODEL } })).status).toBe(200);
   return bot as { id: string; activeTaskId: string };
 };
 const taskOf = async (bot: { id: string; activeTaskId: string }) => (await api("GET", "/api/bots")).body.bots
@@ -63,10 +63,10 @@ async function withAcpServer(run: () => Promise<void>): Promise<void> {
     await waitForExit(fixture.child, { signal: "SIGTERM" });
     const configPath = join(dataDir, "config.json");
     const config = JSON.parse(readFileSync(configPath, "utf8"));
-    config.instances.opencodeGo = {
-      driver: "opencodeGo", displayName: "Context fixture",
+    config.instances.grok = {
+      driver: "grokAgent", displayName: "Context fixture",
       config: { cli: fileURLToPath(new URL("./testing/fake-acp-cli.ts", import.meta.url)) },
-      environment: { FAKE_ACP_MODELS: MODEL, FAKE_ACP_USAGE_UPDATES_FILE: usageFile, FAKE_ACP_UPDATES_FILE: updatesFile },
+      environment: { FAKE_ACP_GROK_VERSION: "1.0.41", FAKE_ACP_SESSION_MODELS: "fake-acp-model", FAKE_ACP_USAGE_UPDATES_FILE: usageFile, FAKE_ACP_UPDATES_FILE: updatesFile },
     };
     writeFileSync(configPath, JSON.stringify(config));
     const log = openSync(logPath, "a", 0o600);
@@ -92,7 +92,7 @@ it("shows the engine's context and still folds a 1:1 conversation at the same tu
   expect(quiet.compactions).toEqual([0, 0, 0, 0]);
   expect(full.compactions).toEqual(quiet.compactions);
   expect(quiet.context).toBeUndefined();
-  expect(full.context).toEqual({ tokens: 190_000, window: REPORTED_WINDOW });
+  expect(full.context).toEqual({ tokens: 190_000, window: REPORTED_WINDOW, at: expect.any(Number) });
 
   // The fourth ask folds the first exchange even when the agent reports almost nothing.
   expect((await api("PATCH", "/api/config", { context: { compactAt: 100 } })).status).toBe(200);
@@ -100,7 +100,7 @@ it("shows the engine's context and still folds a 1:1 conversation at the same tu
   const empty = await conversation("Nearly empty agent, low threshold", 10);
   expect(folded.compactions).toEqual([0, 0, 0, 1]);
   expect(empty.compactions).toEqual(folded.compactions);
-  expect(empty.context).toEqual({ tokens: 10, window: REPORTED_WINDOW });
+  expect(empty.context).toEqual({ tokens: 10, window: REPORTED_WINDOW, at: expect.any(Number) });
 }), 180_000);
 
 it("does not start a room member on a fresh session because its engine reports a nearly full context", () => withAcpServer(async () => {

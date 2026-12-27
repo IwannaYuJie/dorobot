@@ -1,13 +1,15 @@
 // A teammate's question as a card on a Team Cloud, end to end (docs/team-cloud.md "One inbox per person"): Cleo asks
 // Scout, her Chief, whose chat is her inbox, to have Ledger fix something. Ledger asks a decision with set answers through
-// the synthetic Claude CLI's real ask_user server; the card is in Ledger's chat and its copy in Cleo's inbox has the
+// Grok's ACP question request; the card is in Ledger's chat and its copy in Cleo's inbox has the
 // same choices; a tap there, or her own words in Ledger's chat, answers Ledger, who carries on with that answer, and Scout
 // hears the result once. Ledger's NEEDS INPUT question becomes the same card with a reply field. Cleo is never sent a
 // question twice. It proves where things land, not a model's judgement.
+import { questionEngine } from "./testing/question-engine.ts";
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { launchCloudSendFixture, type CloudSendFixture, type CloudTeamFixture } from "../scripts/testing/cloud-send-fixture.ts";
 import { hostTimeout } from "./testing/host-timeout.ts";
 
@@ -120,14 +122,29 @@ beforeAll(async () => {
   const opened = await team.as(cleo, "POST", `/api/bots/${scout.id}/tasks`, { title: "Cleo and Scout" });
   expect(opened.status, JSON.stringify(opened.body)).toBe(201);
   inbox = opened.body.task.threadId as string;
+  const modelSelection = questionEngine(team.home, ledger.id);
+  await team.relaunch();
+  const target = (await bots()).find(one => one.id === ledger.id)!.tasks?.find(t => t.openedBy?.botId === scout.id)?.threadId ?? ledger.threadId;
+  const changed = await team.as(cleo, "PATCH", `/api/bots/${ledger.id}/tasks/${target}`, { modelSelection, approvalMode: "ask", updateBotDefault: true });
+  expect(changed.status, JSON.stringify(changed.body)).toBe(200);
   frames = listen(cleo);
   await new Promise((resolve) => setTimeout(resolve, 500));
 }, hostTimeout(180_000));
+
+beforeEach(() => grantFixture(join(team.home, ".openmausbot"), { botId: scout.id }, ["agents:coordinate_bots"]));
 
 afterAll(async () => {
   for (const stream of streams) stream.abort();
   await fx?.close();
 });
+
+async function useClaude() {
+  grantFixture(join(team.home, ".openmausbot"), { botId: ledger.id }, ["mcp:agents:list_room_targets"]);
+  const modelSelection = { instanceId: "claude", model: "claude-sonnet-5" };
+  const target = (await bots()).find(one => one.id === ledger.id)!.tasks?.find(t => t.openedBy?.botId === scout.id)?.threadId ?? ledger.threadId;
+  const changed = await team.as(cleo, "PATCH", `/api/bots/${ledger.id}/tasks/${target}`, { modelSelection, approvalMode: "ask", updateBotDefault: true });
+  expect(changed.status, JSON.stringify(changed.body)).toBe(200);
+}
 
 const brief = (job: string) => `${job}-BRIEF: Apply the fix to the pricing page, on branch fix/pricing-page-footer, with a PR into main.`;
 const handOn = (job: string) => [
@@ -135,7 +152,7 @@ const handOn = (job: string) => [
   { key: `${job}-L-DONE`, match: [SETTLED, `${job}-JOB`], reply: `${job}-L-DONE: Ledger is done.` },
 ];
 const askWithCard = (job: string) => ({ key: `${job}-B`, match: [`${job}-BRIEF`], timeoutMs: 120_000,
-  steps: [{ server: "ogb", tool: "ask_user", arguments: { question: QUESTION, choices: CHOICES }, capture: { answer: "([\\s\\S]+)" } }],
+  question: QUESTION, choices: CHOICES,
   reply: `${job}-B: Done with: {{answer}}` });
 
 it("asks Cleo a decision with set answers as a card in Ledger's chat and a copy in her inbox, and a tap there answers Ledger, who carries on", async () => {
@@ -160,7 +177,7 @@ it("asks Cleo a decision with set answers as a card in Ledger's chat and a copy 
   const answered = await team.as(cleo, "POST", `/api/threads/${inbox}/respond`, { requestId: row.card!.requestId, behavior: "answer", message: CHOICES[0] });
   expect(answered.status, JSON.stringify(answered.body)).toBe(200);
   await until(async () => (await messages(work)).some((line) => line.role === "bot" && line.text === `QC1-B: Done with: ${CHOICES[0]}`));
-  expect(told(ledger.id, "QC1-B"), "the envelope offered the card tool for set answers, by the name Claude calls it").toContain("ask it with mcp__ogb__ask_user, not show_widget");
+  expect(told(ledger.id, "QC1-B")).not.toContain("ask it with mcp__ogb__ask_user");
   await until(async () => (await messages(inbox)).some((line) => line.text === "QC1-L-DONE: Ledger is done."));
   expect((await messages(work)).find((line) => line.id === row.id)!.card).toMatchObject({ answered: "answer", answeredText: CHOICES[0] });
   expect((await messages(inbox)).find((line) => line.id === copy.id)!.card, "the copy follows").toMatchObject({ answered: "answer" });
@@ -179,13 +196,14 @@ it("takes Cleo's own words in Ledger's chat as the answer to the card Ledger wai
   const sent = await say(ledger, work, "Just the footer text, please");
   expect(sent.message, "her line is kept, under the card it answers").toMatchObject({ role: "user", text: "Just the footer text, please", replyToId: row.id });
   await until(async () => (await messages(work)).some((line) => line.role === "bot" && line.text === "QC2-B: Done with: Just the footer text, please"));
-  expect((await messages(work)).find((line) => line.id === row.id)!.card).toMatchObject({ answered: "answer", answeredText: "Just the footer text, please" });
+  expect((await messages(work)).find((line) => line.id === row.id)!.card).toMatchObject({ answered: "answer", answeredText: `The user answered your questions.\n\nQ: ${QUESTION}\nA: Just the footer text, please` });
   await until(async () => (await messages(inbox)).some((line) => line.text === "QC2-L-DONE: Ledger is done."));
   expect((await messages(inbox)).find((line) => line.card?.requestId === row.card!.requestId)!.card, "the copy follows").toMatchObject({ answered: "answer" });
   await until(idle);
 }, hostTimeout(150_000));
 
 it("turns Ledger's NEEDS INPUT question into the same card with a reply field, in its chat and in Cleo's inbox, and her reply there answers Ledger", async () => {
+  await useClaude();
   script(scout.id, ...handOn("QC3"), { key: "QC3-L-ASKED", match: ["stopped on a question for", "[From @Ledger (bot) · question on assignment", "QC3-JOB"], reply: "QC3-L-ASKED" });
   script(ledger.id,
     { key: "QC3-B2", match: ["QC3-BRIEF", "The person answered"], reply: "QC3-B2: Done, the new footer text is in." },
@@ -193,6 +211,10 @@ it("turns Ledger's NEEDS INPUT question into the same card with a reply field, i
   const sinceQC3 = Date.now();
   await say(scout, inbox, "QC3-JOB: Have Ledger check the footer text on the pricing page.");
   const { work, row } = await cardIn(sinceQC3, (card) => card.subtitle === OPEN);
+  const restricted = turns(ledger.id).find(turn => turn.planKey === "QC3-B");
+  expect(restricted).toMatchObject({ permissionMode: "dontAsk", permissionPromptTool: false, mounts: ["agents"] });
+  expect(told(ledger.id, "QC3-B")).toContain("NEEDS INPUT:");
+  expect(told(ledger.id, "QC3-B")).not.toContain("mcp__ogb__ask_user");
   expect(row.card).toMatchObject({ requestType: "question", options: [], requestId: expect.stringMatching(/^needs-input-/) });
   expect((await messages(work)).find((line) => line.role === "bot" && line.text?.startsWith("Checked"))!.text, "the line keeps its words, the card asks")
     .toBe("Checked: the footer text still uses the old template.");
@@ -215,6 +237,7 @@ it("turns Ledger's NEEDS INPUT question into the same card with a reply field, i
 }, hostTimeout(150_000));
 
 it("closes the open question as stopped when Cleo stops Ledger's work, in its chat and in her inbox", async () => {
+  await useClaude();
   script(scout.id, ...handOn("QC4"), { key: "QC4-L-ASKED", match: ["stopped on a question for", "[From @Ledger (bot) · question on assignment", "QC4-JOB"], reply: "QC4-L-ASKED" });
   script(ledger.id, { key: "QC4-B", match: ["QC4-BRIEF"], reply: `Checked.\nNEEDS INPUT: ${OPEN}` });
   const sinceQC4 = Date.now();

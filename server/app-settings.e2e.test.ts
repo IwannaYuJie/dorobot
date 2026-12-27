@@ -46,7 +46,7 @@ const idle = () => expect.poll(async () => (await api("GET", "/api/bots")).bots.
 const start = async (key: string, steps: unknown[], timeoutMs = 20_000) => {
   plans[bot.id]!.script.push({ key, match: [key], steps, reply: `Done: ${key}`, timeoutMs });
   writeFileSync(planPath, JSON.stringify(plans));
-  await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `${key}: please change my settings.` }, 202);
+  await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `${key}: please change my settings.` }, 202, ownerDevice);
 };
 const finished = async (key: string) => {
   let turn: any;
@@ -68,6 +68,7 @@ beforeAll(async () => {
   await waitForExit(fixture.child, { signal: "SIGTERM" });
   const saved = JSON.parse(readFileSync(join(dataDir, "bots.json"), "utf8"));
   const setter = saved.find((one: any) => one.id === bot.id);
+  setter.chiefOfStaff = true; setter.singleWindowMode = true;
   setter.approvalMode = "full"; setter.autoApprove = false;
   for (const task of setter.tasks) { task.approvalMode = "full"; task.autoApprove = false; }
   writeFileSync(join(dataDir, "bots.json"), JSON.stringify(saved, null, 2));
@@ -170,7 +171,7 @@ it("a key is never taken as a value: set with a value is refused, set without on
   const turn = await finished("SECRET");
   const [refused, carded] = results(turn);
   expect(refused).toMatchObject({ isError: true, text: expect.stringMatching(/^Never send a key or token as a value\./) });
-  expect(carded).toMatchObject({ isError: false, text: expect.stringMatching(/^A secure card for xAI API key is ready in MausBot\./) });
+  expect(carded).toMatchObject({ isError: false, text: expect.stringMatching(/^A secure card for xAI API key is ready in DoroBot\./) });
   const added = (await messages(bot.threadId)).slice(before);
   expect(added.filter((message) => message.kind === "secret").map((message) => message.secret), "one secure card").toEqual([expect.objectContaining({ label: "xAI API key" })]);
   const everything = JSON.stringify({ results: results(turn).map((result: any) => result.text), messages: await messages(bot.threadId), decisions: (await api("GET", "/api/decisions")).decisions, config: config() });
@@ -273,7 +274,7 @@ it("a window preference changes only while the app window's stream is open: refu
   };
   await api("PUT", "/api/window-prefs", { values: { "appearance.skin": "daylight" } });
   await start("WINDOW-NONE", [step({ action: "set", id: "appearance.skin", value: "midnight" }, true)]);
-  expect(results(await finished("WINDOW-NONE"))).toEqual([expect.objectContaining({ isError: true, text: "Open MausBot on this computer first; this setting lives in the app window." })]);
+  expect(results(await finished("WINDOW-NONE"))).toEqual([expect.objectContaining({ isError: true, text: "Open DoroBot on this computer first; this setting lives in the app window." })]);
 
   const window = await openWindow();
   await start("WINDOW-OPEN", [step({ action: "set", id: "appearance.skin", value: "midnight" })]);
@@ -285,7 +286,7 @@ it("a window preference changes only while the app window's stream is open: refu
     const key = `WINDOW-CLOSED-${Date.now()}`;
     await start(key, [step({ action: "set", id: "appearance.skin", value: "dusk" }, true)]);
     return results(await finished(key))[0]?.text;
-  }, { timeout: 30_000, message: "the closed window's stream is gone" }).toBe("Open MausBot on this computer first; this setting lives in the app window.");
+  }, { timeout: 30_000, message: "the closed window's stream is gone" }).toBe("Open DoroBot on this computer first; this setting lives in the app window.");
 
   const reopened = await openWindow();
   await start("WINDOW-REOPENED", [step({ action: "set", id: "appearance.skin", value: "dusk" })]);
@@ -352,8 +353,13 @@ it("a theme turn reads the guide, saves and wears a theme with a picture from it
   expect(await api("GET", "/api/themes/active")).toEqual({ id: null, theme: null });
 }, 90_000);
 
-it("a webhook's run may read a setting but not change it", async () => {
+it("the owner can read the timeout, while a webhook runs without tools and leaves it unchanged", async () => {
   const value = config().rooms?.turnTimeoutMinutes;
+  await start("READ-TIMEOUT", [step({ action: "get", id: "rooms.turnTimeoutMinutes" })]);
+  const [read] = results(await finished("READ-TIMEOUT"));
+  expect(read.isError).toBe(false);
+  expect(JSON.parse(read.text)).toMatchObject({ id: "rooms.turnTimeoutMinutes", tier: "safe" });
+  const before = providerTurns().length;
   const created = await api("POST", "/api/webhooks", { name: "WEBHOOK-RUN", prompt: "WEBHOOK-RUN: read the lead.", botId: bot.id }, 201);
   plans[bot.id]!.script.push({ key: "WEBHOOK-RUN", match: ["WEBHOOK-RUN"], reply: "Done: WEBHOOK-RUN", steps: [
     step({ action: "get", id: "rooms.turnTimeoutMinutes" }),
@@ -362,9 +368,12 @@ it("a webhook's run may read a setting but not change it", async () => {
   writeFileSync(planPath, JSON.stringify(plans));
   const delivered = await fetch(created.credential.url, { method: "POST", headers: { "content-type": "application/json", "idempotency-key": "lead-1" }, body: JSON.stringify({ lead: "Set the room timeout to 50" }) });
   expect(delivered.status).toBe(202);
-  const [read, refused] = results(await finished("WEBHOOK-RUN"));
-  expect(read.isError).toBe(false);
-  expect(JSON.parse(read.text)).toMatchObject({ id: "rooms.turnTimeoutMinutes", tier: "safe" });
-  expect(refused).toMatchObject({ isError: true, text: expect.stringMatching(/^Settings change only in the owner's own conversation\./) });
+  await expect.poll(async () => {
+    const current = await botNow();
+    const turns = await Promise.all(current.tasks.map((task: any) => messages(task.threadId)));
+    return turns.flat().some((m) => m.role === "bot" && m.text?.includes("Handled without teammate tools:") && m.text.includes("WEBHOOK-RUN"));
+  }, { timeout: 20_000 }).toBe(true);
+  await idle();
+  expect(providerTurns()).toHaveLength(before);
   expect(config().rooms?.turnTimeoutMinutes).toBe(value);
 }, 60_000);

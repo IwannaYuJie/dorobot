@@ -35,6 +35,9 @@ it("stops a silent turn but spares one whose tool is still running", async () =>
 
   const { bot: quiet } = await cli("new-bot", "--name", "Quiet");
   const { bot: busy } = await cli("new-bot", "--name", "Busy");
+  expect((await fetch(`${url}/api/bots/${busy.id}`, {
+    method: "PATCH", headers: { "content-type": "application/json", origin: url }, body: JSON.stringify({ chiefOfStaff: true }),
+  })).status).toBe(200);
   await cli("set-model", "--bot", busy.id, "--instance", "cline", "--model", "cline-default");
   await cli("send", "--bot", quiet.id, "--task", quiet.activeTaskId, "--text", "hello");
   await cli("send", "--bot", busy.id, "--task", busy.activeTaskId, "--text", "run the suite");

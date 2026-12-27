@@ -7,6 +7,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
+import { grantFixture } from "./testing/turn-access-fixture.ts";
 import { afterAll, beforeAll, expect, it } from "vitest";
 
 import { launchCloudSendFixture, type CloudSendFixture, type CloudTeamFixture } from "../scripts/testing/cloud-send-fixture.ts";
@@ -28,7 +29,7 @@ const admin = {
 };
 let adminServer: Server, gateway: FakeHttpMcp, relay: Server, broker: BrokerFake, fx: CloudSendFixture, team: CloudTeamFixture;
 let owner = "", ada = "";
-let botId = "", peerId = "";
+let mainThread = "", botId = "", peerId = "";
 
 function publish(limits: Limits | null) {
   if (!limits) { admin.answer = { status: 200, body: { policy: null }, type: "application/json" }; return null; }
@@ -80,6 +81,7 @@ async function routineRun(name: string) {
   }
 }
 
+let restoreAccess: (() => void) | undefined;
 beforeAll(async () => {
   adminServer = createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -110,12 +112,15 @@ beforeAll(async () => {
   const created = await team.as(owner, "POST", "/api/bots", { name: "Scout", visibility: "everyone" });
   expect(created.status, JSON.stringify(created.body)).toBe(201);
   botId = created.body.bot.id;
+  mainThread = created.body.bot.mainThreadId;
+  restoreAccess = grantFixture(join(team.home, ".openmausbot"), { botId }, ["mcp:orders:lookup_order"]);
   peerId = (await team.as(owner, "POST", "/api/bots", { name: "Helper", visibility: "everyone" })).body.bot.id;
   expect((await team.as(owner, "POST", "/api/mcp/servers", { name: "orders", type: "http", url: gateway.url })).status).toBe(201);
   expect((await team.as(owner, "PATCH", "/api/mcp/servers/orders", { enabled: true })).status).toBe(200);
 }, hostTimeout(120_000));
 
 afterAll(async () => {
+  restoreAccess?.();
   await fx?.close();
   await gateway?.close();
   await broker?.close();
@@ -235,25 +240,28 @@ it("a connected app the rules don't allow: its tools and its sign-in are refused
   expect(await call("SLACK_SEND_MESSAGE")).not.toContain("Acme does not allow");
 }, hostTimeout(60_000));
 
-it("a blocked cloud desktop is refused for a chat turn and a routine; a lent computer is refused too; both lift", async () => {
-  const setComputer = await team.as(owner, "PATCH", `/api/bots/${botId}`, { computer: "cloud" });
+it("blocks the Chief desktop by policy, keeps routines screenless and refuses out-of-turn lending", async () => {
+  const setComputer = await team.as(owner, "PATCH", `/api/bots/${botId}`, { chiefOfStaff: true, computer: "cloud", cloudBackend: "box" });
   expect(setComputer.status, JSON.stringify(setComputer.body)).toBe(200);
   await rules({ allowedComputers: ["vps"] });
-  const { sent, messages } = await dumped(owner, "blocked computer", (text) => /Acme does not allow bots to use cloud computers/.test(text));
-  expect(`${JSON.stringify(sent.body)} ${messages}`).toMatch(/Acme does not allow bots to use cloud computers\. Ask a team admin\./);
+  const sent = await team.as(owner, "POST", `/api/bots/${botId}/messages`, { text: "blocked computer", threadId: mainThread });
+  const transcript = async () => JSON.stringify((await team.as(owner, "GET", `/api/threads/${mainThread}/messages?limit=200`)).body);
+  await expect.poll(async () => `${JSON.stringify(sent.body)} ${await transcript()}`, { timeout: 60_000 })
+    .toMatch(/Acme does not allow bots to use cloud computers\. Ask a team admin\./);
+  // Routines cannot mount a private desktop, even for a Chief.
   const routine = await routineRun("Blocked computer");
-  expect(routine.words).toMatch(/Acme does not allow bots to use cloud computers/);
-
-  const thread = await team.as(owner, "POST", `/api/bots/${botId}/tasks`, { title: "lent" });
-  const capability = await team.capability(botId, thread.body.task.threadId);
+  expect(routine.status).toBe(201);
+  expect(engineRan()).toBe(true);
+  expect(engineSaw().mcpConfig?.mcpServers?.computer).toBeUndefined();
+  const capability = await team.capability(botId, mainThread);
   const lent = await fetch(`${team.base}/api/internal/shared-computers`, { method: "POST", headers: { authorization: `Bearer ${capability}`, "content-type": "application/json" }, body: JSON.stringify({ action: "list_files", computer_id: "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f" }) });
   const lentBody = await lent.json() as { error?: string };
-  expect([lent.status, lentBody.error]).toEqual([403, "Acme does not allow bots to use a member's own computer. Ask a team admin."]);
+  expect([lent.status, lentBody.error]).toEqual([403, "Computer outside turn access"]);
 
   await rules(null);
+  expect((await team.as(owner, "PATCH", `/api/bots/${botId}`, { chiefOfStaff: false, computer: null })).status).toBe(200);
   const after = await dumped(owner, "computer allowed again", () => engineRan());
   expect(after.messages).not.toMatch(/Acme does not allow/);
-  expect((await team.as(owner, "PATCH", `/api/bots/${botId}`, { computer: null })).status).toBe(200);
 }, hostTimeout(180_000));
 
 it("remote access off refuses a phone code and signs phones out, while every member's app still pairs; it lifts", async () => {

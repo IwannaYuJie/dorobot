@@ -46,9 +46,10 @@ const DETAIL_MAX = 400;
 
 const defaultClock: Clock = { now: () => Date.now(), monotonic: () => performance.now() };
 
-/** `interruption`: a resume for a teammate's question while other work is still out; the node's restart note waits for its real resume.
- * `carried`: the settled children whose results the turn's input carried; one that settles later owes the node another resume. */
-interface LiveTurn { controller: AbortController; rootId: string; activeAt: number; interruption: boolean; carried: ReadonlySet<string> }
+/** `interruption`: a resume for a teammate's question while other work is still out; the node's restart note waits for its real resume. */
+interface LiveTurn { controller: AbortController; rootId: string; activeAt: number; interruption: boolean }
+
+const reported = (c: Assignment): boolean => isTerminal(c) && c.reportedAt !== undefined;
 
 type TerminalStatus = "completed" | "failed" | "cancelled";
 
@@ -334,7 +335,7 @@ export class Runtime {
         this.settle(n, "completed", "done");
       } else {
         n.status = "resume";
-        this.store.update(n, { kind: "resume_due", at: now, detail: due === "settled" ? "resume" : "resume: a teammate asks" });
+        this.store.update(n, { kind: "resume_due", at: now, detail: due === "asked" ? "resume: a teammate asks" : "resume" });
         this.touch(n);
       }
     }
@@ -396,7 +397,7 @@ export class Runtime {
     const unread = new Set(this.store.inbox({ threadId }, true).map(item => item.assignmentId));
     const adopted: { old: Assignment; moved: Assignment[] }[] = [];
     for (const old of notices) {
-      const kids = awaited(this.store.children(old.id)).filter(c => !isTerminal(c) || c.reportedAt === undefined || unread.has(c.id));
+      const kids = awaited(this.store.children(old.id)).filter(c => !reported(c) || unread.has(c.id));
       if (!kids.length) continue;
       const siblings = [...this.store.children(n.id), ...kids];
       const keys = new Set<string>();
@@ -438,18 +439,17 @@ export class Runtime {
     let input: RunInput;
     let delivered: string[];
     let carrying: string[];
-    let carried: Set<string>;
     let interruption: boolean;
     try {
-      const children = this.store.children(n.id);
-      // Every settled result, not only new ones: the host keeps reports out of the transcript it replays.
-      const settled = awaited(children).filter(isTerminal);
-      const ids = new Set(children.map(c => c.id));
+      const kids = awaited(this.store.children(n.id));
+      const ids = new Set(kids.map(c => c.id));
       const inbox = this.store.inbox({ threadId: n.assignee.destination.threadId }, true).filter(i => ids.has(i.assignmentId));
-      const fresh = new Set(inbox.filter(i => i.kind === "needs_input").map(i => i.assignmentId));
-      const again = new Set(n.restart === "rerun" ? n.carrying : undefined);
-      const asked = awaited(children).filter(c => asking(c) && (fresh.has(c.id) || again.has(c.id)));
-      interruption = resumed && n.restart !== "rerun" && asked.length > 0;
+      const fresh = new Set(inbox.map(i => i.assignmentId));
+      if (n.restart === "rerun") for (const id of n.carrying ?? []) fresh.add(id);
+      const settled = kids.filter(c => reported(c) && fresh.has(c.id));
+      const asked = kids.filter(c => asking(c) && fresh.has(c.id));
+      const pending = kids.filter(c => !reported(c));
+      interruption = resumed && n.restart !== "rerun" && asked.length > 0 && settled.length === 0;
       const names = this.names(n, parent);
       const turn: RunInput["turn"] = resumed ? "resume" : n.restart === "rerun" ? "rerun" : n.answer !== undefined ? "answered"
         : n.continuation ? "continued" : "first";
@@ -457,17 +457,17 @@ export class Runtime {
         turn,
         ...(turn === "answered" && n.cards ? { answerCards: [...n.cards] } : {}),
         resumed: turn !== "first",
-        restartNote: interruption ? "" : restartNote(n, children, child => this.names(child, n).assignee),
+        restartNote: interruption ? "" : restartNote(n, settled, child => this.names(child, n).assignee),
         envelope: composeEnvelope(n, names, parent),
         ...(n.answer !== undefined ? { answer: n.answer } : {}),
         ...(n.continuation ? { continuation: { note: n.continuation.note, ...(n.continuation.handoffPath ? { handoffPath: n.continuation.handoffPath } : {}) } } : {}),
         ...(settled.length ? { settled } : {}),
+        ...(pending.length ? { pending } : {}),
         ...(asked.length ? { asked } : {}),
         level: n.level, mode: n.mode,
       };
       delivered = inbox.map(i => i.id);
-      carrying = asked.map(c => c.id);
-      carried = new Set(settled.map(c => c.id));
+      carrying = [...asked, ...settled].map(c => c.id);
     } catch (error) {
       this.log(`dispatch(${n.id}) could not compose the turn: ${String(error)}`);
       return false;
@@ -502,7 +502,7 @@ export class Runtime {
     this.heldFor.delete(n.id);
     this.touch(n, root);
     const controller = new AbortController();
-    const live: LiveTurn = { controller, rootId: root.id, activeAt: this.clock.monotonic(), interruption, carried };
+    const live: LiveTurn = { controller, rootId: root.id, activeAt: this.clock.monotonic(), interruption };
     this.turns.set(n.id, live);
     this.rootActivity.set(root.id, now);
     let turn: Promise<RunResult>;
@@ -591,10 +591,7 @@ export class Runtime {
     // Every result is masked, short or long, before it is cut or kept, so a secret is never stored or shown half kept.
     n.result = clip(redactSecretsInText(result.text), RESULT_MAX);
     if (result.kind === "completed" && result.statusOnly) n.statusOnly = true; else delete n.statusOnly;
-    const kids = awaited(this.store.children(n.id));
-    const unseen = live !== undefined && kids.some(c => isTerminal(c) && !live.carried.has(c.id));
-    const outstanding = unseen || kids.some(c => !isTerminal(c)) || awaited(childrenSince(this.store, n)).length > 0;
-    if (outstanding) {
+    if (this.hasPendingChildren(n.id, n.assignee.destination.threadId)) {
       n.status = "waiting"; n.lastActivityAt = now;
       if (root) this.renew(root, now);
       this.store.transaction(() => {
@@ -840,27 +837,33 @@ export class Runtime {
     return Math.max(at, this.bootAt);
   }
 
-  /** Each needs_input inbox item resumes its waiting requester at most once: dispatch marks it delivered in the
-   * same transaction that starts the turn, and a delivered item never counts again, across restarts too. */
+  hasPendingChildren(id: string, threadId: string): boolean {
+    const kids = awaited(this.store.children(id));
+    if (kids.some(c => !reported(c))) return true;
+    const ids = new Set(kids.map(c => c.id));
+    return ids.size > 0 && this.store.inbox({ threadId }, true).some(i => i.kind !== "needs_input" && ids.has(i.assignmentId));
+  }
+
   /** A root's teammates only said "noted": a turn would read that and do nothing, and no assignment above it waits on its answer.
    * A routine's run and an outside runtime always take their turn: their last words are what they report. */
   private nothingToAnswer(n: Assignment): boolean {
     if (n.requester.kind !== "person" && n.requester.kind !== "bot_turn") return false;
     const news = settledSince(this.store, n);
     const threadId = n.assignee.destination.threadId;
-    return news.length > 0 && news.every(c =>
+    return news.length > 0 && news.length === awaited(this.store.children(n.id)).length && news.every(c =>
       (c.status === "completed" && c.statusOnly === true) ||
       (c.status === "cancelled" && c.stoppedBy?.kind === "chief" && c.stoppedBy.fromThreadId === threadId));
   }
 
-  private resumeReason(n: Assignment): "settled" | "asked" | undefined {
+  private resumeReason(n: Assignment): "settled" | "partial" | "asked" | undefined {
     const kids = awaited(this.store.children(n.id));
     if (kids.length === 0) return undefined;
-    if (kids.every(c => isTerminal(c) && c.reportedAt !== undefined)) return "settled";
+    if (kids.every(reported)) return "settled";
     if (!n.parentId && n.reply === "poll") return undefined;
-    const parked = new Set(kids.filter(asking).map(c => c.id));
-    if (parked.size === 0) return undefined;
     const items = this.store.inbox({ threadId: n.assignee.destination.threadId }, true);
+    const ready = new Set(kids.filter(reported).map(c => c.id));
+    if (items.some(i => i.kind !== "needs_input" && ready.has(i.assignmentId))) return "partial";
+    const parked = new Set(kids.filter(asking).map(c => c.id));
     return items.some(i => i.kind === "needs_input" && parked.has(i.assignmentId)) ? "asked" : undefined;
   }
 
