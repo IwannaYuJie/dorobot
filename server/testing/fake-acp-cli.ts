@@ -1219,7 +1219,7 @@ function handle(msg: any) {
         const update = (u: Record<string, unknown>) => out({ jsonrpc: "2.0", method: "session/update", params: { update: u } });
         // An unkeyed call left running, so an unkeyed finished one must not take its place in the queue.
         update({ sessionUpdate: "tool_call", title: "build", rawInput: { command: "make" } });
-        update({ sessionUpdate: "tool_call", toolCallId: "tc-done", status: "completed", title: "read", rawOutput: { output: "ok" } });
+        update({ sessionUpdate: "tool_call", toolCallId: "tc-done", status: "completed", name: "read_file", kind: "read", title: "File /my folder/a.md", rawOutput: { output: "ok" } });
         update({ sessionUpdate: "tool_call", toolCallId: "tc-denied", status: "failed", title: "rm -rf build",
           content: [{ type: "content", content: { type: "text", text: "Permission denied" } }] });
         update({ sessionUpdate: "tool_call", status: "completed", title: "echo", rawOutput: { output: "unkeyed" } });

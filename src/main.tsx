@@ -5,7 +5,7 @@ import {
 } from "./lib/session";
 import { bootstrapBrand, productName } from "./lib/brand";
 import { t } from "./lib/i18n";
-import { loadPageLanguage } from "./lib/language-preference";
+import { loadPageLanguage, loadPairLanguage } from "./lib/language-preference";
 import { applySkinChoice, readSkinChoice } from "./lib/skins";
 import { applyChatWidth, readChatWidth } from "./lib/chat-width";
 import { applyFont, readFont } from "./lib/fonts";
@@ -38,15 +38,12 @@ startTheme();
 installVisualViewportSync();
 installDoroIosBridge();
 registerAppServiceWorker();
-const pageLanguage = loadPageLanguage();
+const pairLanguage = () => window.ogb ? loadPageLanguage() : loadPairLanguage();
 
-// The app is its own chunk, so these pages don't parse it. Everywhere else its fetch starts now, alongside the session
-// read, instead of after it. A failed fetch renders as a throw, so PageBoundary offers a reload.
-const PAGES_WITHOUT_THE_APP = new Set(["/home", "/pair", "/desktop-viewer"]);
 // A chunk the server no longer serves (a redeploy mid-session) reloads the tab instead of leaving it on the error page.
 startStaleChunkGuard();
 const loadApp = () => import("./App").catch((error: unknown) => ({ default: (): never => { throw error; } }));
-const appPage = PAGES_WITHOUT_THE_APP.has(location.pathname) ? null : loadApp();
+
 
 /** A team's name as its server describes itself to anyone (the descriptor's label), null when it can't say. */
 const teamName = () => fetch("/.well-known/openmausbot/environment").then((res) => res.json() as Promise<{ label?: unknown; capabilities?: { cloudTeam?: unknown } }>)
@@ -54,19 +51,22 @@ const teamName = () => fetch("/.well-known/openmausbot/environment").then((res) 
 
 async function chooseRoot(): Promise<ReactNode> {
   const home = window.ogb?.home;
-  if (location.pathname === "/home" && home) return <HomeScreen bridge={home} manage={window.ogb?.cloudPlan?.manage} />;
+  if (location.pathname === "/home" && home) {
+    await loadPageLanguage();
+    return <HomeScreen bridge={home} manage={window.ogb?.cloudPlan?.manage} />;
+  }
   if (location.pathname === "/pair") {
     const signIn = takeBrowserSignInFromLocation();
+    await pairLanguage();
     if (signIn) {
       const preview = await previewBrowserSignIn(signIn);
-      await pageLanguage;
       return preview ? <BrowserSignInPage credential={signIn} owner={preview.owner} team={preview.team} /> : <PairPage initialCode={null} reason={t("pair.browser.signInFailed")} />;
     }
     return <PairPage initialCode={takePairingCodeFromLocation()} initialEmail={takeInvitedEmailFromLocation()} />;
   }
   const session = await readSessionState();
   if (session.kind === "unauthenticated") {
-    await pageLanguage;
+    await pairLanguage();
     if (session.error === TEAM_LEFT_REFUSAL) return <TeamLeftPage team={await teamName()} />;
     const pair = <PairPage initialCode={null} reason={endedBeforeReload() ? t("pair.sessionEnded") : session.error} />;
     return home ? <SignedOutAtHome bridge={home} fallback={pair} /> : pair;
@@ -74,14 +74,16 @@ async function chooseRoot(): Promise<ReactNode> {
   forgetEndedSession();
   if (session.kind === "session") rememberTeamSignIn(session.teamSignIn);
   if (session.kind === "loopback" && session.trust === "service") {
-    await pageLanguage;
+    await pairLanguage();
     return <PairPage initialCode={null} reason={t("pair.serviceTrust")} />;
   }
+  await loadPageLanguage();
   if (location.pathname === "/desktop-viewer") {
     const { DesktopViewer } = await import("./components/DesktopViewer");
     return <DesktopViewer />;
   }
-  const { default: App } = await (appPage ?? loadApp());
+  const { default: App } = await loadApp();
+  scheduleDoroCjkFontsLoad();
   void loadTheme();
   return <App />;
 }
@@ -110,7 +112,7 @@ function BootSkeleton() {
 document.title = productName();
 void bootstrapBrand();
 
-const rootReady = Promise.all([chooseRoot(), pageLanguage]).then(([root]) => root);
+const rootReady = chooseRoot();
 
 function BootRoot() {
   const [rootNode, setRootNode] = useState<ReactNode | null>(null);
@@ -118,7 +120,6 @@ function BootRoot() {
 
   useEffect(() => {
     let active = true;
-    const cancelFonts = scheduleDoroCjkFontsLoad();
     void rootReady.then(
       (node) => {
         if (active) setRootNode(node);
@@ -129,7 +130,6 @@ function BootRoot() {
     );
     return () => {
       active = false;
-      cancelFonts();
     };
   }, []);
 

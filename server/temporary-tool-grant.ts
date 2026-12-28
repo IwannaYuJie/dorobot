@@ -65,26 +65,25 @@ export function createTemporaryToolGrants(deps: Deps) {
   const scoped = new Map<string, { proxy: TemporaryProxy; servers: Record<string, McpServerSpec>; token: string; threadId: string }>();
 
   async function scopeTargets(turn: Turn, access: TurnAccess, custom: Record<string, McpServerSpec>) {
-    if (access.root && !access.excluded.length) return;
+    if (access.root) return;
     const servers: Record<string, McpServerSpec> = {};
     const frozen: FrozenTools = new Map();
     for (const name of ["vps", "mumu-lite"]) {
       const server = custom[name];
       if (!server) continue;
-      if (access.root) {
-        if (name === "vps") servers[name] = server;
-        continue;
-      }
       const listed = await inspectTools(open, server);
-      const { targets, directories } = serviceTargets(access, name);
-      const entries = freezeCatalog(name, access.allow, targets, listed, directories);
-      for (const [id, item] of entries) frozen.set(id, item);
+      const selectors = access.allow.filter(s => s.startsWith("mcp:" + name + ":"));
+      selectors.sort((a, b) => Number(b.endsWith(":*")) - Number(a.endsWith(":*")));
+      for (const selector of selectors) {
+        const { targets, directories } = serviceTargets(access, name, selector);
+        for (const [id, item] of freezeCatalog(name, [selector], targets, listed, directories)) frozen.set(id, item);
+      }
       servers[name] = server;
     }
     if (!Object.keys(servers).length) return;
     requireGrant(deps.active(turn));
     const token = deps.mint({ ...turn, temporary: { grantId: turn.generation, assignmentId: turn.generation } });
-    scoped.set(turn.generation, { proxy: new TemporaryProxy(open, frozen, access.root ? access.excluded : undefined), servers, token, threadId: turn.threadId });
+    scoped.set(turn.generation, { proxy: new TemporaryProxy(open, frozen), servers, token, threadId: turn.threadId });
     for (const name of Object.keys(servers)) {
       custom[name] = { type: "http", url: deps.origin + GRANT_PATH + name, headers: { authorization: "Bearer " + token } };
     }
@@ -322,6 +321,14 @@ export function createTemporaryToolGrants(deps: Deps) {
     return result;
   }
 
+  function browserGranted(turn: Turn): boolean {
+    const grant = deps.access(turn)?.temporary;
+    if (!grant?.allow.includes("browser") || !deps.active(turn)) return false;
+    const state = check(turn.threadId);
+    return !!state?.running && state.current.botId === turn.botId && state.current.turn?.generation === turn.generation &&
+      state.current.record === grant && nodeMatches(state.current.record, turn.threadId);
+  }
+
   function unverifiedInput(threadId: string) {
     sources.delete(threadId);
     revoke(threadId, "unverified input");
@@ -336,7 +343,7 @@ export function createTemporaryToolGrants(deps: Deps) {
     if (record) revoke(threadId, "unrelated message");
   }
 
-  return { scopeTargets, activeRecord: (threadId: string) => check(threadId)?.current.record, begin, prepare, pending, activate, discard, mount, respond, beforeAddition, unverifiedInput, endTurn, revoke, reconcile,
+  return { scopeTargets, browserGranted, activeRecord: (threadId: string) => check(threadId)?.current.record, begin, prepare, pending, activate, discard, mount, respond, beforeAddition, unverifiedInput, endTurn, revoke, reconcile,
     disconnect: () => { sources.clear(); for (const state of scoped.values()) endTurn(state.threadId); for (const id of grants.keys()) endTurn(id); },
     protectedTurn: (threadId: string) => grants.has(threadId) || [...grants.values()].some(g => g.record.issuerThreadId === threadId),
     issuing: (turn: Turn) => sources.get(turn.threadId)?.generation === turn.generation,

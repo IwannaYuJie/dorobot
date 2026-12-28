@@ -30,8 +30,9 @@ Internal reports receive the configured account tools. External visitors get no
 business tools. Use the account ID, not the main thread ID, in the bot table.
 A Chief routine uses only its own entry, so reminders do not inherit report tools.
 Other routines add their entry to the worker account's permanent tools.
-Explicit exclusions apply to shared device IDs and names and VPS aliases, including
-direct Chief calls. They do not inspect arbitrary command text.
+The Chief can use any registered target and explicitly grant it by alias or ID.
+Legacy excluded_targets never override an explicit grant. Other turns still
+need the matching service and target.
 The Chief's own child threads start without the Chief's account tools.
 A scoped email send requires exactly the configured owner address, with no CC,
 BCC or reply UID.
@@ -58,7 +59,8 @@ duration within the current parent's remaining scope and time.
 ```
 
 The assignment receives the current catalog for `mcp:<service>:*` or a named
-operation. A temporary custom service replaces the permanent selection for that
+operation. A VPS wildcard includes managed file and host operations when the
+service provides run_command. A temporary custom service replaces the permanent selection for that
 service. The same selectors work in both permanent and temporary lists.
 The host mounts `mcp:agents:<tool>`, `mcp:email:<tool>`, `mcp:data:<tool>` and
 `browser` directly. Email and data support `*`. Name each agents tool separately.
@@ -70,8 +72,11 @@ VPS tools declaring `alias` and emulator tools declaring `instance` require
 in `targets`. A document or topology operation without a target field uses its
 own schema. A mixed wildcard catalog still needs targets for its targeted tools.
 Shared computers require an allowed ID, name or alias. The optional top-level
-`computer_aliases` maps registered computer IDs to deployment aliases. Excluding
-an alias excludes its registered ID as well. A child grant, including rework, must stay
+`computer_aliases` maps registered computer IDs to deployment aliases. An alias covers its registered ID.
+For managed VPS file tools, omit the directory for whole-device access and
+use absolute file paths. A directory grant uses paths relative to its root.
+A whole-device grant can narrow to a directory. A directory grant must pass
+the same root or a subdirectory. A child grant, including rework, must stay
 inside its parent's capabilities, targets, directory subtrees and deadline. The
 default is 120 minutes or the remaining parent lifetime, whichever ends first.
 An explicit duration must be 1–480 minutes and fit the parent lifetime. Revocation

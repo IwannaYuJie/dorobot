@@ -192,7 +192,9 @@ it("P01 P02 P07 N11 sends through startTurn, two real handoffs and a settled res
   expectMode(root.threadId);
   await operate(resumed);
   await changeSelf(resumed, root.id, root.threadId);
-  await api("POST", "/api/internal/app-settings", { action: "set_theme", id: "none" }, resumed, 403);
+  const setting = await api("POST", "/api/internal/app-settings", { action: "set_theme", id: "none" }, resumed, 200);
+  expect(setting.text).toContain("undo");
+  expect(await api("GET", "/api/themes/active")).toEqual({ id: null, theme: null });
   expect(rows().find(n => n.id === first.rootId)).toMatchObject({ executions: 2, status: "running" });
   finish(root.threadId);
 }, 60_000);
@@ -363,9 +365,14 @@ it("P03 P04 P05 N07 N08 two roots resume separately after a consult and an inter
   await api("POST", "/api/internal/shared-computers", { action: "list_files", computer_id: computer, folder_id: folder }, restricted, 403);
   const first = await handOn(token, a.id);
   await operate(await tokenFor(first.threadId));
-  finish(consult.threadId);
   finish(thread);
   const state = (id: string, status: string) => expect.poll(() => rows().find(n => n.id === id)?.status, { timeout: 14_000 }).toBe(status);
+  await state(first.rootId, "waiting");
+  next(thread);
+  finish(consult.threadId);
+  await state(first.rootId, "running");
+  await operate(await tokenFor(thread));
+  finish(thread);
   await state(first.rootId, "waiting");
   next(thread);
   await send(root.id, "Second work.");
@@ -386,6 +393,46 @@ it("P03 P04 P05 N07 N08 two roots resume separately after a consult and an inter
     await state(work.rootId, "completed");
   }
 }, 75_000);
+
+it.each([false, true])("retained report resumes only the original owner after interrupt (restart=%s)", async reboot => {
+  const root = (await api("POST", "/api/bots", { name: "Report owner" })).bot;
+  const peer = (await api("POST", "/api/bots", { name: "Report peer" })).bot;
+  deviceGrant({ botId: peer.id });
+  await api("PATCH", "/api/bots/" + root.id, { chiefOfStaff: true, singleWindowMode: true });
+  await send(root.id, "Delegate and check the result.");
+  const old = await tokenFor(root.threadId);
+  const task = await handOn(old, peer.id);
+  await tokenFor(task.threadId);
+  await api("POST", "/api/bots/" + root.id + "/interrupt", { threadId: root.threadId });
+  expect(rows().find(n => n.id === task.rootId)?.status).toBe("waiting");
+  const stale = await fetch(fixture.info.url + "/api/internal/shared-computers", { headers: { authorization: "Bearer " + old } });
+  expect([401, 403, 404]).toContain(stale.status);
+  next(root.threadId);
+  if (reboot) {
+    next(task.threadId);
+    await restart();
+    await tokenFor(task.threadId);
+  }
+  finish(task.threadId);
+  const resumed = await tokenFor(root.threadId);
+  expect(rows().find(n => n.id === task.rootId)).toMatchObject({ executions: 2, status: "running" });
+  expectMode(root.threadId);
+  await operate(resumed);
+  finish(root.threadId);
+}, 65_000);
+
+it("interrupt without a retained report keeps the request cancelled", async () => {
+  const bot = (await api("POST", "/api/bots", { name: "Stop owner" })).bot;
+  deviceGrant({ botId: bot.id });
+  await send(bot.id, "Stop this request.");
+  await tokenFor(bot.threadId);
+  await api("POST", "/api/bots/" + bot.id + "/interrupt", { threadId: bot.threadId });
+  const node = rows().find(n => n.botId === bot.id)!;
+  expect(node.status).toBe("cancelled");
+  expect(JSON.parse(readFileSync(file("owner-contexts-v2.json"), "utf8")).blocked.map(([id]: [string]) => id)).toContain(node.id);
+  const history = await api("GET", "/api/threads/" + bot.threadId + "/messages?limit=20");
+  expect(history.messages.find((m: { role: string }) => m.role === "user")?.requestCancelled).toBe(true);
+}, 35_000);
 
 it("P06 recovers the original handoff and requester across a real service restart", async () => {
   const root = (await api("POST", "/api/bots", { name: "Restart owner" })).bot;

@@ -53,10 +53,7 @@ export class TemporaryProxy {
   private readonly open: Open;
   private readonly frozen: FrozenTools;
 
-  private readonly rootExclusions?: string[];
-
-  constructor(open: Open, frozen: FrozenTools, rootExclusions?: string[]) {
-    this.rootExclusions = rootExclusions;
+  constructor(open: Open, frozen: FrozenTools) {
     this.open = open;
     this.frozen = frozen;
   }
@@ -92,9 +89,7 @@ export class TemporaryProxy {
       const prefix = "mcp:" + server + ":";
       const chosen = typeof params?.name === "string" ? this.frozen.get(prefix + params.name) : undefined;
       const args = params?.arguments === undefined ? {} : params.arguments;
-      const excluded = server === "vps" && this.rootExclusions;
-      const alias = (args as { alias?: unknown } | null)?.alias;
-      if (method === "tools/call" && (excluded ? typeof alias === "string" && excluded.includes(alias.trim()) : !chosen?.accepts(args))) return error(-32602, "Tool or target outside the grant（设备、目录或操作未开放）");
+      if (method === "tools/call" && !chosen?.accepts(args)) return error(-32602, "Tool or target outside the grant（设备、目录或操作未开放）");
       const signal = AbortSignal.any([this.stopped.signal, AbortSignal.timeout(120_000)]);
       let promise = this.clients.get(server);
       if (!promise) {
@@ -103,11 +98,6 @@ export class TemporaryProxy {
       }
       const client = await promise;
       live();
-      if (excluded) {
-        const result = await client.request(method, params ?? {}, signal);
-        live();
-        return reply(result);
-      }
       const catalog = await list(client, signal);
       const subset = [...this.frozen].filter(([key]) => key.startsWith(prefix)).map(([, item]) => item);
       requireGrant(subset.length > 0 && subset.every(item => {

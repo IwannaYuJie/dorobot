@@ -47,6 +47,23 @@ const include = [
 export default defineConfig({
   plugins: [
     react(), tailwindcss(), railPage(),
+    {
+      name: "pair-locales", enforce: "pre", apply: "build",
+      resolveId(source, importer) {
+        if (source === "./en.json" && importer?.endsWith("/src/locales/index.ts")) return page("./src/locales/en.json") + "?pair";
+      },
+      load(id) {
+        if (!id.endsWith(".json?pair")) return;
+        const file = id.slice(0, -5);
+        this.addWatchFile(file);
+        const pack = JSON.parse(readFileSync(file, "utf8"));
+        const groups = /^(pair|page|serverError\.(pair|email|signIn)|cloudBuy\.signIn)\./;
+        const extra = new Set(["cloudHome.connect", "cloudHome.waking", "cloudSetup.myCloud", "cloudSetup.sleepsWhenIdle",
+          "cloudSetup.alwaysOn", "place.local", "sidebar.servers", "sidebar.switchServer", "sidebar.switchServerError",
+          "sidebar.cloudOwner", "homeLine.left", "time.invalid", "settings.section.cloudAccount"]);
+        return JSON.stringify(Object.fromEntries(Object.entries(pack).filter(([key]) => groups.test(key) || extra.has(key))));
+      },
+    },
     // Node 22 supports node:sqlite but omits it from the builtinModules list Vitest uses for DOM tests.
     Boolean(process.env.VITEST) && isBuiltin("node:sqlite") && !builtinModules.includes("node:sqlite") && {
       name: "vitest-node-sqlite", enforce: "pre",

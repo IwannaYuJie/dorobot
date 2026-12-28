@@ -515,12 +515,29 @@ describe("clean-up", () => {
     changed!({ type: "thread.deleted", threadId: "../../etc" });
   });
 
+  it("waits for the shared attachment index before discarding a refused upload", async () => {
+    const discarded: string[] = [];
+    const files = setup({ prepareAttachments: async () => {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      referenced.add("claimed.pdf");
+    }, discard: path => discarded.push(path) });
+    await files.drop(["claimed.pdf", "unused.pdf"]);
+    expect(discarded).toEqual(["unused.pdf"]);
+  });
+
+  it("keeps uploads when the attachment database reopens during cleanup", async () => {
+    const discard = vi.fn();
+    const files = setup({ prepareAttachments: async () => { throw new Error("reopened"); }, discard });
+    await files.drop(["unknown.pdf"]);
+    expect(discard).not.toHaveBeenCalled();
+  });
+
   it("does not remove a stored file that a conversation's message came to show", async () => {
     const files = setup();
     const first = await saveBotAttachment({ path: write("shown.pdf", `shown ${serial}`), roots: [work], byContent: true });
     const second = await saveBotAttachment({ path: write("unused.pdf", `unused ${serial}`), roots: [work], byContent: true });
     referenced.add(basename(first.attachment.path));
-    files.drop([first.attachment.path, second.attachment.path]);
+    await files.drop([first.attachment.path, second.attachment.path]);
     expect(existsSync(first.attachment.path)).toBe(true);
     expect(existsSync(second.attachment.path)).toBe(false);
   });

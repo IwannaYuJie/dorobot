@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { loadLocale } from "@/lib/i18n";
+import { loadLocale, knownLocales, resolveLocale, setLocale } from "@/lib/i18n";
+import { en, localePacks, locales, type LocalePack } from "@/locales";
 
 export const LANGUAGE_KEY = "omb-language";
 
@@ -110,8 +111,21 @@ export function useLanguageChoice(): string | null {
 }
 
 /** The person's own language, loaded before a page first draws, so they never see another one first. */
-export function loadPageLanguage(): Promise<string> {
-  return loadLocale(effectiveLanguage(languageChoice(), undefined) || globalThis.navigator?.language);
+export async function loadPageLanguage(): Promise<string> {
+  const language = loadLocale(startupLocaleTag());
+  if (import.meta.env.PROD) Object.assign(en, (await import("../locales/en.json")).default);
+  return language;
+}
+
+export async function loadPairLanguage(): Promise<string> {
+  const tag = resolveLocale(startupLocaleTag(), knownLocales());
+  const name = localePacks[tag];
+  if (name && name !== "en" && !locales[tag]) {
+    const packs = import.meta.glob<LocalePack>(["../locales/*.json", "!../locales/source-hashes.json", "!../locales/en.json"], { query: "?pair", import: "default" });
+    const pack = await packs[`../locales/${name}.json`]?.().catch(() => undefined);
+    if (pack) locales[tag] = pack;
+  }
+  return setLocale(tag);
 }
 
 /** Shows `language` (the system's when empty) once its pack has loaded, and draws the caller again then. `windowPage`:

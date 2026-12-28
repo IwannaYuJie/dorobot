@@ -649,7 +649,7 @@ export async function callTool(called: string, input: Json, context: ToolCallCon
     const deleting = name === "propose_bot_deletion";
     const result = await api(deleting ? "/api/internal/bot-deletion-requests" : "/api/internal/team-setup-requests", {
       method: "POST", body: JSON.stringify({ fromBotId: BOT_ID, fromThreadId: THREAD_ID,
-        ...(deleting ? { targetBotId: args.bot_id, reason: args.reason } : { plan: args }),
+        ...(deleting ? { targetBotId: args.bot_id, targetBotIds: args.bot_ids, reason: args.reason } : { plan: args }),
       }),
     });
     const completed = completedProposalResult(result, deleting ? "the requested bot deletion" : "the requested team setup");

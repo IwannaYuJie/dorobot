@@ -12,7 +12,7 @@ import { UNDO_STALE, type DirectApply } from "./direct-apply.ts";
 import { harnessCapabilityLines, type DriverCapabilities } from "./harness-capabilities.ts";
 import { redactSecretsInText } from "./redact.ts"; import { chiefLevel } from "./chief-level.ts"; import { defaultBotRefusal } from "./default-bot.ts";
 import type { BotRecord, OptionCardData } from "./store.ts"; import { outsideDepartmentReason } from "./peer-roster.ts";
-import type { TeamSetupFields, TeamSetupOperation, TeamSetupRequest, TeamSetupResult, TeamSetupUndo } from "../shared/team-setup.ts";
+import type { DeletionTarget, TeamSetupFields, TeamSetupOperation, TeamSetupRequest, TeamSetupResult, TeamSetupUndo } from "../shared/team-setup.ts";
 
 const section = (value?: string) => value?.trim() || "";
 const teamName = z.string().trim().min(1).max(60).refine(fitsOnOneLine).refine((value) => redactSecretsInText(value) === value, "Team names cannot contain credentials");
@@ -118,9 +118,13 @@ interface Options {
 
 type RequestFrom = { botId: string; name: string; color: string };
 type SetupArgs = { botId: string; threadId: string; plan: unknown; from?: RequestFrom };
-type DeletionArgs = { botId: string; threadId: string; targetBotId: string; reason: string; from?: RequestFrom };
+type DeletionArgs = { botId: string; threadId: string; targetBotId?: string; targetBotIds?: string[]; reason: string; from?: RequestFrom };
 /** Server-only invocation lease. Never saved on a request or approval card. */
 type SubmitAuthority = { canCommit?: () => boolean };
+
+function deletionRequesterRevision(chief: BotRecord) {
+  return teamSetupRevision({ ...chief, lastTeamSetupReceipt: undefined });
+}
 
 export class TeamSetupRequestService {
   private readonly resolving = new Set<string>();
@@ -133,8 +137,7 @@ export class TeamSetupRequestService {
     return chief;
   }
 
-  private requesterScope(request: TeamSetupRequest): TeamSetupFields | undefined {
-    if (request.deletion) return undefined;
+  private requesterScope(request: TeamSetupRequest): TeamSetupFields {
     const scope: TeamSetupFields = {};
     for (const operation of request.operations) if (operation.botId === request.botId) Object.assign(scope, operation.fields);
     return scope;
@@ -176,7 +179,10 @@ export class TeamSetupRequestService {
     if (!this.options.ownsThread(request.botId, request.threadId)) throw new TeamSetupError("The requesting conversation no longer exists", 409);
     if (immediate && !this.options.autoApply?.(request.botId, request.threadId)) throw new TeamSetupError("This conversation can no longer apply team setup on its own; ask the owner", 409);
     if (confirming && !immediate && !this.options.store.messagesFor(request.threadId).some((message) => message.card?.requestId === request.requestId && !message.card.answered && !message.card.dismissed)) throw new TeamSetupError("This setup card is no longer pending", 409);
-    if (confirming && teamSetupRevision(chief, this.requesterScope(request)) !== request.requesterRevision) throw new TeamSetupError("The Chief's settings changed. This setup was cancelled; review a new proposal.", 409);
+    // Older single cards pinned the full revision, including the receipt current when proposed.
+    if (confirming && (request.deletion
+      ? deletionRequesterRevision(chief) !== request.requesterRevision && teamSetupRevision(chief) !== request.requesterRevision
+      : teamSetupRevision(chief, this.requesterScope(request)) !== request.requesterRevision)) throw new TeamSetupError("The Chief's settings changed. This setup was cancelled; review a new proposal.", 409);
     const existingTeams = new Set(this.options.teams().map(section));
     if (new Set([...(chief.managedSections ?? []), ...request.newTeams]).size > 100) throw new TeamSetupError("A Chief may coordinate at most 100 additional teams", 409);
     for (const name of request.newTeams) if (existingTeams.has(name)) throw new TeamSetupError(`Team ${JSON.stringify(name)} now exists. Review a new proposal.`, 409);
@@ -221,13 +227,18 @@ export class TeamSetupRequestService {
       if (projected.some((bot) => bot.id !== candidate.id && !bot.hidden && bot.section === candidate.section && bot.name.trim().toLowerCase() === candidate.name.trim().toLowerCase())) throw new TeamSetupError(`@${candidate.name} already exists in that team`, 409);
       if (candidate.chiefOfStaff && projected.some((bot) => bot.id !== candidate.id && bot.chiefOfStaff && chiefScope(bot) === chiefScope(candidate))) throw new TeamSetupError("Each team can have one Chief. Include the current Chief's demotion in this plan.", 409);
     }
-    if (request.deletion) {
-      const target = this.options.store.bot(request.deletion.botId);
-      if (!target || target.hidden || target.id === chief.id) throw new TeamSetupError("This deletion target is no longer an authorized teammate", 403);
-      if (!this.options.hasTeamAuthority(chief, target.section)) throw new TeamSetupError(outsideDepartmentReason(chief, target), 403);
-      if (target.defaultBot) throw new TeamSetupError(defaultBotRefusal(target.name), 409);
-      if (teamSetupRevision(target) !== request.deletion.expectedRevision || this.options.targetBusy(target.id)) throw new TeamSetupError("The deletion target changed or is working. Review a new deletion proposal.", 409);
-    }
+  }
+
+  private deletionTarget(chief: BotRecord, id: string, expectedRevision?: string) {
+    const target = this.options.store.bot(id);
+    if (!target) throw new TeamSetupError("That bot no longer exists", 404);
+    if (target.hidden || target.id === chief.id) throw new TeamSetupError("Not authorized to delete the requesting Chief or a hidden bot", 403);
+    if (!this.options.hasTeamAuthority(chief, target.section)) throw new TeamSetupError(outsideDepartmentReason(chief, target), 403);
+    if (target.defaultBot) throw new TeamSetupError(defaultBotRefusal(target.name), 409);
+    if (this.options.targetBusy(id)) throw new TeamSetupError("The deletion target is working. Stop its work before deleting it.", 409);
+    const revision = teamSetupRevision(target);
+    if (expectedRevision !== undefined && revision !== expectedRevision) throw new TeamSetupError("The deletion target changed. Review a new deletion proposal.", 409);
+    return { botId: id, name: target.name, expectedRevision: revision };
   }
 
   private prepare(args: SetupArgs) {
@@ -283,12 +294,25 @@ export class TeamSetupRequestService {
 
   private prepareDeletion(args: DeletionArgs) {
     const chief = this.chief(args.botId);
-    const target = this.options.store.bot(args.targetBotId);
-    if (!target) throw new TeamSetupError("That bot no longer exists", 404);
+    const ids = [...new Set([...(args.targetBotId ? [args.targetBotId] : []), ...(args.targetBotIds ?? [])])];
+    if (!ids.length) throw new TeamSetupError("Specify at least one bot ID");
+    const targets = ids.map((botId): DeletionTarget => {
+      try { return this.deletionTarget(chief, botId); }
+      catch (error) {
+        if (ids.length === 1 || !(error instanceof TeamSetupError)) throw error;
+        const target = this.options.store.bot(botId);
+        const name = target && !target.hidden && this.options.hasTeamAuthority(chief, target.section) ? target.name : botId;
+        return { botId, name, expectedRevision: "", blocked: redactSecretsInText(error.message) };
+      }
+    });
+    if (targets.every(target => target.blocked)) {
+      throw new TeamSetupError(targets.map(target => `@${target.name}: ${target.blocked}`).join("; "), 409);
+    }
+    const [first, ...additional] = targets;
     if (!args.reason.trim() || args.reason.length > 500) throw new TeamSetupError("A deletion reason of at most 500 characters is required");
     const request: TeamSetupRequest = { version: 1, requestId: newId(), botId: args.botId, threadId: args.threadId,
-      reason: redactSecretsInText(args.reason), createdAt: Date.now(), requesterRevision: teamSetupRevision(chief), newTeams: [], operations: [],
-      deletion: { botId: target.id, name: target.name, expectedRevision: teamSetupRevision(target) } };
+      reason: redactSecretsInText(args.reason), createdAt: Date.now(), requesterRevision: deletionRequesterRevision(chief), newTeams: [], operations: [],
+      deletion: additional.length ? { ...first, additional } : first };
     this.validate(request, false);
     return request;
   }
@@ -312,7 +336,8 @@ export class TeamSetupRequestService {
     if (!permission.ok) throw new TeamSetupError(permission.error, permission.status);
     const chief = this.chief(request.botId);
     const lines = [`Why: ${request.reason}`];
-    if (request.deletion) lines.push(`Delete @${request.deletion.name} (${request.deletion.botId}).`, "Permanently removes this bot, all its conversations, memory, instructions, skills, and any computer owned only by it. Generated project files and shared department computers remain. Active work or an unavailable provider can block deletion safely.");
+    const targets = request.deletion ? [request.deletion, ...(request.deletion.additional ?? [])] : [];
+    if (request.deletion) lines.push(...targets.map(target => `Delete @${target.name} (${target.botId}).${target.blocked ? " " + target.blocked : ""}`), `Permanently removes ${targets.length > 1 ? "each selected bot" : "this bot"}, all its conversations, memory, instructions, skills, and any computer owned only by it. Generated project files and shared department computers remain. Active work or an unavailable provider can block deletion safely.`);
     if (request.newTeams.length) {
       lines.push(`Create departments: ${request.newTeams.map((name) => JSON.stringify(name)).join(", ")}.`);
       if (!request.operations.some(op => op.botId === chief.id && op.fields.chiefOfStaff === false)) {
@@ -356,11 +381,11 @@ export class TeamSetupRequestService {
       lines.push("Existing execution permissions are unchanged.");
     }
     if (!immediate) lines.push("After this decision the Chief continues once with the result.");
-    const title = request.deletion ? `Delete @${request.deletion.name}?`
+    const title = targets.length > 1 ? `Delete ${targets.length} bots?` : request.deletion ? `Delete @${request.deletion.name}?`
       : `Apply setup for ${request.operations.length} ${request.operations.length === 1 ? "bot" : "bots"}?`;
     const detail = lines.join("\n");
     return {
-      title, subtitle: detail, options: request.deletion ? ["Delete bot", "Cancel"] : ["Apply setup", "Cancel"], requestId: request.requestId,
+      title, subtitle: detail, options: request.deletion ? [targets.length > 1 ? "Delete bots" : "Delete bot", "Cancel"] : ["Apply setup", "Cancel"], requestId: request.requestId,
       tool: request.deletion ? "delete_bot" : "set_up_team", teamSetupRequest: request,
     };
   }
@@ -390,19 +415,51 @@ export class TeamSetupRequestService {
     return result;
   }
 
+  private async applyDeletion(request: TeamSetupRequest, target: DeletionTarget, previous: TeamSetupResult["bots"]) {
+    const revalidate = () => {
+      this.validate(request, true);
+      if (target.blocked) throw new TeamSetupError(target.blocked, 409);
+      this.deletionTarget(this.chief(request.botId), target.botId, target.expectedRevision);
+    };
+    revalidate();
+    await this.options.deleteBot(target.botId, revalidate, previous.length
+      ? { ...request, deletion: target, result: { state: "applied", newTeams: [], bots: [...previous] } }
+      : request);
+  }
+
+  private async applyDeletions(request: TeamSetupRequest, deletion: NonNullable<TeamSetupRequest["deletion"]>): Promise<TeamSetupResult> {
+    this.validate(request, true);
+    const bots: TeamSetupResult["bots"] = [];
+    let failed = false;
+    for (const target of [deletion, ...(deletion.additional ?? [])]) {
+      const row = { id: target.botId, name: target.name };
+      try {
+        await this.applyDeletion(request, target, bots);
+        bots.push({ ...row, action: "deleted" });
+      } catch (error) {
+        const saved = this.options.store.bot(request.botId)?.lastTeamSetupReceipt;
+        const committed = saved?.requestId === request.requestId && saved.result.bots.some(bot => bot.id === row.id && bot.action === "deleted");
+        const detail = redactSecretsInText(error instanceof Error ? error.message : String(error));
+        if (!(error instanceof TeamSetupError)) failed = true;
+        if (!deletion.additional && !committed) throw error;
+        bots.push(committed ? { ...row, action: "deleted", error: `The changes were saved, but cleanup needs attention: ${detail}` }
+          : { ...row, action: "blocked", error: detail });
+      }
+    }
+    const applied = bots.some(bot => bot.action === "deleted");
+    return { state: applied ? "applied" : failed ? "failed" : "cancelled", bots, newTeams: [],
+      ...(!deletion.additional && bots[0].error ? { error: bots[0].error } : {}) };
+  }
+
   private async apply(request: TeamSetupRequest, immediate = false, canCommit?: () => boolean): Promise<TeamSetupResult> {
     const receipt = this.options.store.bot(request.botId)?.lastTeamSetupReceipt;
     if (receipt?.requestId === request.requestId) return receipt.result;
     try {
-      const revalidate = () => {
-        // A still-Full conversation is not authority for an invocation that Stop or replacement revoked.
-        if (immediate && canCommit && !canCommit()) throw new TeamSetupError("The requesting turn has expired; this setup was cancelled", 409);
-        this.validate(request, true, immediate);
-      };
-      revalidate();
-      if (!request.deletion) return this.applySetup(request, "bot", "team-setup");
-      await this.options.deleteBot(request.deletion.botId, revalidate, request);
-      return { state: "applied", bots: [{ id: request.deletion.botId, name: request.deletion.name, action: "deleted" }], newTeams: [] };
+      if (request.deletion) return await this.applyDeletions(request, request.deletion);
+      // A still-Full conversation is not authority for an invocation that Stop or replacement revoked.
+      if (immediate && canCommit && !canCommit()) throw new TeamSetupError("The requesting turn has expired; this setup was cancelled", 409);
+      this.validate(request, true, immediate);
+      return this.applySetup(request, "bot", "team-setup");
     } catch (error) {
       const saved = this.options.store.bot(request.botId)?.lastTeamSetupReceipt;
       const detail = redactSecretsInText(error instanceof Error ? error.message : String(error));

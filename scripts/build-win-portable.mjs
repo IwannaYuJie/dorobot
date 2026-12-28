@@ -13,6 +13,7 @@
  *     app/<version>/         (pre-built cross-platform JS/UI bundle from release/npm/openmausbot-<ver>.tgz)
  *     deps/<depsHash>/       (optional pre-installed Windows x64 node_modules from --win-deps-tar; auto-bootstraps on first run if omitted)
  */
+import { releaseBuild } from "./release-version.mjs";
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -47,11 +48,6 @@ function computeDepsHash(dependencies) {
     .filter(([k, v]) => typeof k === "string" && typeof v === "string")
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   return crypto.createHash("sha256").update(JSON.stringify(entries), "utf8").digest("hex");
-}
-
-function parseDoroBuild(version) {
-  const m = /-doro\.(\d+)(?:$|[+-])/.exec(String(version || "").trim());
-  return m ? Number(m[1]) : 0;
 }
 
 async function ensureWindowsNodeZip(nodeVersion, cacheDir) {
@@ -121,7 +117,7 @@ async function main() {
     const pkgDir = path.join(appUnpack, "package");
     const appPkg = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8"));
     const version = appPkg.version;
-    const build = parseDoroBuild(version);
+    const build = releaseBuild(version);
     const depsHash = computeDepsHash(appPkg.dependencies);
 
     const appDest = path.join(bundleRoot, "app", version);
@@ -153,6 +149,7 @@ async function main() {
     }
 
     // 4. Write launcher.mjs, current.json, 一键启动.bat, 使用说明.txt
+    fs.copyFileSync(path.join(ROOT, "scripts", "release-version.mjs"), path.join(bundleRoot, "release-version.mjs"));
     fs.copyFileSync(path.join(ROOT, "scripts", "doro-launcher.mjs"), path.join(bundleRoot, "launcher.mjs"));
     fs.writeFileSync(
       path.join(bundleRoot, "current.json"),

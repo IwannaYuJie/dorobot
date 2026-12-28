@@ -323,6 +323,81 @@ describe("reviewed Chief team setup", () => {
     const h = harness(); h.peer.approvalMode = "full";
     expect(() => h.propose([{ action: "update", botId: h.peer.id, fields: { modelSelection: { instanceId: "codex", model: "gpt-fixture" } } }])).toThrow(/incompatible/);
   });
+  it("keeps unrelated pending deletions valid across single and batch receipts", async () => {
+    const h = harness();
+    const propose = (...ids: string[]) => h.service.proposeDeletion({ botId: h.chief.id, threadId: h.chief.threadId,
+      reason: "remove named teammates", targetBotId: ids[0], targetBotIds: ids.slice(1) });
+    const queue = [propose(h.peer.id), propose(h.bot("B").id), propose(h.bot("C").id, h.bot("D").id), propose(h.bot("E").id)];
+    for (const card of queue) expect((await h.resolve(card.requestId))?.result.state).toBe("applied");
+    expect(h.store.bots).toEqual([h.chief]);
+  });
+
+  it.each([{ approvalMode: "full" as const }, { modelSelection: { instanceId: "claude", model: "opus" } }, { managedSections: [] }])("keeps Chief settings pinned for deletion %j", async patch => {
+    const h = harness();
+    const card = h.service.proposeDeletion({ botId: h.chief.id, threadId: h.chief.threadId, targetBotId: h.peer.id, reason: "remove" });
+    Object.assign(h.chief, patch);
+    expect((await h.resolve(card.requestId))?.result.error).toContain("Chief's settings changed");
+    expect(h.deleteBot).not.toHaveBeenCalled();
+  });
+
+  it("expires a whole deletion batch when the Chief's settings change before confirmation", async () => {
+    const h = harness();
+    const card = h.service.proposeDeletion({ botId: h.chief.id, threadId: h.chief.threadId, reason: "remove",
+      targetBotIds: [h.peer.id, h.bot("B").id] });
+    h.chief.approvalMode = "full";
+    const result = (await h.resolve(card.requestId))!.result;
+    expect(result).toEqual({ state: "cancelled", bots: [], newTeams: [], error: expect.stringContaining("Chief's settings changed") });
+    expect(h.messages[0].card).toMatchObject({ expired: true, options: [], held: result.error });
+    expect(h.deleteBot).not.toHaveBeenCalled();
+  });
+
+  it("rejects a fully blocked deletion batch with each reason and no card", () => {
+    const h = harness();
+    const propose = () => h.service.proposeDeletion({ botId: h.chief.id, threadId: h.chief.threadId, reason: "remove",
+      targetBotIds: [h.chief.id, "absent"] });
+    expect(propose).toThrow(expect.objectContaining({ status: 409, message: expect.stringMatching(/@Clive: .*requesting Chief.*; @absent: .*no longer exists/) }));
+    expect(h.messages).toHaveLength(0);
+    expect(h.deleteBot).not.toHaveBeenCalled();
+  });
+
+  it("deletes ten idle teammates with one confirmation, preserving request order", async () => {
+    const h = harness();
+    const ids = Array.from({ length: 10 }, (_, i) => h.bot("Helper" + i).id);
+    const card = await h.service.submitDeletion({ botId: h.chief.id, threadId: h.chief.threadId, reason: "remove", targetBotIds: [...ids, ids[0]] });
+    expect(h.messages).toHaveLength(1);
+    expect(card.title).toBe("Delete 10 bots?");
+    expect((await h.resolve(card.requestId))?.result.bots).toEqual(ids.map(id => ({ id, name: id, action: "deleted" })));
+    expect(h.store.bots).toEqual([h.chief, h.peer]);
+  });
+
+  it("reviews one batch with mixed refusals and no repeated removals", async () => {
+    const h = harness();
+    const ids = [h.peer.id, h.chief.id, h.bot("Busy", { busy: true }).id, "absent", h.bot("Offline").id, h.bot("Last").id];
+    h.deletionRefusal.mockImplementation(id => id === "Offline" ? "provider unavailable" : null);
+    const card = await h.service.submitDeletion({ botId: h.chief.id, threadId: h.chief.threadId, reason: "remove", targetBotId: ids[0], targetBotIds: [...ids, ids[5]] });
+    expect(h.messages).toHaveLength(1);
+    expect(h.deleteBot).not.toHaveBeenCalled();
+    const result = (await h.resolve(card.requestId))!.result;
+    expect(result.bots.map(b => b.id)).toEqual(ids);
+    expect(result.bots.map(b => b.action)).toEqual(["deleted", "blocked", "blocked", "blocked", "blocked", "deleted"]);
+    expect(result.bots.slice(1, 5).map(b => b.error)).toEqual([expect.stringMatching(/Chief/), expect.stringMatching(/working/), expect.stringMatching(/exist/), "provider unavailable"]);
+    expect(h.store.bots.map(b => b.id)).toEqual([h.chief.id, "Busy", "Offline"]);
+    expect(await h.resolve(card.requestId)).toMatchObject({ duplicate: true, result });
+    expect(h.deleteBot).toHaveBeenCalledTimes(3);
+  });
+
+  it("revalidates batch targets at confirmation and never substitutes a new target", async () => {
+    const h = harness();
+    const args = { botId: h.chief.id, threadId: h.chief.threadId, reason: "remove", targetBotIds: [h.peer.id, "missing", h.bot("Other").id] };
+    const denied = h.service.proposeDeletion(args);
+    expect(await h.resolve(denied.requestId, "deny")).toMatchObject({ result: { state: "denied" } });
+    const card = h.service.proposeDeletion(args);
+    h.peer.title = "changed";
+    h.bot("missing");
+    expect((await h.resolve(card.requestId))?.result.bots.map(b => b.action)).toEqual(["blocked", "blocked", "deleted"]);
+    expect(h.deleteBot).toHaveBeenCalledTimes(1);
+  });
+
   it("routes separately confirmed deletion through lifecycle guards once and never permits self-deletion", async () => {
     const h = harness();
     expect(() => h.service.proposeDeletion({ botId: h.chief.id, threadId: h.chief.threadId, targetBotId: h.chief.id, reason: "remove" })).toThrow(/authorized/);

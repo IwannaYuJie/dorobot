@@ -250,7 +250,7 @@ export async function attachForTurn<S>(
   } finally {
     if (!published) {
       turn.attachedFiles = Math.max(0, (turn.attachedFiles ?? 1) - 1);
-      if (saved !== undefined) hooks.discard(saved);
+      if (saved !== undefined) await hooks.discard(saved);
     }
   }
 }

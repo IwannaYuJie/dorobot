@@ -24,9 +24,9 @@ const clock = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "2-dig
 /** The update command that fits how the server was installed, pinned to this app's version. */
 export function updateCommand(install: ServerInstall | null, version: string): string {
   if (install === "docker") return "git pull && ./update.sh";
-  if (install === "global") return `npm install -g ./dorobot-${version}.tgz`;
+  if (install === "global") return `npm install -g ./openmausbot-${version}.tgz`;
   if (install === "source") return "git pull && pnpm install";
-  return `npm install -g ./dorobot-${version}.tgz && dorobot serve`;
+  return `npm install -g ./openmausbot-${version}.tgz && dorobot serve`;
 }
 
 function UpdateNote({ name, status, appVersion, onHide }: { name: string; status: ServerStatus; appVersion: string; onHide: () => void }) {

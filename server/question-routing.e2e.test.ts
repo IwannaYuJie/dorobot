@@ -77,14 +77,15 @@ beforeAll(async () => {
   const binaryPath = join(browserTools, "agent-browser");
   // Answers the saved-login check a browser mount makes; every other command succeeds silently.
   writeFileSync(binaryPath, `#!/bin/sh\nif [ "$1" = session ] && [ "$2" = list ]; then printf '{"success":true,"data":{"sessions":[]}}'; fi\nexit 0\n`, { mode: 0o755 });
+  // The fake CLI reads this team’s script from the fixture home, outside a bot’s own folder.
   fx = await launchCloudSendFixture({ onePasswordToken: TOKEN, team: { id: "team-acme-qr", name: "Acme", engine: ENGINE,
-    env: { OMB_AGENT_BROWSER_PATH: binaryPath, AGENT_BROWSER_EXECUTABLE_PATH: join(browserTools, "chrome") } } });
+    env: { OMB_BOT_BOX: "0", OMB_AGENT_BROWSER_PATH: binaryPath, AGENT_BROWSER_EXECUTABLE_PATH: join(browserTools, "chrome") } } });
   team = fx.team!;
   writeFileSync(file("room-plan.json"), "{}");
   marco = (await team.pair(MARCO)).token!;
   expect((await team.as(marco, "PATCH", "/api/config", { features: { browser: true } })).status).toBe(200);
   const create = async (body: Record<string, unknown>) => {
-    const created = await team.as(marco, "POST", "/api/bots", body);
+    const created = await team.as(marco, "POST", "/api/bots", { ...body, modelSelection: { instanceId: "claude", model: "claude-sonnet-5" } });
     expect(created.status, JSON.stringify(created.body)).toBe(201);
     return created.body.bot as Bot;
   };
@@ -163,18 +164,20 @@ describe("Just do it: nothing a bot can settle reaches the person", () => {
       { key: "JD3-L", match: ["JD3-JOB"], steps: [
         { arguments: { bot_ids: [dachs.id], message: "JD3-BRIEF-B: Lade die Notion-Seite herunter." } },
         { arguments: { bot_ids: [otter.id], message: "JD3-BRIEF-O: Fasse die Notizen zusammen." } }], reply: "JD3-L: verteilt." },
+      { key: "JD3-L-PARTIAL", match: ["New teammate reports are below.", "JD3-O: Zusammenfassung fertig.", "JD3-JOB"], reply: "JD3-L-PARTIAL: Otter ist fertig." },
       { key: "JD3-L-MID", match: ["[From @Dachs (bot) · note on assignment", "JD3-JOB"], reply: "JD3-L-MID: Otter ist fertig; Dachs wartet auf deine Notion-Anmeldung." },
       done("JD3"));
     script(dachs.id,
       { key: "JD3-B2", match: ["JD3-BRIEF-B", "instead of pressing Done"], reply: "JD3-B2: Seite geladen." },
-      { key: "JD3-B", match: ["JD3-BRIEF-B"], delayMs: 2_000, steps: [{ tool: "request_sign_in", arguments: { site: "notion.so", reason: "Die Seite liegt hinter einer Anmeldung." } }],
+      { key: "JD3-B", match: ["JD3-BRIEF-B"], steps: [{ delayMs: 2_000, tool: "request_sign_in", arguments: { site: "notion.so", reason: "Die Seite liegt hinter einer Anmeldung." } }],
         reply: "JD3-B: Ich brauche deine Anmeldung bei Notion." });
     script(otter.id, { key: "JD3-O", match: ["JD3-BRIEF-O"], reply: "JD3-O: Zusammenfassung fertig." });
     const before = (await notes()).length;
     await say(fuchs, inbox, "JD3-JOB: Lass Dachs die Notion-Seite laden und Otter die Notizen zusammenfassen.");
     await until(() => keys(fuchs.id, "JD3").includes("JD3-L-MID"), 90_000);
 
-    expect(told(fuchs.id, "JD3-L-MID"), "Fuchs carries on with Otter's result while the sign-in waits").toContain("JD3-O: Zusammenfassung fertig.");
+    const reports = ["JD3-L-PARTIAL", "JD3-L-MID"].map((key) => told(fuchs.id, key));
+    expect(reports.filter((line) => line.includes("JD3-O: Zusammenfassung fertig.")), "Fuchs receives Otter’s result once before the sign-in is answered").toHaveLength(1);
     expect(told(fuchs.id, "JD3-L-MID")).toContain("can do that and it is already in front of them: do not ask them again.");
     const work = (await workThread())!;
     const signIns = (await messages(work)).filter((line) => line.kind === "signin");

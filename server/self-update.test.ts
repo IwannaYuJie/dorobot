@@ -18,6 +18,8 @@ import {
   type UnsignedUpdateManifest,
 } from "./self-update.ts";
 import { createSelfUpdateRoutes } from "./routes/self-update.ts";
+import { isNewerVersion } from "./update-check.ts";
+import { compareVersions } from "../shared/announcements.ts";
 import { PASS } from "./routes/table.ts";
 
 const tempDirs: string[] = [];
@@ -67,6 +69,23 @@ function makeFakeTarball(dir: string, version: string, dependencies: Record<stri
 }
 
 describe("self-update core verification & mode detection", () => {
+  it.each([
+    ["1.0.0", "0.1.161-doro.126"],
+    ["1.0.0", "0.1.161-doro.999"],
+    ["1.0.0", "0.1.161"],
+    ["1.0.1", "1.0.0"],
+    ["1.1.0", "1.0.9"],
+    ["2.0.0", "1.9.9"],
+    ["0.1.161-doro.126", "0.1.161-doro.125"],
+    ["1.0.10", "1.0.9"],
+  ])("orders %s above %s across client versions", (newer, older) => {
+    expect(isNewerVersion(newer, older)).toBe(true);
+    expect(isNewerVersion(older, newer)).toBe(false);
+    expect(isNewerVersion(newer, newer)).toBe(false);
+    expect(compareVersions(newer, older)).toBe(1);
+    expect(parseDoroBuild(newer, undefined, {})).toBeGreaterThan(parseDoroBuild(older, undefined, {}));
+  });
+
   it("parses monotonic integer doro build numbers (avoiding doro.9 vs doro.10 string traps)", () => {
     expect(parseDoroBuild("0.1.161-doro.9", undefined, {})).toBe(9);
     expect(parseDoroBuild("0.1.161-doro.10", undefined, {})).toBe(10);
@@ -136,8 +155,14 @@ describe("self-update core verification & mode detection", () => {
     });
   });
 
-  it.each(["45", "68-preview", "69-preview"])("from %s checks, stages an immutable app/<ver> with shared deps reuse, protects busy bots, and persists signed feedUrl migration", async previous => {
-    const fromVersion = "0.1.161-doro." + previous;
+  it.each([
+    ["0.1.161-doro.45", "0.1.161-doro.109-preview"],
+    ["0.1.161-doro.68-preview", "0.1.161-doro.109-preview"],
+    ["0.1.161-doro.69-preview", "0.1.161-doro.109-preview"],
+    ["0.1.161-doro.126", "1.0.0"],
+    ["1.0.0", "1.0.1"],
+  ])("from %s checks, stages an immutable app/<ver> with shared deps reuse, protects busy bots, and persists signed feedUrl migration", async (fromVersion, target) => {
+    const build = parseDoroBuild(target, undefined, {});
     expect(parseDoroBuild("0.1.161-doro.109-preview", undefined, {})).toBe(109);
     const root = makeTempDir("omb-su-e2e-");
     const dataDir = join(root, "data");
@@ -147,7 +172,7 @@ describe("self-update core verification & mode detection", () => {
 
     const { privateKey, publicKey } = makeKeyPair();
     const deps = { "@duckdb/node-api": "1.0.0" };
-    const artifact = makeFakeTarball(root, "0.1.161-doro.109-preview", deps);
+    const artifact = makeFakeTarball(root, target, deps);
 
     // Pre-populate shared deps/<depsHash>/node_modules to verify zero-network instant reuse
     const sharedDepDir = join(launcherRoot, "deps", artifact.depsHash);
@@ -157,11 +182,11 @@ describe("self-update core verification & mode detection", () => {
     const manifest = signManifest({
       schemaVersion: 1,
       channel: "friends",
-      version: "0.1.161-doro.109-preview",
-      build: 109,
+      version: target,
+      build,
       publishedAt: "2026-11-29T10:30:00Z",
       notes: "- Added one-click updates",
-      url: "http://127.0.0.1:9999/packages/sample-0.1.161-doro.109-preview.tgz",
+      url: `http://127.0.0.1:9999/packages/sample-${target}.tgz`,
       sha256: artifact.sha256,
       size: artifact.size,
       depsHash: artifact.depsHash,
@@ -195,7 +220,7 @@ describe("self-update core verification & mode detection", () => {
 
     const checked = await service.check({ force: true });
     expect(checked.available).toBe(true);
-    expect(checked.latest?.version).toBe("0.1.161-doro.109-preview");
+    expect(checked.latest?.version).toBe(target);
 
     // Busy bot refusal on mode="now"
     await expect(service.apply({ mode: "now" })).rejects.toMatchObject({
@@ -209,8 +234,8 @@ describe("self-update core verification & mode detection", () => {
       await new Promise((r) => setTimeout(r, 50));
     }
     expect(service.status().phase).toBe("waiting-idle");
-    expect(existsSync(join(launcherRoot, "app", "0.1.161-doro.109-preview", "cli.js"))).toBe(true);
-    expect(existsSync(join(launcherRoot, "app", "0.1.161-doro.109-preview", "node_modules", "fake-dep"))).toBe(true);
+    expect(existsSync(join(launcherRoot, "app", target, "cli.js"))).toBe(true);
+    expect(existsSync(join(launcherRoot, "app", target, "node_modules", "fake-dep"))).toBe(true);
 
     busy = [];
     for (let i = 0; i < 60 && !restarted; i++) {
@@ -219,8 +244,8 @@ describe("self-update core verification & mode detection", () => {
     expect(restarted).toBe(true);
     const pending = JSON.parse(readFileSync(join(launcherRoot, "pending-update.json"), "utf8"));
     expect(pending).toMatchObject({
-      targetVersion: "0.1.161-doro.109-preview",
-      targetBuild: 109,
+      targetVersion: target,
+      targetBuild: build,
       fromVersion: fromVersion,
     });
     service.dispose();

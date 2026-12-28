@@ -6,7 +6,7 @@ import { cn } from "@/lib/cn";
 import { t, tFromServer } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { SkillRequestPreview } from "@/components/SkillRequestPreview";
-import { titledCard, titledCardAction, toolLabel } from "./ApprovalCard";
+import { reviewTitle, titledCard, titledCardAction, toolLabel } from "./ApprovalCard";
 import { ASK_QUIET_ANSWER, ASK_QUIET_BUTTON, ASK_SECONDARY_BUTTON, AskDetail, AskHeader, askPrimary, type Asker } from "./AskCard";
 import { approvalDetailText, outboundSummary } from "@/lib/approval-summary";
 import { reviewedSkillSha256 } from "../../shared/skill-request";
@@ -74,7 +74,7 @@ export function spokenApprovalPrompt(pending: Pending, requester: string): strin
   const card = pending.message.card;
   if (card && titledCard(card)) return t("approval.voice.titled", {
     requester,
-    title: card.title,
+    title: card.teamSetupRequest?.deletion?.additional ? reviewTitle(card) : card.title,
     allow: titledCardAction(card),
     cancel: t("approval.action.cancel"),
   });
@@ -100,7 +100,7 @@ export function spokenApprovalPrompt(pending: Pending, requester: string): strin
 
 function label(pending: Pending): string {
   const card = pending.message.card;
-  if (card && titledCard(card)) return card.title;
+  if (card && titledCard(card)) return reviewTitle(card);
   if (isSkillApproval(pending)) {
     return pending.message.card?.skillRequest?.action === "update"
       ? t("approval.label.updateSkill")

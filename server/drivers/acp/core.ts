@@ -39,23 +39,13 @@ export function skipSubscriptionAuthForLocalInject(model: string | undefined): b
   return Boolean(decodeInjectId(model));
 }
 
-import type {
-  DriverCreateInput,
-  EffortLevel,
-  EngineInstall,
-  ProviderDriver,
-  ProviderInstance,
-  ProviderSnapshot,
-  ModelCatalog,
-  RuntimeEvent,
-  RuntimeEventListener,
-  SendTurnInput,
-  ProviderErrorCode,
-  RequestOutcome,
-  TextGenerationOptions,
-  TurnImageInput,
+import {
+  newEventId, newId, TurnNotStartedError,
+  type DriverCreateInput, type EffortLevel, type EngineInstall, type ProviderDriver,
+  type ProviderInstance, type ProviderSnapshot, type ModelCatalog, type RuntimeEvent,
+  type RuntimeEventListener, type SendTurnInput, type ProviderErrorCode, type RequestOutcome,
+  type TextGenerationOptions, type TurnImageInput,
 } from "../../contracts.ts";
-import { newEventId, newId, TurnNotStartedError } from "../../contracts.ts";
 import { augmentedPath } from "../../env-path.ts";
 import { supportsApprovalMode } from "../../../shared/approval-mode.ts";
 import { MAX_QUESTION_TEXT, parseAskQuestions, parseChoices, questionAnswersByQuestion } from "../../../shared/ask-question.ts";
@@ -64,6 +54,7 @@ import { redactAllSecretsInText } from "../../redact.ts";
 import { appendNative } from "../native.ts";
 import { acpFloorLine, acpPermissionCommand, acpSessionOperationKey, acpShellRequest, answersAlone, permissionLaunchCwd } from "../permission-command.ts"; import { acpReadPaths } from "../../own-file-reads.ts";
 import { openQuestionRequest, questionRequestFor, type AcpQuestionRequest } from "./question-requests.ts";
+import { nameIsCommand } from "../../../shared/tool-name.ts";
 import { commandSummary, toolDetailPreview } from "../../tool-summary.ts";
 import { acpToolEndEvents } from "./tool-items.ts";
 import { AcpHost } from "./host.ts";
@@ -845,11 +836,14 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               // ACP can send a finished tool_call without any tool_call_update.
               const itemId = (typeof u.toolCallId === "string" && u.toolCallId) ? u.toolCallId
                 : finished ? `acp-tool-unkeyed-${++unkeyedToolSeq}` : nextUnkeyedToolId(current);
+              const name = u.toolName ?? u.name;
+              const readTool = name === "read_file" ? "read_file" : name === "read" || (!name && u.kind === "read") ? "read" : undefined;
               emit({
                 ...base(threadId, current.turnId),
                 type: "item.started",
                 itemType: "tool",
                 itemId,
+                ...(readTool && u.kind !== "execute" && !u.rawInput?.command && nameIsCommand(String(u.title ?? "")) && { readTool }),
                 title: redactAllSecretsInText(String(u.rawInput?.command ?? u.title ?? "tool")).slice(0, 80),
                 summary: commandSummary(u.rawInput),
                 input: toolDetailPreview(u.rawInput),

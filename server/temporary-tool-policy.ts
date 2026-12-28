@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import { RESERVED_MCP_NAMES } from "../shared/mcp-name.ts";
 import { CHIEF_ONLY_TOOL_NAMES } from "./agent-tool-policy.ts";
-import { folders, personalAlias as alias, personalOperation } from "./personal-tools.ts";
+import { folders, personalAlias as alias, personalOperation, personalToolNames } from "./personal-tools.ts";
 import { ownerContextsEnabled } from "./host/owner-contexts.ts";
 import type { McpServerSpec } from "./contracts.ts";
 import { compileServerToolSchema } from "./mcp-schema-validator.ts";
@@ -90,7 +90,11 @@ export function freezeCatalog(server: string, selectors: string[], targets: stri
   const names = new Set(listed.map(item => item.name));
   requireGrant(names.size === listed.length && names.size > 0, "Empty or ambiguous tool catalog");
   const entries = new Map<string, ReturnType<typeof freezeTool>>();
-  for (const selector of selectors) {
+  const requested = new Set(selectors);
+  if (server === "vps" && requested.has("mcp:vps:*") && names.has("run_command") && ownerContextsEnabled()) {
+    for (const name of personalToolNames) requested.add("mcp:vps:" + name);
+  }
+  for (const selector of requested) {
     const [, serviceName, name] = selector.split(":");
     if (server !== serviceName) continue;
     const fixed = server === "vps" && ownerContextsEnabled() && personalOperation(name, targets, directories);
@@ -113,7 +117,8 @@ export function freezeCatalog(server: string, selectors: string[], targets: stri
     requireGrant(name === "*" || names.has(name), "Requested tool is not installed");
     for (const entry of listed) {
       if (name !== "*" && name !== entry.name) continue;
-      entries.set("mcp:" + server + ":" + entry.name, freezeTool(server, entry, targets));
+      const id = "mcp:" + server + ":" + entry.name;
+      if (name !== "*" || !requested.has(id)) entries.set(id, freezeTool(server, entry, targets));
     }
   }
   return entries;

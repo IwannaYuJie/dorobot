@@ -420,10 +420,11 @@ description: "The one way to hand work on: ask existing teammates a question or 
   },
   {
     name: "propose_bot_deletion",
-    description: "Chief of Staff only: when the user explicitly asks to delete a named teammate, submit a separate deletion request for that exact bot. Deletion removes its conversations, memory, instructions, skills, and any computer owned only by it; generated project files and shared team computers remain. Running work or an unavailable computer provider can block deletion safely. Never delete yourself, substitute an archive, or put deletion into a setup batch. The person must confirm the deletion. Their decision and the result resume you once.",
+    description: "Chief of Staff only: when explicitly asked to delete teammates, submit ONE card for all named IDs (bot_ids, or bot_id for one). Never include yourself or mix deletion with setup. Removes chats, memory, instructions, skills and exclusive computers. Project files and shared department computers remain. Active work or unavailable providers can block individual deletions. The person must confirm the deletion. Resume once with per-bot results.",
     inputSchema: { type: "object", additionalProperties: false, properties: {
-      bot_id: { type: "string", minLength: 1 }, reason: { type: "string", minLength: 1, maxLength: 500 },
-    }, required: ["bot_id", "reason"] },
+      bot_id: { type: "string", minLength: 1 }, bot_ids: { type: "array", items: { type: "string", minLength: 1 } },
+      reason: { type: "string", minLength: 1, maxLength: 500 },
+    }, required: ["reason"] },
   },
   {
     name: "manage_room",

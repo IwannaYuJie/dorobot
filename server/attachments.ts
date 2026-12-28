@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import type { ReadStream } from "node:fs";
-import { link, open, unlink } from "node:fs/promises";
+import { link, open, opendir, unlink } from "node:fs/promises";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { FILE_MAX_BYTES, PREVIEW_MAX_BYTES } from "../shared/upload-limits.ts";
 import { DATA_DIR } from "./config.ts";
@@ -141,25 +141,47 @@ export function validateAttachmentUploadId(value: string | undefined): string | 
 
 function scanAttachmentUsageAndCleanup(now = Date.now()): { bytes: number; removed: number } {
   ensureAttachmentsDir();
-  let bytes = 0;
-  let removed = 0;
-  for (const entry of readdirSync(ATTACHMENTS_DIR, { withFileTypes: true })) {
-    if (!entry.isFile()) continue;
-    const path = join(ATTACHMENTS_DIR, entry.name);
-    // A live partial is counted by its reservation; a crashed process's orphan counts until this scan removes it.
-    if (PARTIAL_NAME.test(entry.name) && activePartials.has(path)) continue;
-    try {
-      const stat = statSync(path);
-      if (PARTIAL_NAME.test(entry.name) && now - stat.mtimeMs >= ATTACHMENT_PARTIAL_MAX_AGE_MS) {
-        unlinkSync(path);
-        removed += 1;
-      } else {
-        bytes += stat.size;
-      }
-    } catch {
+  const usage = { bytes: 0, removed: 0 };
+  for (const entry of readdirSync(ATTACHMENTS_DIR, { withFileTypes: true })) countEntry(entry, now, usage);
+  return usage;
+}
+
+function countEntry(entry: import("node:fs").Dirent, now: number, usage: { bytes: number; removed: number }): void {
+  if (!entry.isFile()) return;
+  const path = join(ATTACHMENTS_DIR, entry.name);
+  // A live partial is counted by its reservation; a crashed process's orphan counts until this scan removes it.
+  if (PARTIAL_NAME.test(entry.name) && activePartials.has(path)) return;
+  try {
+    const stat = statSync(path);
+    if (PARTIAL_NAME.test(entry.name) && now - stat.mtimeMs >= ATTACHMENT_PARTIAL_MAX_AGE_MS) {
+      unlinkSync(path);
+      usage.removed += 1;
+    } else {
+      usage.bytes += stat.size;
     }
+  } catch {
   }
-  return { bytes, removed };
+}
+
+let accountingScan: Promise<{ bytes: number; removed: number }> | undefined;
+function scanUsage() {
+  if (accountingScan) return accountingScan;
+  const version = attachmentAccountingVersion, now = Date.now();
+  const scan = async () => {
+    ensureAttachmentsDir();
+    const usage = { bytes: 0, removed: 0 };
+    for await (const entry of await opendir(ATTACHMENTS_DIR)) countEntry(entry, now, usage);
+    if (version === attachmentAccountingVersion) {
+      committedAttachmentBytes = usage.bytes;
+      attachmentAccountingVersion++;
+    }
+    return usage;
+  };
+  return accountingScan = scan().finally(() => { accountingScan = undefined; });
+}
+
+export async function cleanupStartupPartials(): Promise<number> {
+  return (await scanUsage()).removed;
 }
 
 /** Reservations must use this rather than trust a cold cache. */
@@ -178,6 +200,7 @@ function addCommittedBytes(delta: number, version = attachmentAccountingVersion)
     return;
   }
   committedAttachmentBytes += delta;
+  if (accountingScan) attachmentAccountingVersion++;
 }
 
 export function cleanupStaleAttachmentPartials(now = Date.now()): number {
@@ -209,6 +232,7 @@ export function deleteAttachment(path: string): void {
     unlinkSync(path);
     if (committedAttachmentBytes !== null) {
       committedAttachmentBytes = Math.max(0, committedAttachmentBytes - size);
+      if (accountingScan) attachmentAccountingVersion++;
     }
   } catch (error) {
     // An upload still on disk (a busy file on Windows) keeps its box copies; one already gone loses them.
@@ -218,9 +242,8 @@ export function deleteAttachment(path: string): void {
 }
 
 /** Settings → General: what the store holds against its ceiling, rescanned so files removed outside the app count. */
-export function attachmentStorageUsage(): { usedBytes: number; maxBytes: number } {
-  invalidateAttachmentAccounting();
-  return { usedBytes: committedBytes(), maxBytes: ATTACHMENTS_MAX_BYTES };
+export async function attachmentStorageUsage(): Promise<{ usedBytes: number; maxBytes: number }> {
+  return { usedBytes: (await scanUsage()).bytes, maxBytes: ATTACHMENTS_MAX_BYTES };
 }
 
 /** What a Settings clear leaves, as stored names: pictures given by their /api/attachments/ url (bot and profile
@@ -277,10 +300,10 @@ export function __resetAttachmentAccountingForTests(): void {
 }
 
 /** Holding the upload id's lock, any inactive partial with its prefix is a crashed attempt and can go now. */
-function cleanupAttachmentPartialsForUpload(uploadId: string): void {
+async function cleanupAttachmentPartialsForUpload(uploadId: string): Promise<void> {
   ensureAttachmentsDir();
   const prefix = `.openmaus-upload-${uploadId}-`;
-  for (const entry of readdirSync(ATTACHMENTS_DIR, { withFileTypes: true })) {
+  for await (const entry of await opendir(ATTACHMENTS_DIR)) {
     if (!entry.isFile() || !entry.name.startsWith(prefix) || !PARTIAL_NAME.test(entry.name)) continue;
     const path = join(ATTACHMENTS_DIR, entry.name);
     if (activePartials.has(path)) continue;
@@ -289,6 +312,7 @@ function cleanupAttachmentPartialsForUpload(uploadId: string): void {
       unlinkSync(path);
       if (committedAttachmentBytes !== null) {
         committedAttachmentBytes = Math.max(0, committedAttachmentBytes - size);
+        if (accountingScan) attachmentAccountingVersion++;
       }
     } catch {
     }
@@ -465,7 +489,7 @@ export async function saveFile(
 
   return withUploadLock(uploadId, async () => {
     ensureAttachmentsDir();
-    if (uploadId) cleanupAttachmentPartialsForUpload(uploadId);
+    if (uploadId) await cleanupAttachmentPartialsForUpload(uploadId);
     const existing = uploadId ? committedPathForUpload(uploadId, extension) : null;
     if (existing) {
       const incomingHash = createHash("sha256");
@@ -707,7 +731,7 @@ export async function saveImageUpload(
 ): Promise<SavedAttachment> {
   const uploadId = validateAttachmentUploadId(requestedUploadId);
   return withUploadLock(uploadId, async () => {
-    if (uploadId) cleanupAttachmentPartialsForUpload(uploadId);
+    if (uploadId) await cleanupAttachmentPartialsForUpload(uploadId);
     return saveImage(bytes, mime, uploadId);
   });
 }

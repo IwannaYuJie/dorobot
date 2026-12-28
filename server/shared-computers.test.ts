@@ -21,6 +21,19 @@ const nothingQueued = async (broker: SharedComputers, id: string) => {
   return poll;
 };
 describe("shared computer authority and lifecycle", () => {
+  it("uses the lender and device settings for all registered names", () => {
+    const broker = new SharedComputers(id => id === alice.session);
+    try {
+      for (const name of ["example-pc", "example-a", "example-b", "mac"]) {
+        const device = { ...registration({ terminal: true, computer: true }), name };
+        broker.register(device, alice, secret);
+        expect(sharedComputerScopeRefusal(device, { action: "computer_call" })).toBeNull();
+        expect(sharedComputerScopeRefusal(device, { action: "run_command" })).toBeNull();
+        expect(broker.list(alice.person).map(c => c.id)).toContain(device.id);
+        expect(broker.list(bob.person)).toEqual([]);
+      }
+    } finally { broker.close(); }
+  });
   it("a computer whose person changed is found under its new key after it connects again", () => {
     const broker = new SharedComputers(id => id === "owner");
     const computer = registration(); broker.register(computer, alice, secret);

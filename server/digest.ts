@@ -44,7 +44,7 @@ export function buildTurnDigest(input: DigestInput): TurnDigest {
   for (const m of input.activities) {
     if (m.kind !== "activity" || !m.tool?.itemId || m.turnId !== input.turnId) continue;
     // By identity, not the chip's title, which would carry the unredacted command into an FTS-indexed, replayed row.
-    const identity = toolIdentity(m.tool.name);
+    const identity = m.tool.readTool ?? toolIdentity(m.tool.name);
     const entry = byName.get(identity) ?? { name: fitBytes(identity, 160), count: 0, failed: 0 };
     entry.count += 1;
     if (m.tool.ok === false) entry.failed += 1;

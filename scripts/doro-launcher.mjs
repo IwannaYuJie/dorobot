@@ -14,6 +14,7 @@
  *   5. On success, writes last-result.json and lazily prunes older app/<version>/ dirs (keeping latest 2)
  *      and unreferenced deps/<depsHash>/ dirs.
  */
+import { releaseBuild } from "./release-version.mjs";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -64,11 +65,6 @@ function computeDepsHash(dependencies) {
     .filter((entry) => typeof entry[0] === "string" && typeof entry[1] === "string")
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   return createHash("sha256").update(JSON.stringify(entries), "utf8").digest("hex");
-}
-
-function parseDoroBuild(version) {
-  const match = /-doro\.(\d+)(?:$|[+-])/.exec(String(version || "").trim());
-  return match ? Number(match[1]) : 0;
 }
 
 function isRetryableFsError(error) {
@@ -367,8 +363,9 @@ function loadOrBootstrapCurrent() {
   }
   const candidates = readdirSync(appsDir)
     .filter((name) => existsSync(join(appsDir, name, "cli.js")))
-    .sort()
-    .reverse();
+    .sort((a, b) => b.split("-")[0].localeCompare(a.split("-")[0], "en", { numeric: true })
+      || Number(a.includes("-")) - Number(b.includes("-"))
+      || b.localeCompare(a, "en", { numeric: true }));
   if (candidates.length === 0) {
     throw new Error(`app/ 目录下没有有效的 DoroBot 版本`);
   }
@@ -376,7 +373,7 @@ function loadOrBootstrapCurrent() {
   const pkg = readJsonSafe(join(appsDir, version, "package.json")) || {};
   const bootstrapped = {
     version,
-    build: parseDoroBuild(version),
+    build: releaseBuild(version),
     depsHash: computeDepsHash(pkg.dependencies),
     updatedAt: new Date().toISOString(),
   };
@@ -631,7 +628,7 @@ async function main() {
 
       const nextRecord = {
         version: pending.targetVersion,
-        build: typeof pending.targetBuild === "number" ? pending.targetBuild : parseDoroBuild(pending.targetVersion),
+        build: typeof pending.targetBuild === "number" ? pending.targetBuild : releaseBuild(pending.targetVersion),
         depsHash: pending.targetDepsHash || "",
         previousVersion: previous.version,
         previousBuild: previous.build,

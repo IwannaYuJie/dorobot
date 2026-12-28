@@ -302,7 +302,7 @@ install a chosen release first, from the `maus` shell. Replace `X.Y.Z` with the
 published version you want to run:
 
 ```sh
-npm install --global --prefix "$HOME/.local" ./dorobot-X.Y.Z.tgz
+npm install --global --prefix "$HOME/.local" ./openmausbot-X.Y.Z.tgz
 ```
 
 Stop the foreground server with Ctrl-C before enabling the service. From the
@@ -591,7 +591,7 @@ the administrator shell, replacing `X.Y.Z`:
 ```sh
 sudo systemctl stop openmausbot
 sudo -iu maus sh -c 'umask 077; tar czf ~/openmausbot-before-update.tgz -C ~ .openmausbot && chmod 600 ~/openmausbot-before-update.tgz'
-sudo -iu maus npm install --global --prefix /home/maus/.local ./dorobot-X.Y.Z.tgz
+sudo -iu maus npm install --global --prefix /home/maus/.local ./openmausbot-X.Y.Z.tgz
 sudo systemctl start openmausbot
 curl -sf http://127.0.0.1:8799/api/health && sudo -iu maus dorobot doctor
 ```
@@ -601,7 +601,7 @@ and an engine ready, go back (replace `OLD` with the version you noted):
 
 ```sh
 sudo systemctl stop openmausbot
-sudo -iu maus npm install --global --prefix /home/maus/.local ./dorobot-OLD.tgz
+sudo -iu maus npm install --global --prefix /home/maus/.local ./openmausbot-OLD.tgz
 sudo -iu maus sh -c 'mv ~/.openmausbot ~/.openmausbot-failed-update && tar xzf ~/openmausbot-before-update.tgz -C ~'
 sudo systemctl start openmausbot
 ```

@@ -24,6 +24,7 @@ export interface QuestionRoutingDeps {
   parkedFor(botId: string): HandoffView[];
   answerNode(id: string, text: string, by: Answerer): boolean;
   /** The bot's turn in `threadId` waits on this card's live request. */
+  questionRows(threadId: string, ids?: readonly string[]): Message[];
   live(threadId: string, requestId: string): boolean;
   /** The bot's work in `threadId` was started by an outside event or runs with no person behind it. */
   unattended(botId: string, threadId: string): boolean;
@@ -68,7 +69,7 @@ export function createQuestionRouting(deps: QuestionRoutingDeps) {
   }
 
   const signInsOnly = (node: HandoffView): boolean => {
-    const rows = store.messagesFor(node.threadId);
+    const rows = deps.questionRows(node.threadId, node.cards);
     return Boolean(node.cards?.length) && node.cards!.every((id) => rows.some((row) => row.id === id && row.signIn));
   };
 
@@ -76,7 +77,7 @@ export function createQuestionRouting(deps: QuestionRoutingDeps) {
     const parked = deps.parkedFor(target.id).filter((node) => node.parentId && !node.groupId && (!node.cards?.length || signInsOnly(node)))
       .map((node) => ({ threadId: node.threadId, question: withDefault(node.question ?? "").question, node }));
     const live = store.tasks(target.id).flatMap((task) => {
-      const card = store.messagesFor(task.threadId).findLast((row) => !row.inbox && answerableInWords(row.card) && deps.live(task.threadId, row.card!.requestId!));
+      const card = deps.questionRows(task.threadId).findLast((row) => !row.inbox && answerableInWords(row.card) && deps.live(task.threadId, row.card!.requestId!));
       if (!card) return [];
       const node = deps.active().find((n) => n.threadId === task.threadId && n.botId === target.id && n.status === "running");
       return [{ threadId: task.threadId, question: card.card!.subtitle || card.card!.title, card, ...(node ? { node } : {}) }];
@@ -156,7 +157,7 @@ export function createQuestionRouting(deps: QuestionRoutingDeps) {
    * one only the person can answer, and not in work an outside event started, whose questions stay theirs. */
   function forPerson(botId: string, threadId: string): { row: Message; question: string } | undefined {
     if (deps.unattended(botId, threadId)) return undefined;
-    const row = store.messagesFor(threadId).findLast((one) => !one.inbox && answerableInWords(one.card) && deps.live(threadId, one.card!.requestId!));
+    const row = deps.questionRows(threadId).findLast((one) => !one.inbox && answerableInWords(one.card) && deps.live(threadId, one.card!.requestId!));
     const question = row?.card ? row.card.subtitle || row.card.title : "";
     return row && !personOnly(question) ? { row, question } : undefined;
   }

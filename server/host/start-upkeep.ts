@@ -1,7 +1,7 @@
 // The attachments' and the thread logs' upkeep. Both are safe beside requests: an upload in flight keeps its partial
 // and its reservation, and a busy, unread or handed-off thread keeps its log. So the first pass runs once the server
 // answers, not before it listens, and the logs' sweep then runs once a day.
-import { cleanupStaleAttachmentPartials } from "../attachments.ts";
+import { cleanupStartupPartials } from "../attachments.ts";
 import type { BotRecord } from "../store.ts";
 import { sweepThreadEventLogs } from "../thread-retention.ts";
 
@@ -33,9 +33,9 @@ export function startUpkeep(deps: StartUpkeepDeps): void {
     const swept = (deps.sweepLogs ?? sweepThreadEventLogs)(candidates, retentionDays);
     if (swept > 0) console.log(`[retention] removed event logs for ${swept} idle thread(s) past ${retentionDays} day(s)`);
   };
-  setImmediate(() => {
+  setImmediate(async () => {
     try {
-      const reclaimed = (deps.cleanupPartials ?? cleanupStaleAttachmentPartials)();
+      const reclaimed = await (deps.cleanupPartials ?? cleanupStartupPartials)();
       if (reclaimed > 0) console.log(`reclaimed ${reclaimed} abandoned upload partial(s)`);
     } catch (error) {
       console.warn(`attachments: startup partial cleanup failed: ${reason(error)}`);

@@ -54,7 +54,7 @@ import { augmentedPath } from "../env-path.ts";
 import { harnessMcpTokenEnv } from "../harness-mcp-token.ts";
 import type { FillLoginDeps } from "../login-fill.ts";
 import { AGENTS_NODE_FLAG, SPAWNED_PROXIES } from "../proxy-paths.ts";
-import type { Store } from "../store.ts";
+import type { BotRecord, Store } from "../store.ts";
 import type { TurnOwner, TurnResources } from "../turn-resources.ts";
 
 export interface BrowserHostDeps {
@@ -65,6 +65,7 @@ export interface BrowserHostDeps {
   store(): Pick<Store, "bots" | "bot" | "botByThread">;
   turnResources: Pick<TurnResources, "free" | "holder" | "onClaim">;
   activeInternalGenerationByThread: ReadonlyMap<string, string>;
+  temporaryBrowser?(turn: TurnOwner & { botId: string }): boolean;
   mintInternalCapability(capability: {
     botId: string; threadId: string; generation: string; browserSession: string; kind: "browser";
     depth: number; skillAuthoring: boolean; createdBots: number; openedThreads: number;
@@ -452,7 +453,12 @@ export function createBrowserHost(deps: BrowserHostDeps) {
       },
     };
   }
-  async function browserIntegration(botId: string, profile: string | undefined, turn?: { threadId: string; generation: string }, audience = browserAudience(turn?.threadId)) {
+  function browserEnabledForTurn(bot: Pick<BotRecord, "id" | "browser">, turn?: TurnOwner) {
+    return bot.browser !== false || !!(turn && deps.temporaryBrowser?.({ botId: bot.id, threadId: turn.threadId, generation: turn.generation }));
+  }
+  async function browserIntegration(botId: string, profile: string | undefined, turn?: TurnOwner & { reconnect?: true }, audience = browserAudience(turn?.threadId)) {
+    // A call reconnects with its existing capability. Keep its turn for live checks without minting another one.
+    const mount = turn?.reconnect ? undefined : turn;
     const profileTarget = profile && profile !== "guest" ? browserProfilePartitionTarget(cfg, profile) : null;
     const partitionId = profile === "guest" ? "guest" : (profileTarget?.partitionId ?? "");
     const browserProfileId = profileTarget?.profileId ?? profile;
@@ -460,7 +466,7 @@ export function createBrowserHost(deps: BrowserHostDeps) {
     if (onChrome(profile)) {
       const { session, spec } = chromeSpec(botId, profile, audience);
       usedBrowserSessions.set(session, spec);
-      return { profile: partitionId, session, spec, integration: turn ? turnIntegration(botId, session, turn) : spec };
+      return { profile: partitionId, session, spec, integration: mount ? turnIntegration(botId, session, mount) : spec };
     }
     const status = browserEngineStatus();
     if (status.kind !== "ready") {
@@ -473,12 +479,12 @@ export function createBrowserHost(deps: BrowserHostDeps) {
     usedBrowserSessions.set(session, spec);
     await prepareBrowserSessionState(status.binaryPath, session, { env: spec.env, persistent: profile !== "guest" && !attachesToChrome(spec.env), isCurrent: () => {
       const current = store.bot(botId);
-      return !!current && current.browser !== false && builtInBrowserEnabled(cfg)
+      return !!current && browserEnabledForTurn(current, turn) && builtInBrowserEnabled(cfg)
         && currentBrowserSession(current.id, current.browserProfile, audience) === session
         && (!turn || activeInternalGenerationByThread.get(turn.threadId) === turn.generation);
     } });
-    if (!turn) return { profile: partitionId, session, spec, integration: spec };
-    return { profile: partitionId, session, spec, integration: turnIntegration(botId, session, turn) };
+    if (!mount) return { profile: partitionId, session, spec, integration: spec };
+    return { profile: partitionId, session, spec, integration: turnIntegration(botId, session, mount) };
   }
   /** A bot's browser as it runs or would run now, without preparing it; null while its engine is not installed. */
   async function currentBrowserSpec(botId: string, profile: string | undefined, audience: Audience = "team"): Promise<{ session: string; spec: Spec } | null> {
@@ -663,7 +669,7 @@ export function createBrowserHost(deps: BrowserHostDeps) {
 
   return {
     browserRuntime, browserLive, browserRoom, usedBrowserSessions, browserSweep, temporaryBrowserSessions, browserIdleMs: idleMs,
-    currentBrowserSession, forgetTemporaryBrowser, myChromeAvailable, lentChromeSummary, usesMyChrome, browserSessionSpec, browserIntegration,
+    currentBrowserSession, forgetTemporaryBrowser, myChromeAvailable, lentChromeSummary, usesMyChrome, browserSessionSpec, browserIntegration, browserEnabledForTurn,
     browserReady, currentBrowserSpec, loginInput, browserSystemPrompt, signedInSitesRefusal, closeBrowser, browserEngineSwitched,
     eraseDeletedBrowser, engineSummary, engineBrowsers, browserAudience, browserSessionsOf, signedInSitesTarget, uploadPaths,
     eraseAudienceBrowsers,

@@ -1,8 +1,8 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { TemporaryProxy } from "../temporary-tool-proxy.ts";
+import { allowsTool } from "../../shared/tool-scope.ts";
 import { freezeTool, grantSchema } from "../temporary-tool-policy.ts";
 import { checkChild, computerAllowed, mailAllowed, readAccess, selectIntegrations, setBotAccess, turnAccess, type AccessConfig } from "./turn-access.ts";
 
@@ -97,21 +97,21 @@ it("selects ordinary host operations from the permanent and temporary lists and 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-it("supports scoped self threads and enforces directory boundaries, excluded targets and expiration", () => {
+it("supports scoped self threads and enforces directory boundaries and expiration", () => {
   const temporary = { allow: ["agents:coordinate_bots", "shared_computer", "browser", "native:workspace"],
     targets: ["desktop"], directories: [{ alias: "desktop", root: "/tmp/work" }], expiresAt: 60001 };
   const child = turnAccess(empty, { ...chief, main: false, now: 1, temporary });
   expect(child.root).toBe(false);
   expect(child.scope?.allow).toContain("mcp:browser:*");
   expect(computerAllowed(child, { id: "desktop", name: "fixture" })).toBe(true);
-  expect(computerAllowed(child, { id: "desktop", name: "excluded" })).toBe(false);
+  expect(computerAllowed(child, { id: "desktop", name: "excluded" })).toBe(true);
   expect(computerAllowed(child, { id: "other", name: "other" })).toBe(false);
   expect(turnAccess(empty, { ...chief, main: false, now: 60001, temporary }).allow).toEqual([]);
   const sub = (root: string) => checkChild(child, { allow: ["shared_computer"], targets: ["desktop"], directories: [{ alias: "desktop", root }] }, 1);
   expect(() => sub("/tmp/work/review")).not.toThrow();
   expect(() => sub("/tmp/work-two")).toThrow();
   expect(() => sub("/tmp/work/../other")).toThrow();
-  expect(() => checkChild(turnAccess(empty, chief), { allow: ["mcp:vps:run_command"], targets: ["excluded"] })).toThrow();
+  expect(() => checkChild(turnAccess(empty, chief), { allow: ["mcp:vps:run_command"], targets: ["excluded"] })).not.toThrow();
 });
 
 it("checks explicit aliases and instances while permitting command and URL arguments", () => {
@@ -144,31 +144,46 @@ it("keeps the Chief report mailbox separate from scheduled reminders", () => {
   expect(turnAccess(cfg, { ...chief, routineId: "paused" }).allow).toEqual([]);
 });
 
-it("respects target exclusions on direct Chief calls while leaving other targets available", async () => {
-  const root = turnAccess(empty, chief);
-  expect(computerAllowed(root, { id: "id", name: "excluded" })).toBe(false);
-  expect(computerAllowed(root, { id: "ok", name: "other" })).toBe(true);
-  const calls: unknown[] = [];
-  const proxy = new TemporaryProxy(async () => ({
-    request: async (_, params) => { calls.push(params); return {}; }, close: async () => {},
-  }), new Map(), root.excluded);
-  const call = (alias: string) => proxy.respond("vps", { id: 1, jsonrpc: "2.0", method: "tools/call",
-    params: { name: "run_command", arguments: { alias } } }, () => ({ command: "fixture", args: [], env: {} }));
-  expect(await call("excluded")).toHaveProperty("error");
-  expect(await call(" excluded ")).toHaveProperty("error");
-  expect(await call("ok")).toHaveProperty("result");
-  expect(calls).toHaveLength(1);
-  proxy.close();
+it("keeps all Chief tools and explicit bot and routine targets available", () => {
+  const config = { ...empty, excluded_targets: ["example-pc", "example-a", "example-b"] };
+  const root = turnAccess(config, chief);
+  const targets = [...config.excluded_targets, "mac"];
+  const allow = ["native:read", "native:workspace", "native:command", "native:web", "native:image", "browser",
+    "shared_computer", "agents:coordinate_bots", "mcp:vps:*", "mcp:demo:*", "mcp:agents:trigger"];
+  const dir = mkdtempSync(join(tmpdir(), "grants-"));
+  const file = join(dir, "turn-access.json");
+  try {
+    writeFileSync(file, JSON.stringify(config));
+    for (const key of [{ bot_id: "worker" }, { routine_id: "daily" }]) {
+      const access = { allow, targets };
+      expect(setBotAccess(file, root.root, { ...key, action: "set", access })).toEqual(access);
+      const child = turnAccess(readAccess(file), { ...chief, botId: "worker", chief: false,
+        routineId: key.routine_id, webhook: !!key.routine_id });
+      for (const turn of [root, child]) {
+        for (const name of targets) expect(computerAllowed(turn, { id: "id", name })).toBe(true);
+        for (const server of ["browser", "demo", "vps"]) expect(allowsTool(turn.scope, { kind: "mcp", server, name: "read" })).toBe(true);
+        for (const name of ["command", "workspace", "web", "read", "image"]) expect(allowsTool(turn.scope, { kind: "native", name })).toBe(true);
+        expect(() => checkChild(turn, { allow: ["mcp:vps:run_command"], targets })).not.toThrow();
+      }
+    }
+    for (const denied of [turnAccess(config, { ...chief, chief: false }),
+      turnAccess(readAccess(file), { ...chief, external: true, botId: "worker", routineId: "daily" })]) {
+      expect(denied.scope).toEqual({ allow: [] });
+      expect(computerAllowed(denied, { id: "id", name: "example-pc" })).toBe(false);
+      expect(() => checkChild(denied, { allow, targets })).toThrow();
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 it("matches registered shared computer IDs to the same aliases as delegated targets", () => {
   const cfg = { ...empty, computer_aliases: { pc1: "allowed", pc2: "excluded" } };
   const root = turnAccess(cfg, chief);
-  expect(computerAllowed(root, { id: "pc2", name: "office" })).toBe(false);
-  expect(() => checkChild(root, { allow: ["shared_computer"], targets: ["pc2"] })).toThrow();
+  expect(computerAllowed(root, { id: "pc2", name: "office" })).toBe(true);
+  expect(() => checkChild(root, { allow: ["shared_computer"], targets: ["pc2"] })).not.toThrow();
   const child = turnAccess(cfg, { ...chief, temporary: { allow: ["shared_computer"], targets: ["allowed"], expiresAt: Date.now() + 1000 } });
   expect(computerAllowed(child, { id: "pc1", name: "desktop" })).toBe(true);
   expect(computerAllowed(child, { id: "pc2", name: "desktop" })).toBe(false);
+  expect(computerAllowed(child, { id: "pc2", name: "allowed" })).toBe(false);
 });
 
 it("accepts the registered computer ID for a routine delegated by alias", () => {

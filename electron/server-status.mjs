@@ -13,14 +13,15 @@ export function reconnectDelay(attempt, random = Math.random, { baseMs, capMs } 
 
 const release = (version) => {
   const parts = /^(\d+)\.(\d+)\.(\d+)/.exec(String(version ?? ""));
-  return parts ? parts.slice(1).map(Number) : null;
+  const legacy = /-doro\.(\d+)/.exec(String(version));
+  return parts ? [...parts.slice(1).map(Number), legacy ? Number(legacy[1]) : Infinity] : null;
 };
 
 /** Whether `server` is an older release than `app`; an unknown version is never called behind. */
 export function versionBehind(server, app) {
   const [ours, theirs] = [release(app), release(server)];
   if (!ours || !theirs) return false;
-  for (let index = 0; index < 3; index++) if (theirs[index] !== ours[index]) return theirs[index] < ours[index];
+  for (let index = 0; index < ours.length; index++) if (theirs[index] !== ours[index]) return theirs[index] < ours[index];
   return false;
 }
 

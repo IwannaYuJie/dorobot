@@ -21,9 +21,16 @@ export interface TeamSetupOperation {
   expectedRevision?: string;
 }
 
+export interface DeletionTarget {
+  botId: string;
+  name: string;
+  expectedRevision: string;
+  blocked?: string;
+}
+
 export interface TeamSetupResult {
   state: "applied" | "denied" | "cancelled" | "failed";
-  bots: Array<{ id: string; name: string; action: "created" | "updated" | "deleted"; section?: string; modelSelection?: ModelSelection; chiefOfStaff?: boolean }>;
+  bots: Array<{ id: string; name: string; action: "created" | "updated" | "deleted" | "blocked"; error?: string; section?: string; modelSelection?: ModelSelection; chiefOfStaff?: boolean }>;
   newTeams: string[];
   error?: string;
 }
@@ -39,7 +46,7 @@ export interface TeamSetupRequest {
   requesterRevision: string;
   operations: TeamSetupOperation[];
   newTeams: string[];
-  deletion?: { botId: string; name: string; expectedRevision: string };
+  deletion?: DeletionTarget & { additional?: DeletionTarget[] };
   result?: TeamSetupResult;
   resumed?: boolean;
   /** Set when the setup applied on its own (direct-apply.ts) and Undo can reverse it. */

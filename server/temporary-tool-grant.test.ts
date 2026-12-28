@@ -126,7 +126,7 @@ it("uses the issuer catalog for a recipient with no static tools and checks serv
   await expect(f.prepare()).rejects.toThrow();
 });
 
-it("rejects unbounded operations, invalid durations and corporate aliases at creation and call time", async () => {
+it("checks tool names, durations and target syntax at creation and call time", async () => {
   const f = fixture();
   for (const bad of [0, -1, 0.1, 481, "60"]) expect(grantSchema.safeParse({ ...f.call.temporary_tool_grant, ttl_minutes: bad }).success).toBe(false);
   for (const bad of ["native:bash", "mcp:agents:*", "mcp:computer:*", "mcp:browser:*", "mcp:*:*"]) {
@@ -386,6 +386,15 @@ it("T13 个人文件目录限制、独占上传、固定到期和结束回收", 
     expect(await run("download_file", "new")).toMatchObject({ result: { status: 0, out: expect.stringContaining("YWJj") } });
     expect(await run("upload_file", "new", { base64: "eHl6" })).toMatchObject({ result: { status: 1 } });
     expect(readFileSync(join(root, "new"), "utf8")).toBe("abc");
+    const { personalOperation } = await import("./personal-tools.ts");
+    const whole = personalOperation("read_file", ["mac"], [])!;
+    const file = (path: string) => whole.call({ alias: "mac", path });
+    const local = spawnSync("sh", ["-c", file(join(root, "new"))!.arguments.command], { encoding: "utf8" });
+    expect(local.status).toBe(0);
+    expect(JSON.parse(local.stdout)).toEqual({ text: "abc" });
+    expect(file("C:/Users/Owner/data.txt")?.arguments.command).toMatch(/^python /);
+    expect(file("relative")).toBeUndefined();
+    expect(file("/demo/../other")).toBeUndefined();
     expect(await run("read_file", "../external")).toHaveProperty("error");
     for (const path of ["link", "elsewhere/external"]) expect(await run("read_file", path)).toMatchObject({ result: { status: 1 } });
     const expires = f.task.temporaryToolGrant!.expiresAt;
@@ -524,4 +533,198 @@ it("incremental resume keeps a running sibling's grant and its original expiry t
   f.node.status = "completed";
   f.manager.reconcile();
   expect(f.manager.activeRecord(f.threadId)).toBeUndefined();
+});
+
+it.each(["expired", "revoked", "replaced", "ended", "paused", "different record"])(
+  "checks the mounted browser grant again when the turn is %s", async reason => {
+    vi.useFakeTimers();
+    const f = fixture();
+    f.bot.browser = false;
+    f.call.temporary_tool_grant = { allow: ["browser"] };
+    expect(f.manager.browserGranted(f.turn)).toBe(false);
+    await f.activate();
+    const temporary = f.manager.activeRecord(f.threadId)!;
+    const access = turnAccess({ bot_id: {}, routine_id: {}, excluded_targets: [] },
+      { botId: f.bot.id, main: false, chief: false, ownerRequest: false, temporary });
+    f.access.set(f.threadId, access);
+    expect(access.allow).toContain("browser");
+    expect(f.manager.browserGranted(f.turn)).toBe(false);
+    f.mount();
+    expect(f.manager.browserGranted(f.turn)).toBe(true);
+    expect(f.manager.browserGranted({ ...f.turn, botId: f.chief.id })).toBe(false);
+    switch (reason) {
+      case "expired": vi.setSystemTime(temporary.expiresAt); break;
+      case "revoked": f.manager.revoke(f.threadId, "manual"); break;
+      case "replaced": f.generation.set(f.threadId, "next"); break;
+      case "ended": f.manager.endTurn(f.threadId, f.turn.generation); break;
+      case "paused": f.node.status = "waiting"; break;
+      case "different record": f.access.set(f.threadId, { ...access, temporary: { ...temporary } }); break;
+    }
+    expect(f.manager.browserGranted(f.turn)).toBe(false);
+    f.manager.disconnect();
+  },
+);
+
+it("does not treat an unrelated grant or static tool selection as a temporary browser", async () => {
+  const f = fixture();
+  f.call.temporary_tool_grant = { allow: ["native:read"] };
+  await f.activate();
+  f.access.set(f.threadId, turnAccess({ bot_id: { [f.bot.id]: { allow: ["browser"] } }, routine_id: {}, excluded_targets: [] },
+    { botId: f.bot.id, main: false, chief: false, ownerRequest: false, temporary: f.manager.activeRecord(f.threadId) }));
+  f.mount();
+  expect(f.manager.browserGranted(f.turn)).toBe(false);
+  f.manager.disconnect();
+});
+
+it.each([
+  [undefined, undefined], [undefined, "/demo/project"], ["/demo", "/demo"], ["/demo", "/demo/project"],
+  ["C:/Users/Owner", "C:/Users/Owner/Project"],
+])("passes a managed file grant between workers from %s to %s", async (from, to) => {
+  const f = fixture();
+  const selector = "mcp:vps:read_file";
+  const scope = (root?: string) => ({ targets: ["mac"], directories: root ? [{ alias: "mac", root }] : undefined });
+  f.tools[0] = tool("run_command");
+  f.call.temporary_tool_grant = { allow: ["agents:coordinate_bots", selector], ...scope(from) };
+  try {
+    await f.activate();
+    const parent = f.manager.activeRecord(f.threadId)!;
+    f.access.set(f.threadId, turnAccess({ bot_id: {}, routine_id: {}, excluded_targets: ["example-pc"] },
+      { botId: f.bot.id, main: false, chief: false, ownerRequest: false, temporary: parent }));
+    f.manager.begin(f.turn, { excluded: false, assignment: f.node.id });
+    const worker = f.store.createBot({ name: "Execution" });
+    const issue = (root?: string, alias = "mac", name = selector) => f.manager.prepare(f.turn, { ...f.call,
+      botIds: [worker.id], temporary_tool_grant: { allow: [name], ...scope(root), targets: [alias] } }, worker.id);
+    await expect(issue(undefined, "example-pc")).rejects.toThrow("Excluded target");
+    await expect(issue(undefined, "other")).rejects.toThrow("Target outside");
+    await expect(issue(undefined, "mac", "mcp:vps:run_command")).rejects.toThrow("Tool outside");
+    if (from) {
+      for (const other of [undefined, from + "-two", "/other", "D:/Users/Owner"]) {
+        await expect(issue(other)).rejects.toThrow("Directory outside");
+      }
+    }
+    const draft = await issue(to);
+    expect(draft.record.directories).toEqual(scope(to).directories);
+    const file = draft.frozen.get(selector)!;
+    expect(file.accepts({ alias: "mac", path: to ? "data.txt" : "/demo/data.txt" })).toBe(true);
+    expect(file.accepts({ alias: "mac", path: to ? "/outside/data.txt" : "data.txt" })).toBe(false);
+    expect(file.accepts({ alias: "example-pc", path: "/demo/data.txt" })).toBe(false);
+  } finally { f.manager.disconnect(); }
+});
+
+it("keeps the Chief service direct and separates routine targets by tool", async () => {
+  const f = fixture();
+  const custom = { vps: spec };
+  await f.manager.scopeTargets(f.issuer, f.access.get(f.issuer.threadId)!, custom);
+  expect(custom.vps).toBe(spec);
+  const parent = turnAccess({ excluded_targets: ["example-pc"], bot_id: { b: {
+    allow: ["agents:coordinate_bots", "mcp:vps:host_info"], targets: ["mac"] } },
+    routine_id: { job: { allow: ["mcp:vps:run_command"], targets: ["example-pc"] } } },
+    { botId: "b", chief: false, main: false, ownerRequest: false, routineId: "job" });
+  const issue = (alias: string) => checkChild(parent, { allow: ["mcp:vps:run_command"], targets: [alias] });
+  expect(() => issue("example-pc")).not.toThrow();
+  expect(() => issue("mac")).toThrow("Target outside");
+});
+
+const routineTurn = { botId: "b1", chief: false, main: false, ownerRequest: false, routineId: "r1" };
+
+it.each([true, false])("combines named and wildcard targets at dispatch (named first %s)", async namedFirst => {
+  const f = fixture();
+  const named = { allow: ["mcp:vps:run_command", "mcp:vps:read_file"], targets: ["example-pc"],
+    directories: [{ alias: "example-pc", root: "C:/Work" }] };
+  const all = { allow: ["mcp:vps:*"], targets: ["tokyo"] };
+  const access = turnAccess({ bot_id: { b1: namedFirst ? named : all }, routine_id: { r1: namedFirst ? all : named },
+    excluded_targets: ["example-pc"] }, routineTurn);
+  f.tools[0] = tool("run_command");
+  Object.assign(f.tools[0].inputSchema.properties, { command: { type: "string" } });
+  try {
+    await f.manager.scopeTargets(f.turn, access, { vps: spec });
+    const call = (name: string, alias: string, args = {}) => f.manager.respond(f.mint.mock.calls[0][0], "vps",
+      { ...list, method: "tools/call", params: { name, arguments: { alias, ...args } } });
+    for (const alias of ["example-pc", "tokyo"]) {
+      expect(await call("run_command", alias, { command: "id" })).toHaveProperty("result");
+      expect(await call("read_file", alias, { path: alias === "tokyo" ? "/demo/a" : "a" })).toHaveProperty("result");
+    }
+    expect(await call("read_file", "example-pc", { path: "C:/Other/a" })).toHaveProperty("error");
+    expect(await call("host_status", "example-pc")).toHaveProperty("error");
+    expect(await call("run_command", "other", { command: "id" })).toHaveProperty("error");
+  } finally { f.manager.disconnect(); }
+});
+
+it.each([true, false])("combines whole and directory grants by matching target (whole first %s)", async wholeFirst => {
+  const f = fixture();
+  const read = "mcp:vps:read_file";
+  const whole = { allow: [read], targets: ["mac"] };
+  const limited = { allow: [read, "agents:coordinate_bots"], targets: ["mac", "lab"],
+    directories: [{ alias: "mac", root: "/Users/me/sub" }, { alias: "lab", root: "/demo/data" }] };
+  const access = turnAccess({ bot_id: { b1: wholeFirst ? whole : limited },
+    routine_id: { r1: wholeFirst ? limited : whole }, excluded_targets: [] }, routineTurn);
+  expect(access.directories).toEqual([limited.directories[1]]);
+  expect(serviceTargets(access, "vps").directories).toEqual(access.directories);
+  expect(() => checkChild(access, whole)).not.toThrow();
+  expect(() => checkChild(access, { ...whole, targets: ["lab"] })).toThrow("Directory outside");
+  const otherTool = turnAccess({ bot_id: { b1: limited }, routine_id: { r1: { ...whole, allow: ["mcp:vps:host_status"] } },
+    excluded_targets: [] }, routineTurn);
+  expect(() => checkChild(otherTool, whole)).toThrow("Directory outside");
+  f.tools[0] = tool("run_command");
+  try {
+    await f.manager.scopeTargets(f.turn, access, { vps: spec });
+    const call = (alias: string) => f.manager.respond(f.mint.mock.calls[0][0], "vps",
+      { ...list, method: "tools/call", params: { name: "read_file", arguments: { alias, path: "/elsewhere/a" } } });
+    expect(await call("mac")).toHaveProperty("result");
+    expect(await call("lab")).toHaveProperty("error");
+  } finally { f.manager.disconnect(); }
+});
+
+it("passes shared computers and host operations independently of managed files", () => {
+  const id = "6c806af6-a012-41c5-83fc-a5785eba10cd";
+  const alias = "example-pc";
+  const config = { excluded_targets: [alias], computer_aliases: { [id]: alias }, routine_id: {} };
+  const access = turnAccess({ ...config, bot_id: { b1: {
+    allow: ["agents:coordinate_bots", "shared_computer", "mcp:vps:*"], targets: [alias],
+    directories: [{ alias, root: "C:/Work" }],
+  } } }, routineTurn);
+  const lend = (allow: string, target = alias, root?: string) => checkChild(access, grantSchema.parse({
+    allow: [allow], targets: [target], directories: root ? [{ alias: target, root }] : undefined,
+  }));
+  for (const selector of ["shared_computer", "mcp:vps:host_status", "mcp:vps:run_command"]) {
+    expect(() => lend(selector)).not.toThrow();
+    expect(() => lend(selector, alias, "C:/Work/sub")).not.toThrow();
+    expect(() => lend(selector, alias, "C:/Other")).toThrow("Directory outside");
+  }
+  expect(() => lend("shared_computer", id)).not.toThrow();
+  expect(() => lend("mcp:vps:host_status", id)).toThrow("Excluded target");
+  for (const name of ["read_file", "download_file", "upload_file", "*"]) {
+    expect(() => lend("mcp:vps:" + name)).toThrow("Directory outside");
+    expect(() => lend("mcp:vps:" + name, alias, "C:/Work/sub")).not.toThrow();
+  }
+  const byId = turnAccess({ ...config, bot_id: { b1: {
+    allow: ["agents:coordinate_bots", "shared_computer"], targets: [id],
+  } } }, routineTurn);
+  const share = (target: string) => checkChild(byId, { allow: ["shared_computer"], targets: [target] });
+  expect(() => share(alias)).not.toThrow();
+  expect(() => share("other")).toThrow("Target outside");
+});
+
+it("prepares a second shared or status grant without copying the file directory", async () => {
+  const f = fixture();
+  const id = "6c806af6-a012-41c5-83fc-a5785eba10cd";
+  const alias = "example-pc";
+  const directories = [{ alias, root: "C:/Work" }];
+  f.tools[0] = tool("run_command");
+  f.call.temporary_tool_grant = { allow: ["agents:coordinate_bots", "shared_computer", "mcp:vps:read_file", "mcp:vps:host_status"],
+    targets: [alias], directories };
+  try {
+    await f.activate();
+    f.access.set(f.threadId, turnAccess({ bot_id: {}, routine_id: {}, excluded_targets: [alias], computer_aliases: { [id]: alias } },
+      { ...routineTurn, botId: f.bot.id, temporary: f.manager.activeRecord(f.threadId) }));
+    f.manager.begin(f.turn, { excluded: false, assignment: f.node.id });
+    const worker = f.store.createBot({ name: "Worker" });
+    const issue = (name: string, target = alias) => f.manager.prepare(f.turn, { ...f.call, botIds: [worker.id],
+      temporary_tool_grant: { allow: [name], targets: [target] } }, worker.id);
+    await expect(issue("shared_computer", id)).resolves.toMatchObject({ record: { targets: [id] } });
+    await expect(issue("shared_computer")).resolves.toMatchObject({ record: { targets: [alias] } });
+    await expect(issue("mcp:vps:host_status")).resolves.toMatchObject({ record: { targets: [alias] } });
+    await expect(issue("mcp:vps:read_file")).rejects.toThrow("Directory outside");
+    await expect(issue("mcp:vps:run_command")).rejects.toThrow("Tool outside");
+  } finally { f.manager.disconnect(); }
 });

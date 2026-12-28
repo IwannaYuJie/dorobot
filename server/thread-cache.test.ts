@@ -37,6 +37,52 @@ describe("Store message cache", () => {
     id: String(i), at: i, parentId: i ? String(i - 1) : null, text: String(i), role: "user" as const, kind: "text" as const,
   }));
 
+  it("reads just the selected question cards in transcript order on a cold cache", () => {
+    const store = new Store(selection);
+    importThread("t", chain(320), "319");
+    const prepare = vi.spyOn(getMessageDb(), "prepare");
+    try {
+      expect(store.messagesById("t", [])).toEqual([]);
+      expect(prepare).not.toHaveBeenCalled();
+      expect(store.messagesById("t", ["312", "9", "312", "missing"]).map(m => m.id)).toEqual(["9", "312"]);
+      const sql = prepare.mock.calls.find(([query]) => query.includes("json_each"))![0];
+      expect(getMessageDb().prepare("EXPLAIN QUERY PLAN " + sql).all('["9"]', "t").map(row => row.detail).join(" ")).toContain("thread_id=? AND id=?");
+      expect(prepare.mock.calls.some(([query]) => query.includes("WHERE thread_id = ? ORDER BY rowid"))).toBe(false);
+    } finally { prepare.mockRestore(); }
+  });
+
+  it("shares a paged dispatch read without truncating branches or changing the selected leaf", async () => {
+    const store = new Store(selection), signal = new AbortController().signal;
+    importThread("t", chain(512), "21");
+    const first = store.prepareDispatch("t", signal);
+    expect(first).toBeInstanceOf(Promise);
+    await Promise.all([first, store.prepareDispatch("t", signal)]);
+    expect(store.messagesFor("t")).toHaveLength(512);
+    expect(store.activePath("t").at(-1)?.id).toBe("21");
+    expect(store.prepareDispatch("t", signal)).toBeUndefined();
+  });
+
+  it("does not publish a partially read transcript on cancellation", async () => {
+    const store = new Store(selection), controller = new AbortController();
+    importThread("t", chain(300), "299");
+    const pending = store.prepareDispatch("t", controller.signal);
+    controller.abort();
+    await pending;
+    const retry = store.prepareDispatch("t", new AbortController().signal);
+    expect(retry).toBeInstanceOf(Promise);
+    await retry;
+    expect(store.messagesFor("t")).toHaveLength(300);
+  });
+
+  it("keeps writes made during a cold dispatch read", async () => {
+    const store = new Store(selection);
+    importThread("t", chain(300), "299");
+    const pending = store.prepareDispatch("t", new AbortController().signal);
+    store.appendMessage("t", { role: "user", kind: "text", text: "during" });
+    await pending;
+    expect(store.messagesFor("t").at(-1)?.text).toBe("during");
+  });
+
   it("reuses bounded cold tails for 90 seconds and forgets them after writes and database reopen", () => {
     const store = new Store(selection), rows = chain(8);
     importThread("t", rows.slice(0, 6), "5");

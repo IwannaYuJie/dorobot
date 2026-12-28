@@ -1010,7 +1010,7 @@
     },
     {
       "name": "propose_bot_deletion",
-      "description": "Chief of Staff only: when the user explicitly asks to delete a named teammate, submit a separate deletion request for that exact bot. Deletion removes its conversations, memory, instructions, skills, and any computer owned only by it; generated project files and shared team computers remain. Running work or an unavailable computer provider can block deletion safely. Never delete yourself, substitute an archive, or put deletion into a setup batch. The person must confirm the deletion. Their decision and the result resume you once.",
+      "description": "Chief of Staff only: when explicitly asked to delete teammates, submit ONE card for all named IDs (bot_ids, or bot_id for one). Never include yourself or mix deletion with setup. Removes chats, memory, instructions, skills and exclusive computers. Project files and shared department computers remain. Active work or unavailable providers can block individual deletions. The person must confirm the deletion. Resume once with per-bot results.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -1018,12 +1018,17 @@
           "bot_id": {
             "type": "string"
           },
+          "bot_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "reason": {
             "type": "string"
           }
         },
         "required": [
-          "bot_id",
           "reason"
         ]
       }
@@ -1687,7 +1692,7 @@
     },
     {
       "name": "trigger_info",
-      "description": "Read this bot's triggers (was list_triggers / list_trigger_events). list: its routines (schedules), app events and webhooks: ids, when they fire, on or paused, next run or last fire, problems, and the computer's authoritative current time and timezone; trigger_id gives one trigger with its last 10 fires, and with include_address a webhook's private address, to paste into the setup of the app that sends to it. Before reporting completion, inspect related monitors and verify enabled=false and nextRunAt=null after stopping them with trigger. events: before a when=app_event trigger, the connected apps you may use, with their accounts and events, and popular apps not connected yet.",
+      "description": "List routines and their status, recent runs or supported events. Check the current time before scheduling. Replaces list_triggers and list_trigger_events.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -1697,11 +1702,12 @@
             "enum": [
               "list",
               "events"
-            ]
+            ],
+            "description": "list: schedules, app events and webhooks, ids, status, next run, problems, current time and timezone. Check related monitors before reporting completion. After stopping one with trigger, verify enabled=false and nextRunAt=null. events: available apps and events before an app_event trigger."
           },
           "trigger_id": {
             "type": "string",
-            "description": "Full instructions and fires; edit redactions in Automations."
+            "description": "Full instructions and last 10 fires; edit redactions in Automations."
           },
           "include_address": {
             "type": "boolean",

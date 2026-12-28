@@ -1,11 +1,11 @@
-import { existsSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { launchVerificationServer, runControlOmb } from "../scripts/control-omb.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 
-it("Clive preserves specialist threads, requests review for deletion and applies setup in an owner-driven room", async () => {
+it("Clive preserves specialist threads, requests review for deletion and keeps Chief tools out of an unprivileged room", async () => {
   const gates = mkdtempSync(join(tmpdir(), "omb-team-setup-gates-"));
   const gate = join(gates, "finish");
   const fixture = await launchVerificationServer({ FAKE_CLAUDE_MODE: "slow", FAKE_CLAUDE_SLOW_FINISH_GATE: gate }, undefined, undefined, undefined, undefined, undefined, ["codex"]);
@@ -113,6 +113,32 @@ it("Clive preserves specialist threads, requests review for deletion and applies
     await control("wait", "--bot", chief.id, "--task", chief.threadId, "--timeout", "15");
     previousPid = JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")).pid;
 
+    const offline = (await api("POST", "/api/bots", { name: "Offline", section: "Operations" }, 201)).bot;
+    await api("PATCH", `/api/bots/${offline.id}`, { vpsAlias: "offline.invalid" });
+    token = await start("Remove Mira, Offline and Quill together.");
+    const ids = created.filter((b: any) => b.id !== engineer.id).map((b: any) => b.id);
+    const project = join(fixture.info.dataDir, "task-workspaces", ids[0], created.find((b: any) => b.id === ids[0]).threadId);
+    mkdirSync(project, { recursive: true });
+    writeFileSync(join(project, "project.txt"), "keep");
+    await api("POST", "/api/internal/bot-deletion-requests", { targetBotIds: [], reason: "No targets" }, 400, token);
+    const batch = await api("POST", "/api/internal/bot-deletion-requests", { targetBotId: ids[0], targetBotIds: [ids[0], offline.id, ids[1], chief.id], reason: "Remove named teammates" }, 201, token);
+    expect(batch.title).toBe("Delete 4 bots?");
+    await finish();
+    const answer = { requestId: batch.requestId, behavior: "allow" };
+    const path = `/api/threads/${chief.threadId}/respond`;
+    const done = await api("POST", path, answer);
+    expect(done.result.bots).toMatchObject([{ id: ids[0], action: "deleted" },
+      { id: offline.id, action: "blocked", error: expect.stringMatching(/provider unavailable/) },
+      { id: ids[1], action: "deleted" }, { id: chief.id, action: "blocked" }]);
+    expect((await state()).some((b: any) => b.id === offline.id)).toBe(true);
+    expect(readFileSync(join(project, "project.txt"), "utf8")).toBe("keep");
+    for (const id of ids) expect(existsSync(join(fixture.info.dataDir, "bots", id))).toBe(false);
+    expect((await state()).some((b: any) => ids.includes(b.id))).toBe(false);
+    await control("wait", "--bot", chief.id, "--task", chief.threadId, "--timeout", "15");
+    previousPid = JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")).pid;
+
+    expect((await api("POST", path, answer)).alreadySettled).toBe(true);
+
     // A specialist Clive picks without being asked is added at once like a requested one: no card, nothing resumes Clive, and Undo removes it.
     token = await start("Does the team need anyone else?");
     const picked = await api("POST", "/api/internal/create-bot", { name: "Scout", role: "Research scout", instructions: "Find and check sources.", suggestion: true }, 201, token);
@@ -138,16 +164,19 @@ it("Clive preserves specialist threads, requests review for deletion and applies
     expect((await state()).some((bot: any) => bot.name === "Scout")).toBe(false);
     const room = (await control("new-channel", "--name", "Chief review", "--members", chief.id)).channel;
     unlinkSync(gate);
-    await control("send-channel", "--channel", room.id, "--task", room.activeTaskId, "--text", "@Clive Add a helper for this room.");
+    await api("POST", `/api/groups/${room.id}/messages`, { threadId: room.activeTaskId, text: "@Clive Add a helper for this room." }, 202);
     await expect.poll(() => JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")).pid, { timeout: 15_000 }).not.toBe(previousPid);
     const groupDump = JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")); previousPid = groupDump.pid;
-    const roomPick = await api("POST", "/api/internal/create-bot", { name: "RoomHelper", role: "Room helper", instructions: "Help the room.", suggestion: true },
-      201, groupDump.mcpConfig.mcpServers.agents.env.OMB_COMMS_TOKEN);
-    expect(roomPick).toMatchObject({ state: "applied", applied: true });
-    expect((await state()).find((bot: any) => bot.name === "RoomHelper")).toMatchObject({ browser: false });
+    expect(groupDump.mcpConfig.mcpServers.agents).toBeUndefined();
     writeFileSync(gate, "finish");
     await control("wait", "--channel", room.id, "--task", room.activeTaskId, "--timeout", "15");
-    expect((await api("GET", `/api/threads/${room.activeTaskId}/messages`)).messages.find((message: any) => message.card?.requestId === roomPick.requestId).card)
+    expect((await state()).some((bot: any) => bot.name === "RoomHelper")).toBe(false);
+    token = await start("Add RoomHelper from the Chief's own conversation.");
+    const roomPick = await api("POST", "/api/internal/create-bot", { name: "RoomHelper", role: "Room helper", instructions: "Help the room.", suggestion: true }, 201, token);
+    expect(roomPick).toMatchObject({ state: "applied", applied: true });
+    expect((await state()).find((bot: any) => bot.name === "RoomHelper")).toMatchObject({ browser: false });
+    await finish();
+    expect((await api("GET", `/api/threads/${chief.threadId}/messages`)).messages.find((message: any) => message.card?.requestId === roomPick.requestId).card)
       .toMatchObject({ autoApplied: true, answered: "allow", teamSetupRequest: { operations: [{ fields: { browser: false } }] } });
     await control("messages", "--bot", chief.id, "--task", chief.threadId, "--limit", "30");
     await control("wait", "--bot", chief.id, "--task", chief.threadId, "--timeout", "15");

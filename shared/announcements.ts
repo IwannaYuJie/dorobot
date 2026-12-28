@@ -264,7 +264,10 @@ export function compareVersions(a: string, b: string): number | null {
   const left = versionParts(a), right = versionParts(b);
   if (!left || !right) return null;
   for (let i = 0; i < 3; i++) if (left[i] !== right[i]) return left[i]! < right[i]! ? -1 : 1;
-  return 0;
+  const legacy = (v: string) => /-doro\.(\d+)/.exec(v)?.[1];
+  const x = legacy(a), y = legacy(b);
+  if (x && y) return Math.sign(Number(x) - Number(y));
+  return x ? -1 : y ? 1 : 0;
 }
 
 /** What the app knows of the person and this page. `plan` is null while it is being read and undefined where this page

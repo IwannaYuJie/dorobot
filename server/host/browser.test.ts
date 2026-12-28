@@ -45,10 +45,11 @@ afterEach(async () => { await Promise.all(hosts.splice(0).map((host) => host.bro
 
 const turn = { threadId: "thread-1", generation: "gen-1" };
 
-function setup(engine: "chrome" | "agent-browser" | undefined, { cloudHome = false, server = false, hosted = false, device, personalBlocked, lendRefusal, holder, audienceOf, bots: botIds = ["scout"], browserBox, lentChrome, turnResources, browsersAtOnce }: {
+function setup(engine: "chrome" | "agent-browser" | undefined, { cloudHome = false, server = false, hosted = false, device, personalBlocked, lendRefusal, holder, audienceOf, bots: botIds = ["scout"], browserBox, lentChrome, turnResources, browsersAtOnce, temporaryBrowser }: {
   cloudHome?: boolean; server?: boolean; hosted?: boolean; device?: BrowserHostDeps["device"]; lendRefusal?: BrowserHostDeps["lendRefusal"]; holder?: (resource: string) => TurnOwner | undefined;
   audienceOf?: BrowserHostDeps["audienceOf"]; bots?: string[]; browserBox?: BrowserHostDeps["browserBox"];
   personalBlocked?: BrowserHostDeps["personalBlocked"];
+  temporaryBrowser?: BrowserHostDeps["temporaryBrowser"];
   lentChrome?: BrowserHostDeps["lentChrome"]; turnResources?: BrowserHostDeps["turnResources"]; browsersAtOnce?: BrowserHostDeps["browsersAtOnce"];
 } = {}) {
   const cfg = {
@@ -71,7 +72,7 @@ function setup(engine: "chrome" | "agent-browser" | undefined, { cloudHome = fal
     CLOUD_HOME: cloudHome ? { machineId: "m-1" } : null,
     HOSTED_WORKSPACE: hosted,
     PORT: 4100,
-    device, personalBlocked,
+    device, personalBlocked, temporaryBrowser,
     lendRefusal,
     audienceOf,
     browserBox,
@@ -852,4 +853,27 @@ describe("a Team Cloud's boxed browsers and the files a turn uploads", () => {
     expect(await plain.uploadPaths([{ file, name: null }], session, { command: "agent-browser", env: {} }), "unboxed, the file is given as it is").toEqual([file]);
     rmSync(work, { recursive: true, force: true });
   });
+});
+
+describe("a browser disabled in the bot profile", () => {
+  it.each(["global switch", "profile change", "revocation", "stale generation"])(
+    "rechecks a temporary browser on reconnect after %s", async reason => {
+      vi.mocked(browserEngineStatus).mockReturnValue({ kind: "ready", binaryPath: "fixture", version: "0.37.0", managed: false });
+      let granted = true;
+      const { host, cfg, bots, minted } = setup("agent-browser", { temporaryBrowser: owner => granted && owner.botId === "scout" });
+      const bot = Object.assign(bots[0], { browser: false, browserProfile: "guest" });
+      expect(host.browserEnabledForTurn(bot)).toBe(false);
+      const mounted = await host.browserIntegration(bot.id, "guest", turn);
+      const reconnect = { ...turn, reconnect: true as const };
+      expect((await host.browserIntegration(bot.id, "guest", reconnect))?.session).toBe(mounted?.session);
+      expect(minted).toHaveLength(1);
+      switch (reason) {
+        case "global switch": cfg.features!.browser = false; break;
+        case "profile change": bot.browserProfile = "work"; break;
+        case "revocation": granted = false; break;
+        case "stale generation": reconnect.generation = "replaced"; break;
+      }
+      await expect(host.browserIntegration(bot.id, "guest", reconnect)).rejects.toThrow("Browser access changed while connecting.");
+    },
+  );
 });

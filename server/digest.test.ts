@@ -29,6 +29,21 @@ const base = {
 };
 
 describe("buildTurnDigest", () => {
+  it("groups path-titled reads by engine identity and keeps commands separate", () => {
+    const read = (name: string, readTool: "read" | "read_file", ok: boolean) => {
+      const row = activity(name, ok);
+      return { ...row, tool: { ...row.tool!, readTool } };
+    };
+    const digest = buildTurnDigest({ ...base, memory: [], activities: [
+      read("File ../../my folder/a.md", "read_file", false), read("/dir/b", "read_file", true),
+      read("Read /dir/c d", "read", true), activity("cat /dir/e", true), activity("read value", true), activity("Edit", true),
+    ] });
+    expect(digest.tools).toEqual([
+      { name: "read_file", count: 2, failed: 1 }, { name: "shell", count: 2, failed: 0 },
+      { name: "read", count: 1, failed: 0 }, { name: "Edit", count: 1, failed: 0 },
+    ]);
+  });
+
   it("counts tool calls by name with failures, keeping one sample per tool", () => {
     const d = buildTurnDigest({
       ...base,

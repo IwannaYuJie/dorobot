@@ -79,6 +79,7 @@ export interface HandoffFilesDeps {
   withheld(child: Node, parent: Node): boolean;
   /** Removes a stored file this module put there and nothing came to use. */
   discard?(path: string): void;
+  prepareAttachments?(): Promise<void>;
   /** Conversations whose messages name this stored file (message-db.ts threadsReferencing): such a file is never removed here. */
   threadsReferencing?(name: string): readonly string[];
   /** The conversation's turns run in its own folder, so `inbox/...` paths read from there; otherwise paths are absolute. */
@@ -186,7 +187,7 @@ export function createHandoffFiles(deps: HandoffFilesDeps) {
         throw statusError(413, `files: these are ${sized(total(files))} together; one message carries at most ${megabytes(HANDOFF_BYTES_PER_MESSAGE)}. Nothing was sent.`);
       }
     } catch (error) {
-      drop(fresh);
+      await drop(fresh);
       throw error;
     }
     return { files, fresh };
@@ -194,7 +195,9 @@ export function createHandoffFiles(deps: HandoffFilesDeps) {
 
   /** Stored files a refused call left behind. One a hand-off still carries, or a message in any conversation names,
    * stays: another turn may have come to use the same bytes meanwhile. */
-  function drop(paths: readonly string[]): void {
+  async function drop(paths: readonly string[]): Promise<void> {
+    if (!paths.length) return;
+    try { await deps.prepareAttachments?.(); } catch { return; }
     const named = new Set(load().batches.flatMap((batch) => batch.files.map((passed) => passed.path)));
     for (const path of paths) {
       if (named.has(path)) continue;
@@ -407,7 +410,7 @@ export function createHandoffFiles(deps: HandoffFilesDeps) {
     const over = reserveDay(call.senderId, 0, bytes * call.recipients);
     if (over) {
       releaseDay(call.senderId, asked, 0);
-      drop(staged.fresh);
+      await drop(staged.fresh);
       return { status: 429, body: { error: over } };
     }
     let result: { status: number; body: Record<string, unknown> };
@@ -415,7 +418,7 @@ export function createHandoffFiles(deps: HandoffFilesDeps) {
       result = await call.send(staged.files);
     } catch (error) {
       releaseDay(call.senderId, count * call.recipients, bytes * call.recipients);
-      drop(staged.fresh);
+      await drop(staged.fresh);
       throw error;
     }
     const receipts = Array.isArray(result.body.receipts) ? result.body.receipts as Array<{ botId?: string; botName?: string; outcome?: string; requestId?: string; detail?: string }> : [];
@@ -426,7 +429,7 @@ export function createHandoffFiles(deps: HandoffFilesDeps) {
     const unused = Math.max(0, call.recipients - got.length);
     if (unused) releaseDay(call.senderId, count * unused, bytes * unused);
     save();
-    if (!got.length) drop(staged.fresh);
+    if (!got.length) await drop(staged.fresh);
     const names = staged.files.map((passed) => passed.name).join(", ");
     const open = missed.filter((receipt) => /^already sent\b/.test(receipt.detail ?? "")), elsewhere = missed.filter((receipt) => !open.includes(receipt));
     const said = [

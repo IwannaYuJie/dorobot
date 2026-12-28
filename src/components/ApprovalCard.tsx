@@ -83,14 +83,52 @@ const staleRoutineCard = (card: OptionCardData) => Boolean(card.routineRequest &
 export const titledCard = (card: OptionCardData | undefined) =>
   Boolean(card?.teamSetupRequest || card?.mcpRequest || card?.lendingLift || isSkillSwitchAction(card?.skillRequest?.action));
 
+export function reviewTitle(card: OptionCardData): string {
+  const deletion = card.teamSetupRequest?.deletion;
+  if (!deletion) return card.title;
+  return deletion.additional ? t("approval.deletion.batch", { count: deletion.additional.length + 1 })
+    : t("approval.deletion.single", { name: deletion.name });
+}
+
+function DeletionDetails({ request }: { request: NonNullable<OptionCardData["teamSetupRequest"]> }) {
+  const deletion = request.deletion!;
+  const targets = [deletion, ...(deletion.additional ?? [])];
+  const results = new Map(request.result?.bots.map(bot => [bot.id, bot]));
+  return (
+    <div className="mt-2 space-y-2 rounded-lg bg-inset px-3 py-2 text-[13px] leading-relaxed text-ink [overflow-wrap:anywhere]">
+      <p>{request.reason}</p>
+      <ol className="list-inside list-decimal">
+        {targets.map(target => {
+          const result = results.get(target.botId);
+          const error = result?.error ?? target.blocked;
+          return (
+            <li key={target.botId}>
+              <strong>@{target.name}</strong>
+              {targets.some(other => other.name === target.name && other.botId !== target.botId) && ` (${target.botId})`}
+              {result?.action === "deleted" && ` · ${t("approval.status.botDeleted")}`}
+              {error && <span className="text-warning"> · {result?.action === "deleted" ? error : t("approval.deletion.blocked", { reason: error })}</span>}
+            </li>
+          );
+        })}
+      </ol>
+      {!request.result && <p className="text-ink-secondary">{t("approval.deletion.impact")}</p>}
+    </div>
+  );
+}
+
 export function titledCardAction(card: OptionCardData): string {
   if (card.mcpRequest) return mcpRequestActionLabel(card.mcpRequest.action);
+  if (card.teamSetupRequest?.deletion?.additional) return t("approval.deletion.confirm", { count: card.teamSetupRequest.deletion.additional.length + 1 });
   if (card.teamSetupRequest) return t(card.teamSetupRequest.deletion ? "approval.action.deleteBot" : "approval.action.applySetup");
   return card.options[0] ?? t("approval.action.confirm");
 }
 
 export function approvalCardOutcome(card: OptionCardData): string | undefined {
   const isProposal = Boolean(card.routineRequest || card.skillRequest || card.profileRequest || card.modelRequest || titledCard(card));
+  const setup = card.teamSetupRequest;
+  if (setup?.deletion?.additional && setup.result?.bots.length) {
+    return t("approval.deletion.result", { done: setup.result.bots.filter(bot => bot.action === "deleted").length, count: setup.deletion.additional.length + 1 });
+  }
   if (card.expired === true || staleRoutineCard(card)) return t(isProposal || !card.tool ? "approval.status.expired" : "approval.status.timedOut");
   if (!card.answered) return undefined;
   if (card.undone === true) return t("approval.status.undone");
@@ -537,8 +575,8 @@ export function ApprovalCard({
       )}
     >
       <div className="flex items-baseline justify-between gap-3">
-        <div className="text-[15px] font-semibold text-ink">
-          {titled ? card.title : outbound ? outbound.headline : profileHeader ?? (
+        <div className="min-w-0 text-[15px] font-semibold text-ink [overflow-wrap:anywhere]">
+          {titled ? reviewTitle(card) : outbound ? outbound.headline : profileHeader ?? (
             <>
               {bot
                 ? t("approval.card.namedWantsTo", { name: bot.name, action: toolLabel(displayTool) })
@@ -550,7 +588,7 @@ export function ApprovalCard({
       </div>
       {outbound?.summary && <div className="mt-0.5 text-[13px] text-ink-secondary">{outbound.summary}</div>}
 
-      <pre
+      {card.teamSetupRequest?.deletion ? <DeletionDetails request={card.teamSetupRequest} /> : <pre
         tabIndex={0}
         aria-label={
           isRoutineRequest
@@ -564,7 +602,7 @@ export function ApprovalCard({
         className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-inset px-3 py-2 font-mono text-[13px] leading-relaxed text-ink"
       >
         {approvalDetailText(card)}
-      </pre>
+      </pre>}
 
       {card.skillRequest && <SkillRequestPreview request={card.skillRequest} />}
 

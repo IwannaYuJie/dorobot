@@ -60,6 +60,7 @@ function world(options: { live?: string[]; privateTo?: string; steers?: boolean;
       nodes.set(id, { ...parked, status: "queued", question: undefined });
       return true;
     },
+    questionRows: (threadId, ids) => rows(threadId).filter(row => !ids || ids.includes(row.id)),
     live: (_threadId, requestId) => (options.live ?? []).includes(requestId),
     unattended: (_botId, threadId) => (options.unattended ?? []).includes(threadId),
     answerLive: async (threadId, requestId, text) => { if (options.takesAnswers === false) return false; answeredLive.push({ threadId, requestId, text }); return true; },

@@ -15,7 +15,7 @@ import type { ComputerControl } from "../computer-control.ts";
 import { speakerOf, type PersonName } from "../replies.ts";
 import type { Coordinator } from "../coordinator.ts";
 import type { GroupUsageReader } from "../group-thread-usage.ts";
-import { readMessage, searchMessagesAsync } from "../message-db.ts";
+import { attachmentNameIndex, readMessage, searchMessagesAsync } from "../message-db.ts";
 import { MessageMediaLinks } from "../message-media-links.ts";
 import {
   listMessageFolder, MESSAGE_FILE_DOWNLOAD_MAX_BYTES, MESSAGE_FILE_MAX_BYTES, messageAttachmentName, messageFileDisposition, messageFileDownloadName, messageFolderEntryName,
@@ -476,12 +476,12 @@ export function createThreadRoutes(deps: ThreadRouteDeps): RouteHandler {
 
     // Not under /api/attachments/: that GET is open to clients. This path keeps the default admin scope.
     if (path === "/api/attachment-storage" && deps.keptAttachments) {
-      if (method === "GET") return json(res, 200, attachmentStorageUsage());
+      if (method === "GET") return json(res, 200, await attachmentStorageUsage());
       if (method === "POST") {
         // Until routines load their files are unknown, and a clear could take them.
         const kept = deps.keptAttachments();
         if (!kept) return json(res, 503, { error: "Routines are still loading. Try again in a moment." });
-        return json(res, 200, { ...clearAttachments(kept), ...attachmentStorageUsage() });
+        return json(res, 200, { ...clearAttachments(kept), ...await attachmentStorageUsage() });
       }
     }
 
@@ -490,6 +490,7 @@ export function createThreadRoutes(deps: ThreadRouteDeps): RouteHandler {
     if (m && method === "DELETE") {
       const name = m[1]!;
       if (!UPLOADED_NAME.test(name) || !deps.uploads.owns(auth, name)) return json(res, 404, { error: "no such attachment" });
+      await attachmentNameIndex.prepare();
       if (deps.attachmentInUse(name)) return json(res, 409, { ...userError("serverError.attachment.alreadyInMessage") });
       deleteAttachment(join(ATTACHMENTS_DIR, name));
       return json(res, 200, { ok: true });

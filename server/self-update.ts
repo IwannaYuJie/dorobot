@@ -1,3 +1,5 @@
+import { releaseBuild } from "../scripts/release-version.mjs";
+import { isNewerVersion } from "./update-check.ts";
 import { spawn } from "node:child_process";
 import { createHash, createPublicKey, verify as cryptoVerify } from "node:crypto";
 import {
@@ -65,12 +67,7 @@ export function parseDoroBuild(version: string, explicitBuild?: number, env: Nod
   }
   const fromEnv = Number(env.OMB_BUILD_NUMBER?.trim() ?? "");
   if (Number.isInteger(fromEnv) && fromEnv > 0) return fromEnv;
-  const match = /-doro\.(\d+)(?:$|[+-])/.exec(version.trim());
-  if (match) {
-    const parsed = Number(match[1]);
-    if (Number.isInteger(parsed) && parsed >= 0) return parsed;
-  }
-  return 0;
+  return releaseBuild(version);
 }
 
 export function computeDepsHash(dependencies: Record<string, string> | undefined): string {
@@ -403,6 +400,10 @@ export function createSelfUpdateService(options: SelfUpdateServiceOptions): Self
   const log = options.log ?? ((line: string) => console.log(`[self-update] ${line}`));
   const currentVersion = options.currentVersion;
   const currentBuild = parseDoroBuild(currentVersion, options.currentBuild, env);
+  const isUpdate = (manifest: SelfUpdateManifest) =>
+    currentVersion.includes("-doro.") && manifest.version.includes("-doro.")
+      ? manifest.build > currentBuild
+      : isNewerVersion(manifest.version, currentVersion);
   const stateDir = join(options.dataDir, "self-update");
   const lastResultPath = join(stateDir, "last-result.json");
   const feedOverridePath = join(stateDir, "feed-override.json");
@@ -464,7 +465,7 @@ export function createSelfUpdateService(options: SelfUpdateServiceOptions): Self
   function buildStatus(): SelfUpdateStatus {
     const busyBots = options.getBusyBots();
     const nodeCompatible = verifiedManifest ? isNodeVersionSupported(verifiedManifest.minNodeVersion) : true;
-    const available = Boolean(verifiedManifest && verifiedManifest.build > currentBuild && nodeCompatible);
+    const available = Boolean(verifiedManifest && isUpdate(verifiedManifest) && nodeCompatible);
     const lastResult = readLastResult();
     return {
       currentVersion,
@@ -553,7 +554,7 @@ export function createSelfUpdateService(options: SelfUpdateServiceOptions): Self
         }
 
         const nodeOk = isNodeVersionSupported(manifest.minNodeVersion);
-        if (manifest.build > currentBuild) {
+        if (isUpdate(manifest)) {
           if (!nodeOk) {
             phase = "error";
             errorMessage = `新版本 ${manifest.version} 需要 Node.js >= ${manifest.minNodeVersion}，当前运行版本为 ${process.versions.node}。`;
@@ -770,7 +771,7 @@ export function createSelfUpdateService(options: SelfUpdateServiceOptions): Self
       const triggerSwitch = async () => {
         if (waitingIdleCancel || disposed) {
           applyInFlight = false;
-          phase = verifiedManifest && verifiedManifest.build > currentBuild ? "available" : "idle";
+          phase = verifiedManifest && isUpdate(verifiedManifest) ? "available" : "idle";
           progress = undefined;
           emit();
           return;
@@ -800,7 +801,7 @@ export function createSelfUpdateService(options: SelfUpdateServiceOptions): Self
           if (waitingIdleCancel || disposed) {
             clearWaitingIdle();
             applyInFlight = false;
-            phase = verifiedManifest && verifiedManifest.build > currentBuild ? "available" : "idle";
+            phase = verifiedManifest && isUpdate(verifiedManifest) ? "available" : "idle";
             progress = undefined;
             emit();
             return;
@@ -826,7 +827,7 @@ export function createSelfUpdateService(options: SelfUpdateServiceOptions): Self
       applyInFlight = false;
       clearWaitingIdle();
       if (error instanceof SelfUpdateError && error.code === "cancelled") {
-        phase = verifiedManifest && verifiedManifest.build > currentBuild ? "available" : "idle";
+        phase = verifiedManifest && isUpdate(verifiedManifest) ? "available" : "idle";
         progress = undefined;
         errorMessage = undefined;
         emit();
@@ -871,10 +872,10 @@ export function createSelfUpdateService(options: SelfUpdateServiceOptions): Self
       throw new SelfUpdateError(409, "update_in_progress", "更新正在进行中，请稍候。");
     }
 
-    if (!verifiedManifest || verifiedManifest.build <= currentBuild) {
+    if (!verifiedManifest || !isUpdate(verifiedManifest)) {
       await check({ force: true });
     }
-    if (!verifiedManifest || verifiedManifest.build <= currentBuild) {
+    if (!verifiedManifest || !isUpdate(verifiedManifest)) {
       throw new SelfUpdateError(409, "no_update", "当前已是最新版本。");
     }
     if (!isNodeVersionSupported(verifiedManifest.minNodeVersion)) {
@@ -907,7 +908,7 @@ export function createSelfUpdateService(options: SelfUpdateServiceOptions): Self
       clearWaitingIdle();
       if (phase === "waiting-idle") {
         applyInFlight = false;
-        phase = verifiedManifest && verifiedManifest.build > currentBuild ? "available" : "idle";
+        phase = verifiedManifest && isUpdate(verifiedManifest) ? "available" : "idle";
         progress = undefined;
         errorMessage = undefined;
         return emit();

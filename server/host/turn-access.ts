@@ -4,7 +4,8 @@ import { z } from "zod";
 import { canUseMcpServer, type ToolScope } from "../../shared/tool-scope.ts";
 import { writeFileAtomic } from "../atomic.ts";
 import type { SendTurnInput } from "../contracts.ts";
-import { grantSchema, requireGrant, services, type GrantRequest } from "../temporary-tool-policy.ts";
+import { fileNames } from "../personal-tools.ts";
+import { customSelector, grantSchema, requireGrant, services, type GrantRequest } from "../temporary-tool-policy.ts";
 
 const permanent = grantSchema.omit({ ttl_minutes: true }).extend({ allow: z.array(grantSchema.shape.allow.element).max(256) });
 type Capability = z.infer<typeof permanent>;
@@ -48,7 +49,7 @@ export function setBotAccess(file: string, root: boolean, input: unknown) {
   if (action === "get") return table[id] ?? null;
   if (action === "set") {
     requireGrant(access, "Missing access");
-    checkTargets(access, exclusions(config));
+    checkTargets(access);
     table[id] = access;
   } else delete table[id];
   writeFileAtomic(file, JSON.stringify(config, null, 2) + "\n", { mode: 0o600 });
@@ -65,6 +66,14 @@ function expand(entry: string): string[] {
   }
 }
 
+function mergeTargets(layers: Capability[]) {
+  const targets = unique(layers.flatMap(layer => layer.targets ?? []));
+  const whole = new Set(layers.flatMap(layer =>
+    (layer.targets ?? []).filter(t => !layer.directories?.some(d => d.alias === t))));
+  const directories = layers.flatMap(layer => layer.directories ?? []).filter(d => targets.includes(d.alias) && !whole.has(d.alias));
+  return { targets, directories };
+}
+
 export function turnAccess(config: AccessConfig, context: {
   botId: string; chief: boolean; main: boolean; ownerRequest: boolean; routineId?: string;
   external?: boolean; webhook?: boolean; selfThread?: boolean; temporary?: Capability & { expiresAt: number }; now?: number;
@@ -79,9 +88,8 @@ export function turnAccess(config: AccessConfig, context: {
   const replaced = new Set(services(temp?.allow ?? []));
   const allow = unique([...permanent.flatMap(item => item.allow).filter(s => !s.startsWith("mcp:") || !replaced.has(s.split(":")[1])),
     ...temp?.allow ?? []]);
-  const excluded = exclusions(config);
-  const targets = unique(layers.flatMap(item => item.targets ?? [])).filter(t => !excluded.includes(t));
-  const directories = layers.flatMap(item => item.directories ?? []).filter(d => targets.includes(d.alias));
+  const excluded = root ? [] : exclusions(config);
+  const { targets, directories } = mergeTargets(layers);
   const scope: ToolScope | undefined = root ? undefined : { allow: unique(allow.flatMap(expand)) };
   return { root, allow, layers, targets, directories, scope, expiresAt: temp?.expiresAt, excluded, aliases: config.computer_aliases,
     email: config.owner_email, temporary: temp };
@@ -90,18 +98,16 @@ export type TurnAccess = ReturnType<typeof turnAccess>;
 
 const shared = (s: string) => s === "shared_computer" || s === "mcp:agents:shared_computer";
 
-export function serviceTargets(access: TurnAccess, service: string) {
+export function serviceTargets(access: TurnAccess, service: string, selector?: string) {
   const matches = (layer: Capability) => service === "shared_computer"
-    ? layer.allow.some(shared) : services(layer.allow).includes(service);
+    ? layer.allow.some(shared) : selector ? layer.allow.includes(selector) || layer.allow.includes("mcp:" + service + ":*")
+      : services(layer.allow).includes(service);
   const layers = access.temporary && matches(access.temporary) ? [access.temporary] : access.layers.filter(matches);
-  const targets = unique(layers.flatMap(layer => layer.targets ?? [])).filter(t => !access.excluded.includes(t));
-  const directories = layers.flatMap(layer => layer.directories ?? []).filter(d => targets.includes(d.alias));
-  return { targets, directories };
+  return mergeTargets(layers);
 }
 
-function checkTargets(child: Capability, excluded: string[]) {
+function checkTargets(child: Capability) {
   const targets = child.targets ?? [];
-  requireGrant(!targets.some(t => excluded.includes(t)), "Excluded target");
   requireGrant(!child.allow.some(shared) || targets.length, "Missing targets");
   requireGrant(child.directories?.every(d => targets.includes(d.alias)) ?? true, "Directory target missing");
 }
@@ -111,23 +117,31 @@ export function canDelegate(access: TurnAccess) {
 }
 
 export function checkChild(parent: TurnAccess, child: GrantRequest, now = Date.now()) {
-  checkTargets(child, parent.excluded);
+  checkTargets(child);
   if (parent.root) return;
   requireGrant(canDelegate(parent), "Delegation unavailable");
   requireGrant(child.allow.every(s => parent.allow.includes(s) ||
     (s.startsWith("mcp:") && parent.allow.includes(s.slice(0, s.lastIndexOf(":")) + ":*"))), "Tool outside parent scope");
-  const requested = services(child.allow);
+  const requested = child.allow.filter(customSelector);
   if (child.allow.some(shared)) requested.push("shared_computer");
-  for (const service of requested.length ? requested : [undefined]) {
-    const { targets, directories } = service ? serviceTargets(parent, service) : parent;
-    requireGrant(child.targets?.every(t => targets.includes(t) ||
-      (service === "shared_computer" && Object.hasOwn(parent.aliases ?? {}, t) && targets.includes(parent.aliases![t]))) ?? true,
-      "Target outside parent scope");
-    for (const d of child.directories ?? []) {
-      const path = /^[A-Za-z]:/.test(d.root) ? win32 : posix;
-      requireGrant(directories.some(p => {
-        const relative = path.relative(p.root, d.root);
-        return d.alias === p.alias && !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep);
+  for (const selector of requested.length ? requested : [undefined]) {
+    const [, service = selector, tool] = selector?.split(":") ?? [];
+    const file = service === "vps" && (tool === "*" || fileNames.has(tool));
+    const { targets, directories } = service ? serviceTargets(parent, service, selector) : parent;
+    for (const target of child.targets ?? []) {
+      const matchesTarget = (t: string) => t === target || (service === "shared_computer" &&
+        (parent.aliases?.[target] === t || parent.aliases?.[t] === target));
+      requireGrant(targets.some(matchesTarget),
+        parent.excluded.includes(target) ? "Excluded target" : "Target outside parent scope");
+      const requestedRoot = child.directories?.find(d => d.alias === target)?.root;
+      if (!file && !requestedRoot) continue;
+      const roots = directories.filter(p => matchesTarget(p.alias));
+      if (!roots.length) continue;
+      requireGrant(requestedRoot && roots.some(p => {
+        const path = /^[A-Za-z]:/.test(p.root) ? win32 : posix;
+        if (!path.isAbsolute(requestedRoot) || (path === win32 && !/^[A-Za-z]:/.test(requestedRoot))) return false;
+        const relative = path.relative(p.root, requestedRoot);
+        return !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep);
       }), "Directory outside parent scope");
     }
   }
@@ -136,11 +150,11 @@ export function checkChild(parent: TurnAccess, child: GrantRequest, now = Date.n
 }
 
 export function computerAllowed(access: TurnAccess, device: { id: string; name: string }) {
-  if ([device.id, device.name].some(t => access.excluded.includes(t))) return false;
   if (access.root) return true;
   const { targets } = serviceTargets(access, "shared_computer");
-  return access.allow.some(shared) &&
-    [device.id, device.name, access.aliases?.[device.id]].some(t => t && targets?.includes(t));
+  const alias = access.aliases?.[device.id];
+  if (targets.includes(device.id) || (alias && targets.includes(alias))) return true;
+  return !access.excluded.includes(device.id) && targets.includes(device.name);
 }
 
 export function mailAllowed(access: TurnAccess, body: { method?: unknown; params?: { name?: unknown; arguments?: Record<string, unknown> } }) {

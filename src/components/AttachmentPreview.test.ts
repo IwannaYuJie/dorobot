@@ -416,3 +416,99 @@ describe("image preview wheel", () => {
     }
   });
 });
+
+describe("image preview background taps", () => {
+  async function open(zoomed = false) {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const onClose = vi.fn();
+    const image = { src: "/first.png", name: "first.png", downloadUrl: "/first.png" };
+    const images = [image, { src: "/next.png", name: "next.png" }];
+    await act(async () => {
+      root.render(createElement(AttachmentPreviewDialog, { image, images, onClose }));
+    });
+    const dialog = document.querySelector<HTMLElement>("[role=dialog]")!;
+    const picture = dialog.querySelector("img")!;
+    const stage = picture.parentElement!;
+    if (zoomed) {
+      await act(async () => { picture.dispatchEvent(new WheelEvent("wheel", { deltaY: -150, bubbles: true })); });
+      expect(picture.style.transform).toContain("scale(");
+    }
+    return { onClose, picture, stage, header: dialog.querySelector("header")!, overlay: dialog.parentElement!,
+      dispose() { act(() => root.unmount()); container.remove(); } };
+  }
+
+  function pointer(target: Element, type: string, x = 20, id = 1) {
+    target.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, pointerType: "touch", isPrimary: id === 1, pointerId: id, button: 0, clientX: x, clientY: 30,
+    }));
+  }
+
+  it("adds the top inset to the existing desktop header padding", async () => {
+    const ui = await open();
+    try {
+      expect(ui.header.className).toContain("pt-[calc(0.75rem+env(safe-area-inset-top,0px))]");
+      expect(ui.overlay.className).toContain("sm:p-6");
+      expect(ui.overlay.className).toContain("max-sm:touch:p-0");
+    } finally { ui.dispose(); }
+  });
+
+  for (const zoomed of [false, true]) {
+    describe(zoomed ? "zoomed" : "fitted", () => {
+      it("dismisses on release over the empty stage", async () => {
+        const ui = await open(zoomed);
+        try {
+          pointer(ui.stage, "pointerdown");
+          expect(ui.onClose).not.toHaveBeenCalled();
+          pointer(ui.stage, "pointerup", 22);
+          expect(ui.onClose).toHaveBeenCalledOnce();
+        } finally { ui.dispose(); }
+      });
+
+      it("ignores the image, toolbar, navigation and releases on the image", async () => {
+        const ui = await open(zoomed);
+        try {
+          for (const target of [ui.picture, ui.header, ui.header.querySelector("a")!, ui.stage.querySelector("button")!]) {
+            pointer(target, "pointerdown");
+            pointer(target, "pointerup");
+          }
+          pointer(ui.stage, "pointerdown");
+          pointer(ui.picture, "pointerup");
+          expect(ui.onClose).not.toHaveBeenCalled();
+        } finally { ui.dispose(); }
+      });
+
+      it("ignores a drag even if it returns to its starting point", async () => {
+        const ui = await open(zoomed);
+        try {
+          for (const target of [ui.stage, ui.picture, ui.overlay]) {
+            pointer(target, "pointerdown");
+            pointer(target, "pointermove", 90);
+            pointer(ui.stage, "pointerup");
+          }
+          pointer(ui.stage, "pointerdown");
+          pointer(ui.stage, "pointerup", 90);
+          expect(ui.onClose).not.toHaveBeenCalled();
+        } finally { ui.dispose(); }
+      });
+
+      it("discards multi-touch and cancelled gestures without blocking the next tap", async () => {
+        const ui = await open(zoomed);
+        try {
+          pointer(ui.stage, "pointerdown");
+          pointer(ui.picture, "pointerdown", 90, 2);
+          pointer(ui.picture, "pointerup", 95, 2);
+          pointer(ui.stage, "pointerup");
+          pointer(ui.stage, "pointerdown");
+          pointer(ui.stage, "pointercancel");
+          pointer(ui.stage, "pointerup");
+          expect(ui.onClose).not.toHaveBeenCalled();
+          pointer(ui.overlay, "pointerdown");
+          pointer(ui.overlay, "pointerup");
+          expect(ui.onClose).toHaveBeenCalledOnce();
+        } finally { ui.dispose(); }
+      });
+    });
+  }
+});

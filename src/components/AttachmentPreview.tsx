@@ -202,6 +202,12 @@ export function AttachmentPreviewDialog({
   const msgBookmarks = useMessageBookmarks(target?.message.threadId, target?.message.messageId);
   const existingBookmark = findMediaBookmark(msgBookmarks, target?.ref);
   const zoom = usePreviewZoom();
+  const tap = useRef<{ pointerId: number; clientX: number; clientY: number } | null>(null);
+  const isBackground = (target: EventTarget) => target === zoom.overlay.current || target === zoom.stage.current;
+  const stillTapping = (event: React.PointerEvent) => {
+    const start = tap.current;
+    return start?.pointerId === event.pointerId && Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) <= 6;
+  };
   useLayoutEffect(() => zoom.reset(), [current.src, zoom.reset]);
 
   useLayoutEffect(() => {
@@ -270,8 +276,18 @@ export function AttachmentPreviewDialog({
   return createPortal(
     <div
       ref={zoom.overlay}
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-3 backdrop-blur-sm sm:p-6"
-      onMouseDown={(event) => event.target === event.currentTarget && onClose()}
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-3 backdrop-blur-sm sm:p-6 max-sm:touch:p-0"
+      onPointerDownCapture={({ target, isPrimary, button, pointerId, clientX, clientY }) => {
+        tap.current = isPrimary && button === 0 && isBackground(target) ? { pointerId, clientX, clientY } : null;
+      }}
+      onPointerMove={(event) => { if (!stillTapping(event)) tap.current = null; }}
+      onPointerCancel={() => { tap.current = null; }}
+      onPointerUp={(event) => {
+        const tapped = stillTapping(event);
+        tap.current = null;
+        // Touch pointers implicitly capture the press target even when released over another element.
+        if (tapped && isBackground(document.elementFromPoint(event.clientX, event.clientY) ?? event.target)) onClose();
+      }}
     >
       <div
         ref={dialogRef}
@@ -279,9 +295,9 @@ export function AttachmentPreviewDialog({
         aria-modal="true"
         aria-label={t("attach.previewAria", { name: current.name })}
         tabIndex={-1}
-        className="animate-pop-in flex h-full max-h-[900px] w-full max-w-[1200px] flex-col overflow-hidden rounded-2xl border border-white/15 bg-black/70 shadow-2xl outline-none"
+        className="animate-pop-in flex h-full max-h-[900px] w-full max-w-[1200px] flex-col overflow-hidden rounded-2xl border border-white/15 bg-black/70 shadow-2xl outline-none max-sm:touch:max-h-none max-sm:touch:rounded-none max-sm:touch:border-0"
       >
-        <header className="flex shrink-0 items-center justify-between gap-4 border-b border-white/10 bg-black/45 px-4 py-3">
+        <header className="flex shrink-0 items-center justify-between gap-4 border-b border-white/10 bg-black/45 px-4 pb-3 pt-[calc(0.75rem+env(safe-area-inset-top,0px))] max-sm:touch:bg-black">
           <div className="min-w-0">
             <div className="truncate text-[13px] font-medium text-white">{current.name}</div>
             <div className="text-[11px] text-white/50">

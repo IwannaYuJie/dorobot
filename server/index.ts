@@ -35,6 +35,7 @@ import { busyThreads } from "./thread-lookup.ts";
 import { SharedComputerControl } from "./shared-computer-control.ts";
 import { captureVerbatimRequest, verbatimUpload } from "./runtime/verbatim-request.ts";
 import { turnAccess, readAccess, setBotAccess, selectIntegrations, computerAllowed, mailAllowed, type TurnAccess } from "./host/turn-access.ts";
+import { services } from "./temporary-tool-policy.ts";
 import { createTemporaryToolGrants, grantSchema, GRANT_PATH } from "./temporary-tool-grant.ts";
 import { inputDevice, takeGrantInput } from "./typed-sends.ts";
 import { STATUS_REPLY_TIMEOUT_MS } from "./runtime/status-reply.ts"; import { createCoordinator, type ComposedTurn, type CoordinateBotsCall, type Coordinator, type HandoffOpener, type HandoffOptions, type HandoffView, type HostTurnResult } from "./coordinator.ts";
@@ -1131,6 +1132,7 @@ function sharedComputerPrincipalDecision(capability: LendingTurn): { principal: 
 
 function managementBlocked(turn: LendingTurn) {
   if (heartbeat(turn)) return true;
+  if (accessByGeneration.get(turn.generation)?.root) return false;
   const own = singleOwner();
   if (!own) return false;
   const request = directRequestOwners.get(turn.threadId);
@@ -2534,13 +2536,16 @@ function requestedTaskBot(botId: string, rawThreadId: unknown): BotRecord {
 async function interruptDirectThread(botId: string, threadId: string, cause?: string): Promise<void> {
   if (store.taskByThread(botId, threadId)?.activity === "parked.computer") store.setTaskActivity(botId, threadId, "idle");
   const requestOwner = directRequestOwners.get(threadId);
-  if (requestOwner) {
-    requestOwner.stopped = true;
+  if (requestOwner) requestOwner.stopped = true;
+  stopParkedCards(threadId);
+  coordinator.stopAwaitingDirect(threadId, cause);
+  const node = requestOwner?.device && coordinator.node(requestOwner.device.nodeId);
+  const retained = node?.threadId === threadId && node.botId === botId && node.origin?.kind === "user" &&
+    node.status === "waiting" && coordinator.hasPendingChildren(node);
+  if (requestOwner && !retained) {
     if (scopedOwner() && requestOwner.device) contexts.stop(requestOwner.device.nodeId);
     if (requestOwner.messageId) store.patchMessage(threadId, requestOwner.messageId, { requestCancelled: true });
   }
-  stopParkedCards(threadId);
-  coordinator.stopAwaitingDirect(threadId, cause);
   const owner = botForThread(botId, threadId);
   const generation = directTurnGenerationByThread.get(threadId);
   cancelDirectTurnDispatch(botId, threadId);
@@ -2677,9 +2682,9 @@ function cancelDirectTurnDispatch(botId: string, expectedThreadId?: string): Dir
 
 const {
   browserRuntime, browserLive, usedBrowserSessions, browserSweep, temporaryBrowserSessions,
-  currentBrowserSession, forgetTemporaryBrowser, myChromeAvailable, usesMyChrome, lentChromeSummary, browserSessionSpec, browserIntegration,
+  currentBrowserSession, forgetTemporaryBrowser, myChromeAvailable, usesMyChrome, lentChromeSummary, browserSessionSpec, browserIntegration, browserEnabledForTurn,
   browserReady, currentBrowserSpec, loginInput, browserSystemPrompt, closeBrowser, browserEngineSwitched, eraseDeletedBrowser, engineSummary, browserSessionsOf, signedInSitesTarget, uploadPaths, eraseAudienceBrowsers,
-} = createBrowserHost({ cfg, language: appLanguage, store: () => store, turnResources, activeInternalGenerationByThread, mintInternalCapability, DESKTOP_MANAGED, CLOUD_HOME, HOSTED_WORKSPACE, PORT, engineMemory, audienceOf: teamHost.browserAudience, ...(CLOUD_TEAM ? { browserBox: (fd: number, ro: readonly string[]) => botBox.browserBox(fd, ro) } : {}), personalBlocked: heartbeat, lendRefusal: (turn) => heartbeat(turn) ? "unproven" : cloudLendingRefusal({ botId: store.botByThread(turn.threadId)?.id ?? "", threadId: turn.threadId, generation: turn.generation }), device: () => deviceLinks.route(CLOUD_HOME_LENDER) ?? sharedComputers.internetAway(CLOUD_HOME_LENDER) ?? { unshared: true as const }, lentChrome: CLOUD_PERSONAL ? { route: () => deviceLinks.chromeRoute(CLOUD_HOME_LENDER), lender: () => sharedComputers.chromeLender(CLOUD_HOME_LENDER) } : undefined });
+} = createBrowserHost({ cfg, temporaryBrowser: browserAccessForTurn, language: appLanguage, store: () => store, turnResources, activeInternalGenerationByThread, mintInternalCapability, DESKTOP_MANAGED, CLOUD_HOME, HOSTED_WORKSPACE, PORT, engineMemory, audienceOf: teamHost.browserAudience, ...(CLOUD_TEAM ? { browserBox: (fd: number, ro: readonly string[]) => botBox.browserBox(fd, ro) } : {}), personalBlocked: heartbeat, lendRefusal: (turn) => heartbeat(turn) ? "unproven" : cloudLendingRefusal({ botId: store.botByThread(turn.threadId)?.id ?? "", threadId: turn.threadId, generation: turn.generation }), device: () => deviceLinks.route(CLOUD_HOME_LENDER) ?? sharedComputers.internetAway(CLOUD_HOME_LENDER) ?? { unshared: true as const }, lentChrome: CLOUD_PERSONAL ? { route: () => deviceLinks.chromeRoute(CLOUD_HOME_LENDER), lender: () => sharedComputers.chromeLender(CLOUD_HOME_LENDER) } : undefined });
 
 const dataSheets = new DataSheetRegistry({
   broadcast: (frame) => broadcast({ ...frame }),
@@ -3094,6 +3099,11 @@ const store = new Store(
 );
 const accessFile = join(DATA_DIR, "turn-access.json");
 const accessByGeneration = new Map<string, TurnAccess>();
+function browserAccessForTurn(turn: { botId: string; threadId: string; generation: string }) {
+  const access = accessByGeneration.get(turn.generation);
+  return !!access && (access.root || access.layers.some(layer => layer !== access.temporary && layer.allow.includes("browser")) ||
+    temporaryGrants.browserGranted(turn));
+}
 const temporaryGrants = createTemporaryToolGrants({
   access: turn => accessByGeneration.get(turn.generation),
   validRoot: (id, child) => {
@@ -3106,7 +3116,7 @@ const temporaryGrants = createTemporaryToolGrants({
     return !!ownerTasks.restore(node, own, admins, readMessage);
   },
   store, bot: id => store.bot(id), node: id => coordinator.node(id),
-  mounted: bot => withoutPendingSignIn(mcpServersHost.mounted(bot), mcpOAuth), personal: name => teamConnections.personMcp().includes(name),
+  mounted: bot => withoutPendingSignIn(mcpServersHost.mounted({ ...bot, mcpServers: undefined }), mcpOAuth), personal: name => teamConnections.personMcp().includes(name),
   supported: (bot, threadId) => {
     const selection = threadId ? store.taskByThread(bot.id, threadId)?.modelSelection ?? bot.modelSelection : bot.modelSelection;
     const engine = registry.get(selection.instanceId);
@@ -3191,6 +3201,7 @@ const phones = createPhones({
     return sharedComputerPrincipal(turn) === OWN_SERVER_LENDER;
   },
   managementBlocked: turn => {
+    if (accessByGeneration.get(turn.generation)?.root) return false;
     const request = directRequestOwners.get(turn.threadId);
     if (request?.generation === turn.generation && request.device?.local && !heartbeat(turn) && !mainWindow(turn.threadId)) return false;
     return !managementSource(request?.device) || managementBlocked(turn);
@@ -4259,7 +4270,10 @@ function recoveredRequest(node: HandoffView, composed: ComposedTurn) {
   const source = resumeSource(node, composed, composed.turn === "answered" ? store.activePath(node.threadId) : [], p => !!p && admins.has(p), cloudCardAnswerer);
   if (source === "unknown") console.info(`[owner-tasks] task=${node.id} source=${composed.turn} decision=deny reason=unverified-continuation attempt=${node.executions}`);
   const unknown = { deviceSource: "unknown" as const, origin: origin.kind === "user" ? { kind: "user" as const, request: origin.request } : OUTSIDE };
-  if (!root || source === "unknown" || proactiveWork(node, root) || (previous?.stopped && previous.device?.nodeId === node.id)) return unknown;
+  if (!root || source === "unknown" || proactiveWork(node, root)) return unknown;
+  const stopped = previous?.stopped && !(previous.device?.nodeId === node.id && source === "resume" &&
+    root.origin?.kind === "user" && !contexts.inactive(node.id));
+  if (stopped && previous.device?.nodeId === node.id) return unknown;
   if (node.parentId) return { deviceSource: source, origin };
   const active = routineForRoot(node);
   if (active && active.triggerSource !== "webhook" && active.triggerSource !== "api" && root.origin?.kind === "outside") {
@@ -4273,7 +4287,7 @@ function recoveredRequest(node: HandoffView, composed: ComposedTurn) {
   }
   // A live request can identify its own reply without proving access to a device.
   if (!proof && !node.routineRunId && source === "resume" && current?.device?.nodeId === node.id) return { ...unknown, requestMessageId: current.messageId };
-  if (!proof || (previous?.stopped && previous.messageId === proof.messageId)) return unknown;
+  if (!proof || (stopped && previous.messageId === proof.messageId)) return unknown;
   return { deviceSource: source, requestMessageId: proof.messageId, origin: root.origin };
 }
 
@@ -4326,12 +4340,14 @@ const askCards = createAskCards({ store, confirm: (bot, node, question) =>
   confirmWithChief(bot, node.threadId, `needs-input-${node.id}-${node.executions}`, question, { answers: node.id })?.threadId, node: (id) => coordinator.node(id), delegatorOf, notify, answerCard: respondToCard, answerNode: (id, text) => coordinator.answerNode(id, text),
   answeredIn: (threadId, requestId) => automationReports.answeredIn(teamMessages.inbox.answeredIn(threadId, requestId), requestId), live: (threadId, requestId) => askMessageByRequest.has(`${threadId}:${requestId}`),
   copiedInto: (inboxThreadId, botId, threadId) => Boolean(CLOUD_TEAM) && teamMessages.inbox.isHomeOf(inboxThreadId, teamOwners.routing.askedPerson(botId, threadId)) });
-const questionRouting = createQuestionRouting({ store, beforeAddition: temporaryGrants.beforeAddition, handedInUnproven, active: () => coordinator.active(), node: (id) => coordinator.node(id), parkedFor: (botId) => coordinator.parkedFor(botId), answerNode: (id, text, by) => coordinator.answerNode(id, text, by), live: (threadId, requestId) => askMessageByRequest.has(`${threadId}:${requestId}`),
+const questionRouting = createQuestionRouting({ store,
+  questionRows: (threadId, ids) => store.messagesById(threadId, ids ?? Array.from(askMessageByRequest).flatMap(([key, id]) => key.startsWith(`${threadId}:`) ? [id] : [])),
+  beforeAddition: temporaryGrants.beforeAddition, handedInUnproven, active: () => coordinator.active(), node: (id) => coordinator.node(id), parkedFor: (botId) => coordinator.parkedFor(botId), answerNode: (id, text, by) => coordinator.answerNode(id, text, by), live: (threadId, requestId) => askMessageByRequest.has(`${threadId}:${requestId}`),
   unattended: (botId, threadId) => teammatePrompts.unattendedWork(botId, threadId),
   answerLive: async (threadId, requestId, text) => await answerRequest(threadId, botForThread(store.botByThread(threadId)?.id ?? "", threadId)?.modelSelection.instanceId ?? "", requestId, "answer", text) === "answered", settleSignIns: (node) => signInSettle.answeredElsewhere(node),
   keptPrivate: (node, requester) => keptPrivate({ child: teamHost.privateTo(node.threadId), parent: teamHost.privateTo(requester.threadId) }),
   steer: async (threadId, text) => canSteerThread(threadId) && (await steerThread(threadId, text)) !== "refused", mayReach: outsideLineage.mayReach });
-const handoffFiles = createHandoffFiles({ dataDir: DATA_DIR, attachmentsDir: ATTACHMENTS_DIR, botName: (id) => store.bot(id)?.name, node: (id) => coordinator.node(id), children: (id) => coordinator.children(id), discard: deleteAttachment, threadsReferencing, changes: (listener) => store.onChange(listener), log: (line) => console.error(line),
+const handoffFiles = createHandoffFiles({ dataDir: DATA_DIR, attachmentsDir: ATTACHMENTS_DIR, botName: (id) => store.bot(id)?.name, node: (id) => coordinator.node(id), children: (id) => coordinator.children(id), discard: deleteAttachment, prepareAttachments: attachmentNameIndex.prepare, threadsReferencing, changes: (listener) => store.onChange(listener), log: (line) => console.error(line),
   worksInOwnFolder: (botId, threadId) => turnsRunInOwnFolder(botId, threadId, store.taskByThread(botId, threadId)?.cwd, store.bot(botId)?.cwd, Boolean(store.groupByThread(threadId))), vmHome: (botId) => localVmMode(cfg) === "per-bot" ? perBotLocalVmTarget(botId).workspaceDir : null, withheld: (child, parent) => Boolean(roomHandoffProblem(child, parent)) || keptPrivate({ child: teamHost.privateTo(child.threadId), parent: teamHost.privateTo(parent.threadId) }) });
 const coordinateBotsRoutes = createCoordinateBotsRoutes({ handoffFiles });
 const handoffTicks = createHandoffTicks(), coordinator: Coordinator = createCoordinator({
@@ -4428,6 +4444,9 @@ const handoffTicks = createHandoffTicks(), coordinator: Coordinator = createCoor
       }
     },
     run: handoffFiles.around(async (node, resumed, signal, composed: ComposedTurn) => {
+      const reading = store.prepareDispatch(node.threadId, signal);
+      if (reading) await reading;
+      signal.throwIfAborted();
       const group = node.groupId ? store.group(node.groupId) : undefined;
       const bot = store.bot(node.botId)!; if (node.answeredBy) askCards.decided(node, (node.answeredBy.kind === "bot" ? store.bot(node.answeredBy.botId)?.name : undefined) ?? bot.name);
       if (!node.parentId && !group && !resumed) return runRootTurn(node, bot, signal, composed);
@@ -6913,7 +6932,7 @@ bus.subscribe((event: RuntimeEvent) => {
         const message = pushMessage({
           role: "bot",
           kind: "activity",
-          tool: { name, spoken: narrateTool(name) ?? undefined, ...(event.step ? { step: event.step } : {}), summary: event.summary, input: event.input === undefined ? undefined : scrubHeldSecrets(event.input), itemId: event.itemId ?? event.eventId, ...teamConnections.toolWhose(event.threadId, activeInternalGenerationByThread.get(event.threadId), name, event.input) },
+          tool: { name, spoken: narrateTool(name) ?? undefined, ...(event.step ? { step: event.step } : {}), ...(event.readTool && { readTool: event.readTool }), summary: event.summary, input: event.input === undefined ? undefined : scrubHeldSecrets(event.input), itemId: event.itemId ?? event.eventId, ...teamConnections.toolWhose(event.threadId, activeInternalGenerationByThread.get(event.threadId), name, event.input) },
           turnId: liveTurnId,
         });
         if (event.itemId) toolMessageByItem.set(`${event.threadId}:${event.itemId}`, message.id);
@@ -8704,7 +8723,8 @@ async function beginTurn(
       }
       // User MCP servers' tools are never pre-allowed: every call rides the normal permission flow.
       if ((access.root || access.allow.some(s => s.startsWith("mcp:"))) && instance.adapter.capabilities.customMcp === true && !proactive.fence.confines(threadId) && !botApiThread(threadId)) {
-        const custom = await mcpServersHost.prepare(bot).then(() => teamConnections.turnMcp(bot, threadId, dispatchClaimId));
+        const selected = { ...bot, toolScope, mcpServers: access.root ? undefined : services(access.allow) };
+        const custom = await mcpServersHost.prepare(selected).then(() => teamConnections.turnMcp(selected, threadId, dispatchClaimId));
         for (const name of Object.keys(custom)) if (!canUseMcpServer(toolScope, name) || temporary?.custom[name]) delete custom[name];
         await temporaryGrants.scopeTargets({ botId, threadId, generation: dispatchClaimId }, access, custom);
         attachCustomMcp(integrations, { ...custom, ...(access.root ? lentMcp.mounts(bot, { botId: bot.id, threadId, generation: dispatchClaimId }) : {}), ...temporary?.custom }, cfg, { botId: bot.id, threadId }, teamConnections.mcpServerApps(bot, { servers: custom, bridged: Boolean(integrations.composio), blocked: (slug) => managedPolicy.appsConnectRefusal([slug]) }));
@@ -9083,7 +9103,8 @@ async function beginTurn(
       const mountedComputer = surfaceOfComputerKind(computerKind);
       if (
         liveBot && !(proactiveDevice && usesMyChrome(liveBot.browserProfile)) &&
-        (access.root ? plan.browser && liveBot.browser !== false : access.allow.includes("browser")) &&
+        (access.root || access.allow.includes("browser")) &&
+        browserEnabledForTurn(liveBot, { threadId, generation: dispatchClaimId }) &&
         builtInBrowserEnabled(cfg) &&
         instance.adapter.capabilities.browserMcp === true
       ) {
@@ -9891,7 +9912,9 @@ async function deleteBotWithLifecycle(botId: string, revalidate: () => void = ()
         }
 
         const vpsInventory = await vps.listManagedVpsComputers(vpsConfigForBot(cfg, bot), managedVpsOwners());
-        // A server that cannot answer never keeps the bot: it is deleted, and the answer says what may be left there.
+        if (setupRequest && vpsInventory.configured && !vpsInventory.available) {
+          return deletionResponse(409, { error: "Computer provider unavailable. Cannot verify or remove this bot's computer." });
+        }
         const vpsLeftOn = vpsInventory.configured && !vpsInventory.available ? vpsSshAliasForBot(cfg, bot) : null;
         const ownedVpsComputers = vpsInventory.instances.filter((instance) => instance.ownerBotId === bot.id);
 
@@ -13747,7 +13770,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       return json(res, 503, { error: "DoroBot sign-in is unavailable." });
     }
     // A member reaches a restricted bot, its threads, rooms, routines and files exactly as an id that does not exist.
-    const viewer = viewerFor(auth), visible = visibleTo(viewer);
+    const viewer = viewerFor(auth);
+    if (path.startsWith("/api/attachments/") && pathSubject(path)?.kind === "attachment" &&
+        (!visibleTo(viewer).everything || (auth.kind === "session" && auth.threadScope))) await attachmentNameIndex.prepare();
+    const visible = visibleTo(viewer);
     const subject = visible.everything ? null : pathSubject(path);
     const hidden = subject && !subjectVisible(subject, visible) ? notFoundFor(subject) : hiddenThreadRefusal(req, path, url.searchParams, visible, (botId) => store.bot(botId)?.threadId);
     if (hidden) {
@@ -14161,11 +14187,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (method === "POST" && path === "/api/internal/browser/mcp") {
         const body = await readInternalBody();
         const bot = store.bot(internalCapability.botId);
-        if (!bot || bot.browser === false || bot.computer === "off" || !builtInBrowserEnabled(cfg)) {
+        if (!bot || !browserEnabledForTurn(bot, internalCapability) || (bot.computer === "off" && !browserAccessForTurn(internalCapability)) || !builtInBrowserEnabled(cfg)) {
           return json(res, 403, { error: "browser tools are not enabled for this bot" });
         }
         if (heartbeat(internalCapability) && usesMyChrome(bot.browserProfile)) return json(res, 403, { error: "This turn cannot use personal Chrome." });
-        const browser = await browserIntegration(bot.id, bot.browserProfile, undefined, teamHost.browserAudience(internalCapability.threadId));
+        const browser = await browserIntegration(bot.id, bot.browserProfile, {
+          threadId: internalCapability.threadId, generation: internalCapability.generation, reconnect: true,
+        });
         if (!browser || browser.session !== internalCapability.browserSession) {
           return json(res, 409, { error: "this browser profile changed; start a new turn" });
         }
@@ -14188,7 +14216,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const result = await browserRuntime.agentRpc(browser.session, browser.spec, body.method, params, () => {
           requireActiveInternalCapability();
           const current = store.bot(bot.id);
-          if (!current || current.browser === false || current.computer === "off" || !builtInBrowserEnabled(cfg) ||
+          if (!current || !browserEnabledForTurn(current, internalCapability) || (current.computer === "off" && !browserAccessForTurn(internalCapability)) || !builtInBrowserEnabled(cfg) ||
               currentBrowserSession(current.id, current.browserProfile, teamHost.browserAudience(internalCapability.threadId)) !== browser.session) {
             throw Object.assign(new Error("Browser access changed while connecting."), { status: 409 });
           }
@@ -14268,9 +14296,6 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (!parsed.success) return json(res, 400, { error: "Invalid shared computer operation" });
         const device = sharedComputers.list(sharedComputerPrincipal(internalCapability)).find(d => d.id === parsed.data.computer_id);
         if (!currentAccess || !computerAllowed(currentAccess, device ?? { id: parsed.data.computer_id, name: "" }) || (!device && !currentAccess.root)) return json(res, 403, { error: "Computer outside turn access" });
-        if (currentAccess.root && ["computer_tools", "computer_call"].includes(parsed.data.action) && store.bot(internalCapability.botId)?.computer === "off") {
-          return json(res, 403, { error: "This bot has no computer. Change its Computer setting to use a shared computer's apps and screen." });
-        }
         const { principal, reason } = sharedComputerPrincipalDecision(internalCapability);
         const ownRefusal = ownServerSharedComputersPostRefusal({ cloudHome: Boolean(CLOUD_HOME), own: ownHome.ownServer(), principal, ownerComputersOnline: sharedComputers.status(OWN_SERVER_LENDER).length > 0 });
         const why = (CLOUD_TEAM ? managedPolicy.computerRefusal("thisComputer") : null) ?? (CLOUD_HOME && !principal ? cloudLendingRefusalForBot(internalCapability) : null) ?? (ownRefusal ? ownerDenial(reason, sharedComputers.status(OWN_SERVER_LENDER).length > 0) : null);
@@ -14564,12 +14589,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         return json(res, 201, proposed);
       }
       if (method === "POST" && path === "/api/internal/bot-deletion-requests") {
-        const parsed = z.object({ fromBotId: z.string().optional(), fromThreadId: z.string().optional(), targetBotId: z.string().min(1), reason: z.string().trim().min(1).max(500) }).strict().safeParse(await readInternalBody());
+        const parsed = z.object({ fromBotId: z.string().optional(), fromThreadId: z.string().optional(), targetBotId: z.string().trim().min(1).optional(), targetBotIds: z.array(z.string().trim().min(1)).optional(), reason: z.string().trim().min(1).max(500) }).strict().safeParse(await readInternalBody());
         if (!parsed.success) return json(res, 400, { error: "An exact bot id and deletion reason are required" });
         const chief = store.bot(internalCapability.botId)!;
         const owner = connectorThread(chief.id, internalCapability.threadId);
         if (!owner) return json(res, 403, { error: "Source conversation no longer belongs to the Chief" });
-        const proposed = await teamSetupRequests.submitDeletion({ botId: chief.id, threadId: internalCapability.threadId, targetBotId: parsed.data.targetBotId, reason: parsed.data.reason,
+        const proposed = await teamSetupRequests.submitDeletion({ botId: chief.id, threadId: internalCapability.threadId, targetBotId: parsed.data.targetBotId, targetBotIds: parsed.data.targetBotIds, reason: parsed.data.reason,
           canCommit: () => internalCapabilityIsActive(internalCapability),
           ...(owner.group ? { from: { botId: chief.id, name: chief.name, color: chief.color } } : {}) });
         appendDecision(DATA_DIR, { threadId: internalCapability.threadId, requestId: proposed.requestId, botId: chief.id,

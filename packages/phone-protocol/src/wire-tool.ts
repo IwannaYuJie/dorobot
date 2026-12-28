@@ -17,6 +17,8 @@ export interface WireTool extends ServerToolText {
   problem?: string;
   /** Provider item identity, scoped to the owning turn. */
   itemId?: string;
+  /** File read identity independent of the displayed path. */
+  readTool?: "read" | "read_file";
   /** Whether the harness captured the full redacted result. Private
    * server-local spill paths are not exposed to clients. */
   fullResult?: boolean;

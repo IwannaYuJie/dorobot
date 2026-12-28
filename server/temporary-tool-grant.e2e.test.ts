@@ -11,8 +11,8 @@ import { ChatMcpClient } from "./drivers/chat-mcp-tools.ts";
 import { readHandoffs } from "./testing/handoff-rows.ts";
 import type { WireBot } from "../shared/wire.ts";
 
-async function launchGrantFixture() {
-  const fixture = await launchVerificationServer({ FAKE_CLAUDE_MODE: "hang" });
+async function launchGrantFixture(browser?: { binaryPath: string; executablePath: string }) {
+  const fixture = await launchVerificationServer({ FAKE_CLAUDE_MODE: "hang" }, undefined, undefined, browser);
   const { url, dataDir } = fixture.info;
   const api = async (method: string, path: string, body?: unknown, bearer?: string, status = 200) => {
     const response = await fetch(url + path, { method, headers: { "content-type": "application/json",
@@ -47,6 +47,49 @@ async function launchGrantFixture() {
   };
   return { fixture, api, launch, bot, url, dataDir };
 }
+
+it("mounts and calls a temporary browser without changing the worker's disabled browser", async ({ onTestFinished }) => {
+  const dir = mkdtempSync(join(tmpdir(), "browser-grant-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const binaryPath = join(dir, "agent-browser");
+  writeFileSync(binaryPath, `#!/usr/bin/env node
+if (process.argv[2] === "mcp") await import(${JSON.stringify(new URL("./testing/fake-mcp-server.ts", import.meta.url).href)});
+else if (process.argv[2] === "session") console.log(JSON.stringify({ success: true, data: { sessions: [] } }));
+else console.log("0.37.0");
+`, { mode: 0o700 });
+  const { fixture, api, bot, launch } = await launchGrantFixture({ binaryPath, executablePath: process.execPath });
+  try {
+    const chief = await bot("Chief"), worker = await bot("Worker");
+    const pair = await api("POST", "/api/auth/pairing", { scopes: ["admin", "client"] });
+    const owner = (await api("POST", "/api/auth/pair", { code: pair.code, label: "Fixture" })).token;
+    await api("PATCH", "/api/config", { features: { browser: true } }, owner);
+    await api("PATCH", "/api/bots/" + chief.id, { chiefOfStaff: true, browser: false }, owner);
+    await api("PATCH", "/api/bots/" + worker.id, { browser: false }, owner);
+    await api("POST", "/api/bots/" + chief.id + "/messages", {
+      text: "Delegate fixture", threadId: chief.activeTaskId, sendId: "browser-grant-1234567",
+    }, owner, 202);
+    const chiefServers = await launch();
+    expect(chiefServers.browser).toBeDefined();
+    const issuer = chiefServers.agents.env.OMB_COMMS_TOKEN;
+    const { receipts } = await api("POST", "/api/internal/coordinate-bots", {
+      botIds: [worker.id], thread: "new", message: "Check fixture", temporary_tool_grant: { allow: ["browser"] },
+    }, issuer);
+    const { browser } = await launch();
+    const env = browser.env.OMB_GATE_UPSTREAM ? JSON.parse(browser.env.OMB_GATE_UPSTREAM).env : browser.env;
+    const token = env.OMB_MCP_TOKEN_BROWSER;
+    const path = "/api/internal/browser/mcp";
+    expect((await api("POST", path, { method: "tools/list" }, token)).result.tools.length).toBeGreaterThan(0);
+    const call = { method: "tools/call", params: { name: "agent_browser_snapshot", arguments: {} } };
+    expect((await api("POST", path, call, token)).result.content[0].text).toContain("Fixture notes");
+    const view = ((await api("GET", "/api/bots", undefined, owner)).bots as WireBot[]).find(b => b.id === worker.id);
+    expect(view?.browser).toBe(false);
+    await api("POST", "/api/bots/" + worker.id + "/tasks/" + receipts[0].threadId + "/tool-grant/revoke", {}, owner);
+    const denied = await fetch(fixture.info.url + path, { method: "POST", headers: {
+      "content-type": "application/json", authorization: "Bearer " + token,
+    }, body: JSON.stringify(call) });
+    expect([401, 403]).toContain(denied.status);
+  } finally { await fixture.close(); }
+}, 45_000);
 
 it.each([true, false, undefined])("runs the granted teammate in the selected folder (in_my_folder=%s)", async in_my_folder => {
   const { fixture, api, bot, launch, url } = await launchGrantFixture();
@@ -139,7 +182,9 @@ it("gives a routine reporter its assignment tool and gives the Chief only the co
   } finally { await fixture.close(); }
 }, 45_000);
 
-it("lends only the proxy to a fresh assignment from a paired owner and retires it on revoke", async () => {
+it.each([
+  [undefined, undefined], [undefined, "/demo/data"], ["/demo", "/demo"], ["/demo", "/demo/data"],
+])("delegates an owner assignment from %s to %s and retires both grants", async (from, to) => {
   const { fixture, api, bot, launch, dataDir, url } = await launchGrantFixture();
   try {
     const chief = await bot("Chief"), helper = await bot("Reviewer"), worker = await bot("Worker");
@@ -147,9 +192,12 @@ it("lends only the proxy to a fresh assignment from a paired owner and retires i
     const owner = (await api("POST", "/api/auth/pair", { code: pairing.code, label: "Owner phone" })).token;
     await api("PATCH", "/api/bots/" + chief.id, { chiefOfStaff: true });
     await api("PATCH", "/api/bots/" + helper.id, { toolScope: { deny: ["mcp:vps:*"] } });
+    writeFileSync(join(dataDir, "turn-access.json"), JSON.stringify({ excluded_targets: ["example-pc", "example-a"] }));
     const catalog = join(dataDir, "tools.json");
     const calls = join(dataDir, "calls.json");
-    writeFileSync(catalog, JSON.stringify([{ name: "host_info", inputSchema: { type: "object", properties: { alias: { type: "string" } }, required: ["alias"] } }]));
+    writeFileSync(catalog, JSON.stringify(["host_info", "run_command"].map(name => ({ name, inputSchema: {
+      type: "object", properties: { alias: { type: "string" }, command: { type: "string" } }, required: ["alias"],
+    } }))));
     await api("POST", "/api/mcp/servers", { name: "vps", command: process.execPath,
       args: ["--experimental-strip-types", fileURLToPath(new URL("./testing/fake-mcp-server.ts", import.meta.url))],
       env: { FAKE_MCP_TOOLS_FILE: catalog, FAKE_MCP_CALL_FILE: calls } }, undefined, 201);
@@ -157,11 +205,17 @@ it("lends only the proxy to a fresh assignment from a paired owner and retires i
     await api("POST", "/api/bots/" + chief.id + "/messages", { text: "Check the fixture", threadId: chief.activeTaskId, sendId: "owner-direct-1234567" }, owner, 202);
     const issuer = (await launch()).agents.env.OMB_COMMS_TOKEN;
     const pathAccess = "/api/internal/bot-access";
-    const config = { bot_id: helper.id, action: "set", access: { allow: ["native:read"] } };
+    const access = { allow: ["native:read", "browser", "shared_computer", "mcp:vps:*"], targets: ["example-pc", "mac"] };
+    const config = { bot_id: helper.id, action: "set", access };
+    const job = { routine_id: "daily", action: "set", access: { ...access, directories: [{ alias: "mac", root: "/demo/data" }] } };
+    expect((await api("POST", pathAccess, job, issuer)).access).toEqual(job.access);
     await api("POST", pathAccess, config, issuer);
     expect((await api("POST", pathAccess, { action: "get", bot_id: helper.id }, issuer)).access).toEqual(config.access);
     await api("POST", pathAccess, { action: "clear", bot_id: helper.id }, issuer);
-    const grant = { allow: ["agents:coordinate_bots", "mcp:vps:host_info"], targets: ["sample-host"] };
+    const folders = (root?: string) => root ? { directories: [{ alias: "mac", root }] } : {};
+    const tools = from ? ["mcp:vps:host_info", "mcp:vps:read_file"] : ["mcp:vps:*"];
+    const grant = { allow: ["agents:coordinate_bots", ...tools, "shared_computer"],
+      targets: ["example-pc", "mac"], ...folders(from) };
     const request = { botIds: [helper.id], message: "Check fixture data", thread: "new", temporary_tool_grant: grant };
     for (const invalid of [{ ...grant, ttl_minutes: 481 }, { ...grant, allow: Array(65).fill("native:read") }]) {
       const refused = await api("POST", "/api/internal/coordinate-bots", { ...request, temporary_tool_grant: invalid }, issuer, 400);
@@ -176,26 +230,42 @@ it("lends only the proxy to a fresh assignment from a paired owner and retires i
     const spec = JSON.parse(upstream.env.OMB_REMOTE_MCP_SERVER);
     expect(spec.url).toBe(url + "/api/internal/temporary-tools/vps");
     const token = spec.headers.authorization.slice(7);
-    const body = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "host_info", arguments: { alias: "sample-host" } } };
+    const body = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "host_info", arguments: { alias: "example-pc" } } };
     expect((await api("POST", "/api/internal/temporary-tools/vps", body, token)).result.content).toHaveLength(1);
     expect(JSON.parse(readFileSync(calls, "utf8"))).toEqual(body.params);
     const read = async () => ((await api("GET", "/api/bots", undefined, owner)).bots as WireBot[]).find(row => row.id === helper.id)!;
     const view = await read();
     expect(view.toolScope).toEqual({ deny: ["mcp:vps:*"] });
-    expect(view.tasks?.find(task => task.threadId === threadId)?.toolGrant).toMatchObject(grant);
+    expect(view.tasks?.find(task => task.threadId === threadId)?.toolGrant).toMatchObject({
+      allow: expect.arrayContaining(["agents:coordinate_bots", "mcp:vps:host_info", "mcp:vps:read_file", "shared_computer"]),
+      targets: grant.targets,
+    });
     expect(JSON.stringify(view).includes("policyFingerprint")).toBe(false);
     await api("POST", "/api/internal/coordinate-bots", request, issuer, 409);
     const reviewer = JSON.parse(servers.agents.env.OMB_GATE_UPSTREAM).env.OMB_COMMS_TOKEN;
     await api("POST", pathAccess, config, reviewer, 403);
     const next = { ...request, botIds: [worker.id], message: "Execute fixture", temporary_tool_grant: {
-      allow: ["mcp:vps:host_info"], targets: grant.targets, ttl_minutes: 5,
+      allow: ["mcp:vps:host_info", "mcp:vps:read_file"], targets: grant.targets, ttl_minutes: 5, ...folders(to),
     } };
     await api("POST", "/api/internal/coordinate-bots", { ...next, temporary_tool_grant: { allow: ["native:command"] } }, reviewer, 403);
+    await api("POST", "/api/internal/coordinate-bots", { ...next, temporary_tool_grant: {
+      allow: ["mcp:vps:host_info"], targets: ["example-a"],
+    } }, reviewer, 403);
+    if (from) for (const other of [undefined, "/demo-other"]) {
+      await api("POST", "/api/internal/coordinate-bots", { ...next, temporary_tool_grant: {
+        allow: ["mcp:vps:read_file"], targets: ["mac"], ...folders(other),
+      } }, reviewer, 403);
+    }
     await api("POST", "/api/internal/coordinate-bots", next, reviewer);
     const execution = await launch();
     const executionProxy = JSON.parse(execution.vps.env.OMB_GATE_UPSTREAM);
     const executionToken = JSON.parse(executionProxy.env.OMB_REMOTE_MCP_SERVER).headers.authorization.slice(7);
     expect((await api("POST", "/api/internal/temporary-tools/vps", body, executionToken)).result.content).toHaveLength(1);
+    const file = (path: string) => api("POST", "/api/internal/temporary-tools/vps", { ...body,
+      params: { name: "read_file", arguments: { alias: "mac", path } } }, executionToken);
+    expect((await file(to ? "report.txt" : "/demo/report.txt")).result.content).toHaveLength(1);
+    expect(JSON.parse(readFileSync(calls, "utf8"))).toMatchObject({ name: "run_command", arguments: { alias: "mac" } });
+    expect((await file("../outside")).error.code).toBe(-32602);
     const path = "/api/bots/" + helper.id + "/tasks/" + threadId;
     await api("PATCH", path, { temporaryToolGrant: {} }, owner, 400);
     await api("POST", path + "/tool-grant/revoke", {}, undefined, 403);

@@ -379,6 +379,8 @@ describe("ACP turns (fake CLI)", () => {
     expect(started).toHaveLength(5);
     expect(new Set(started).size).toBe(5);
     expect([...completed.keys()].sort()).toEqual([...started].sort());
+    expect(recorder.events.find(e => e.type === "item.started" && e.itemId === "tc-done"))
+      .toMatchObject({ title: "File /my folder/a.md", readTool: "read_file" });
     expect(completed.get("tc-done")).toMatchObject({ ok: true, output: expect.stringContaining("ok") });
     expect(completed.get("tc-denied")).toMatchObject({ ok: false, output: expect.stringContaining("Permission denied") });
     expect(completed.get(started[0])).toMatchObject({ ok: true, output: expect.stringContaining("built") });

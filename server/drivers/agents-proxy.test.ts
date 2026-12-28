@@ -563,6 +563,13 @@ describe("agents-proxy MCP surface", () => {
     expect(response.result.content[0].text).not.toContain("review card is visible");
   });
 
+  it("forwards both deletion selectors on one request", async () => {
+    teamRequestResponse = { state: "pending", title: "Delete 2 bots?" };
+    const response = await callTool("propose_bot_deletion", { bot_id: "a", bot_ids: ["a", "b"], reason: "remove" });
+    expect(response.result.content[0].text).toContain("One review card");
+    expect(lastTeamRequestBody).toMatchObject({ targetBotId: "a", targetBotIds: ["a", "b"] });
+  });
+
   it("reports committed deletion cleanup attention without asking to apply deletion again", async () => {
     teamRequestResponse = { state: "applied", result: { state: "applied", error: "Saved, but cleanup needs attention", bots: [{ id: "bot-helper", action: "deleted" }], newTeams: [] } };
     const response = await callTool("propose_bot_deletion", { bot_id: "bot-helper" });

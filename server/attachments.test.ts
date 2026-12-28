@@ -736,7 +736,19 @@ describe("clearing attachments from Settings", () => {
     utimesSync(path, at, at);
   };
 
-  it("frees a full store so the next upload works, keeping pictures, routine files and fresh uploads", () => {
+  it("counts a cold folder in batches, including files added outside the server", async () => {
+    mkdirSync(ATTACHMENTS_DIR, { recursive: true });
+    for (let i = 0; i < 256; i++) writeFileSync(join(ATTACHMENTS_DIR, i + ".txt"), "abc");
+    let finished = false;
+    const scan = attachmentStorageUsage().then(result => { finished = true; return result; });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(finished).toBe(false);
+    expect((await scan).usedBytes).toBe(768);
+    unlinkSync(join(ATTACHMENTS_DIR, "1.txt"));
+    expect((await attachmentStorageUsage()).usedBytes).toBe(765);
+  });
+
+  it("frees a full store so the next upload works, keeping pictures, routine files and fresh uploads", async () => {
     const old = saveImage(Buffer.from("old"), "image/png");
     const picture = saveImage(Buffer.from("avatar"), "image/png");
     const fresh = saveImage(Buffer.from("fresh"), "image/png");
@@ -752,7 +764,7 @@ describe("clearing attachments from Settings", () => {
     expect(existsSync(old.path)).toBe(false);
     expect(existsSync(picture.path)).toBe(true);
     expect(existsSync(fresh.path)).toBe(true);
-    expect(attachmentStorageUsage()).toEqual({ usedBytes: "avatar".length + "fresh".length, maxBytes: ATTACHMENTS_MAX_BYTES });
+    expect(await attachmentStorageUsage()).toEqual({ usedBytes: "avatar".length + "fresh".length, maxBytes: ATTACHMENTS_MAX_BYTES });
     expect(() => saveImage(Buffer.from("x".repeat(100)), "image/png")).not.toThrow();
   });
 

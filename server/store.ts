@@ -1173,6 +1173,14 @@ export class Store {
     return state ? state.messages.some(line => line.webhookPost) : mdb.webhookPosted(threadId, messagesFile(threadId));
   }
 
+  prepareDispatch(threadId: string, signal: AbortSignal): Promise<void> | undefined {
+    return this.threads.prepare(threadId, messagesFile(threadId), signal);
+  }
+
+  messagesById(threadId: string, ids: readonly string[]): Message[] {
+    return this.threads.messagesById(threadId, ids);
+  }
+
   messagesFor(threadId: string): Message[] {
     return this.thread(threadId).messages;
   }
@@ -1222,20 +1230,7 @@ export class Store {
 
   private tailPath(threadId: string, capped: number): Message[] {
     const { messages, activeLeafId } = this.messagesTail(threadId, capped);
-    if (!messages.length) return [];
-    if (!activeLeafId) return messages.slice(-capped);
-    const byId = new Map(messages.map((m) => [m.id, m]));
-    let cur = byId.get(activeLeafId);
-    if (!cur) return messages.slice(-capped);
-    const path: Message[] = [];
-    const seen = new Set<string>();
-    while (cur && !seen.has(cur.id) && path.length < capped) {
-      seen.add(cur.id);
-      path.push(cur);
-      cur = cur.parentId ? byId.get(cur.parentId) : undefined;
-    }
-    path.reverse();
-    return path;
+    return ThreadCache.tail(messages, activeLeafId, capped);
   }
 
   private isLinearPath({ activeLeafId, messages }: ThreadState): boolean {
@@ -1587,7 +1582,7 @@ export class Store {
       const chief = this.bot(setupRequest.botId);
       if (!chief || chief.id === id || setupRequest.deletion?.botId !== id) throw new Error("The reviewed deletion no longer has a valid owner");
       const lastTeamSetupReceipt: NonNullable<BotRecord["lastTeamSetupReceipt"]> = { requestId: setupRequest.requestId, result: { state: "applied", newTeams: [], bots: [
-        { id: bot.id, name: bot.name, action: "deleted" },
+        ...(setupRequest.result?.bots ?? []), { id: bot.id, name: bot.name, action: "deleted" },
       ] } };
       nextBots = nextBots.map((candidate) => candidate.id === chief.id ? { ...candidate, lastTeamSetupReceipt } : candidate);
     }

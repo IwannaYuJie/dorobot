@@ -26,6 +26,47 @@ const createRoutineOperation = {
   },
 };
 
+it("shows ten deletion names, one decision, wrapping details, outcomes and old single cards", () => {
+  const targets = Array.from({ length: 10 }, (_, i) => ({ botId: String(i), name: "Teammate" + i, expectedRevision: "r" }));
+  const message: Message = { id: "review", role: "bot", kind: "options", at: 1, card: {
+    title: "Delete @Teammate0?", subtitle: "Old detail", options: ["Delete bot", "Cancel"], requestId: "review", tool: "delete_bot",
+    teamSetupRequest: { ...routineRequest, requestId: "review", reason: "Team cleanup", requesterRevision: "r", operations: [], newTeams: [],
+      deletion: { ...targets[0], additional: targets.slice(1) } },
+  } };
+  const render = () => renderToStaticMarkup(createElement(ApprovalCard, { message }));
+  const html = render();
+  expect(html).toContain("Delete 10 bots?");
+  for (const target of targets) expect(html).toContain("@" + target.name);
+  expect(html).toContain("overflow-wrap:anywhere");
+  expect(html).not.toContain("max-h-40");
+  const pending = pendingApprovals([message]);
+  expect(pending).toHaveLength(1);
+  const actions = renderToStaticMarkup(createElement(StoreProvider, null, createElement(PendingApprovalActions, {
+    pending: pending[0], threadId: "thread-1", onCancelTurn: () => undefined,
+  })));
+  expect(actions.match(/>Delete 10 bots<\/button>/g)).toHaveLength(1);
+  const card = message.card!;
+  card.answered = "allow";
+  card.teamSetupRequest!.result = { state: "applied", newTeams: [], bots: targets.map(({ botId: id, name }) =>
+    id === "1" ? { id, name, action: "blocked", error: "provider unavailable" } : { id, name, action: "deleted" }) };
+  expect(render()).toContain("provider unavailable");
+  expect(render()).toContain("9 of 10 deleted");
+  expect(pendingApprovals([message])).toHaveLength(0);
+  delete card.answered;
+  card.expired = true;
+  card.held = "The Chief's settings changed";
+  card.teamSetupRequest!.result = { state: "cancelled", newTeams: [], bots: [], error: card.held };
+  const expired = render();
+  expect(expired).toContain("Expired");
+  expect(expired).not.toContain("0 of 10 deleted");
+  expect(expired.match(/settings changed/g)).toHaveLength(1);
+  delete card.held;
+  delete card.teamSetupRequest!.result;
+  card.teamSetupRequest!.deletion = targets[0];
+  expect(render()).toContain("Delete @Teammate0?");
+  expect(render()).toContain("Expired");
+});
+
 describe("ApprovalCard decided by voice", () => {
   const bash = (answered: string, via?: "call" | "reaction"): Message => ({
     id: "bash-card",

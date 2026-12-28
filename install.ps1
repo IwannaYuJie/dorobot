@@ -5,7 +5,7 @@
     if (!$cpu) { $cpu = $env:PROCESSOR_ARCHITECTURE }
     if ($cpu -ne 'AMD64') { throw 'DoroBot for Windows requires x64.' }
 
-    $base = 'https://github.com/IwannaYuJie/dorobot/releases/latest/download'
+    $base = 'https://github.com/IwannaYuJie/dorobot/releases/download/v1.0.0'
     $file = 'dorobot-windows-x64.zip'
     $dest = $env:DOROBOT_INSTALL_DIR
     if (!$dest) { $dest = Join-Path $env:LOCALAPPDATA 'DoroBot' }
@@ -14,7 +14,7 @@
     $sums = Join-Path $tmp 'SHA256SUMS.txt'
     [IO.Directory]::CreateDirectory($tmp) | Out-Null
     try {
-        Write-Host "Downloading $file"
+        Write-Host "Downloading DoroBot 1.0.0 - $file"
         Invoke-WebRequest -UseBasicParsing "$base/SHA256SUMS.txt" -OutFile $sums
         Invoke-WebRequest -UseBasicParsing "$base/$file" -OutFile $zip
         $line = Get-Content -LiteralPath $sums | Where-Object { ($_ -split '\s+')[1] -eq $file }

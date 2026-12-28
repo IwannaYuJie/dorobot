@@ -111,6 +111,8 @@ export type RuntimeEvent = RuntimeEventBase &
         input?: string;
         /** What the call works on, read from `summary` and `input` as the event passes the bus. */
         step?: LiveStep;
+        /** File read identity when the engine titles the call with a path. */
+        readTool?: "read" | "read_file";
       }
     | { type: "item.updated"; itemType: "tool" | "reasoning"; tokens?: number | null }
     /** Output a running call printed, as its engine streams it: a chunk to append, or with `whole` all of it so far.
