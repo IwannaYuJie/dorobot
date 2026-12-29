@@ -1,14 +1,15 @@
 // A finished sign-in step changes what an engine reports: the next engine list probes its CLI again.
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { instanceConfigs, type AppConfig } from "../config.ts";
 import type { ProviderAuthenticationStart, ProviderAuthenticationStatus } from "../contracts.ts";
 import { ENGINE_LIST_REUSE_MS, ProviderRegistry } from "../harness/registry.ts";
 import { json, readBody } from "../harness/http.ts";
 import { ProviderAuthSessions } from "../provider-auth-sessions.ts";
-import type { RequestAuth } from "../request-auth.ts";
+import { OpenAICompatDriver } from "../drivers/openai-compat.ts";
+import { requiredScope, type RequestAuth } from "../request-auth.ts";
 import { makeFakeDriver } from "../testing/fake-driver.ts";
 import { createInstanceRoutes, type InstanceRouteDeps } from "./instances.ts";
 import { dispatchRoutes } from "./table.ts";
@@ -356,5 +357,70 @@ describe("looking for Ollama", () => {
     expect((await fetch(`${shell.base}/api/instances/ollama?url=${encodeURIComponent("http://127.0.0.1:9")}`)).status).toBe(403);
     const hosted = await serve({ hostedModels: true });
     expect((await fetch(`${hosted.base}/api/instances/ollama`)).status).toBe(403);
+  });
+});
+
+describe("a saved compatible instance's manual tool check", () => {
+  const path = "/api/instances/saved/test-tools";
+  const fn = { name: "sample_echo", arguments: '{"word":"ping"}' };
+  const call = (f = fn) => ({ tool_calls: [{ id: "sample", type: "function", function: f }] });
+  it.each([
+    ["tool", "tool_calls", call(), { status: "tool" }],
+    ["text only", "stop", { content: "ping" }, { status: "text" }],
+    ["malformed calls", "stop", { content: "ping", tool_calls: {} }, { status: "failed", reason: "invalid-call" }],
+    ["truncated call", "length", call(), { status: "failed", reason: "incomplete" }],
+    ["truncated text", "length", { content: "pi" }, { status: "failed", reason: "incomplete" }],
+    ["wrong name", "tool_calls", call({ ...fn, name: "other" }), { status: "failed", reason: "invalid-call" }],
+    ["wrong arguments", "tool_calls", call({ ...fn, arguments: '{"word":"pong"}' }), { status: "failed", reason: "invalid-call" }],
+    ["broken JSON", "tool_calls", call({ ...fn, arguments: "{" }), { status: "failed", reason: "invalid-call" }],
+    ["timeout", "", {}, { status: "failed", reason: "timeout" }],
+    ["provider error", "", {}, { status: "failed", reason: "request" }],
+  ] as const)("uses one saved request for %s, leaving settings and availability intact", async (mode, finish_reason, message, expected) => {
+    const config = { url: "https://fixture.invalid/v1", key: "fixture-only", tools: false, managedModels: ["first", "second"] };
+    const registry = new ProviderRegistry([OpenAICompatDriver]);
+    const saved = { saved: { driver: "openai-compat", config } };
+    const original = structuredClone(saved);
+    const persist = vi.fn();
+    const http = globalThis.fetch;
+    const posted: RequestInit[] = [];
+    vi.stubEnv("OPENMAUS_OPENAI_COMPAT_IDLE_TIMEOUT_MS", "1000");
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (String(url).startsWith("http://127.0.0.1:")) return http(url, init);
+      if (String(url) !== config.url + "/chat/completions") throw Error("unexpected address");
+      posted.push(init);
+      if (mode === "timeout") return new Promise<Response>((_, reject) =>
+        init.signal!.addEventListener("abort", () => reject(init.signal!.reason), { once: true }));
+      if (mode === "provider error") return new Response("fixture-only", { status: 401 });
+      return Response.json({ choices: [{ finish_reason, message }] });
+    });
+    try {
+      await registry.load(saved);
+      const { call } = await serve({ registry, cfg: { instances: saved } as unknown as AppConfig, persistProviderInstance: persist });
+      const result = await call("POST", path, { model: " second ", url: "https://unused.invalid", key: "ignored" });
+      expect(result).toEqual(expected);
+      expect(posted).toHaveLength(1);
+      expect(posted[0]?.headers).toMatchObject({ authorization: "Bearer fixture-only" });
+      const body = JSON.parse(String(posted[0]?.body));
+      expect(body).toMatchObject({ model: "second", stream: false, tools: [{ type: "function", function: { name: fn.name } }] });
+      expect(body.messages).toHaveLength(1);
+      expect(body.tools).toHaveLength(1);
+      expect(persist).not.toHaveBeenCalled();
+      expect(saved).toEqual(original);
+      expect(await registry.get("saved")!.snapshot()).toMatchObject({ authenticated: true });
+    } finally {
+      await registry.disposeAll();
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("uses the existing settings scope and refuses unknown or unrelated instances", async () => {
+    expect(requiredScope("POST", path)).toBe("admin");
+    const { base } = await serve();
+    const send = (id: string) => fetch(base + path.replace("saved", id), {
+      method: "POST", headers: { "content-type": "application/json" }, body: '{"model":"x"}',
+    });
+    expect((await send("unknown")).status).toBe(404);
+    expect((await send("a")).status).toBe(400);
   });
 });

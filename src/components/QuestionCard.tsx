@@ -88,15 +88,22 @@ export function QuestionCard({
   asker,
   message,
   typedPast = false,
+  origin: originOverride,
+  onAnswerError,
 }: {
   threadId: string;
   asker?: Asker;
   message: Message;
   /** The person has written in the chat since: the choices recede, and still answer. */
   typedPast?: boolean;
+  /** Optional jump link in the card header (used when mirroring a specialist's open question). */
+  origin?: { label: string; hint: string; open(): void };
+  /** Called if answering fails (for example, when already answered on the other end). */
+  onAnswerError?: () => void;
 }) {
   const { dispatch } = useStore();
-  const origin = useInboxOrigin(message);
+  const inboxOrigin = useInboxOrigin(message);
+  const origin = originOverride ?? inboxOrigin;
   const card = message.card;
   const questions = useMemo(() => (card ? cardQuestions(card) : []), [card]);
   const [drafts, setDrafts] = useState<Record<number, Draft>>({});
@@ -131,7 +138,17 @@ export function QuestionCard({
     setFailed(false);
     setSent({ answer: message, ...(label ? { label } : {}) });
     returnFocusToComposer();
-    dispatch({ type: "decideRequest", threadId, requestId: card.requestId, behavior: "answer", message, onError: () => setFailed(true) });
+    dispatch({
+      type: "decideRequest",
+      threadId,
+      requestId: card.requestId,
+      behavior: "answer",
+      message,
+      onError: () => {
+        setFailed(true);
+        onAnswerError?.();
+      },
+    });
   }
 
   const choose = (label: string) => {

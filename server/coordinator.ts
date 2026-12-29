@@ -221,7 +221,7 @@ export interface Coordinator {
     options?: HandoffOptions): { node: HandoffView; duplicate: boolean };
   status(id: string): StatusView | undefined;
   /** Every assignment this conversation was given that was open at `since` or began after, with all handed out under it; rows oldest first. */
-  job(threadId: string, since: number, botId?: string): { scopes: string[]; rows: Assignment[] };
+  job(threadId: string, since: number, botId?: string): { scopes: string[]; rows: Assignment[]; holds?: ReadonlyMap<string, string> };
   /** Undelivered inbox items for a polling requester, marked delivered. */
   poll(owner: Owner): { items: StatusView["inbox"]; assignments: HandoffView[] };
   /** Non-terminal work the conversation in this thread is waiting on, rooms included. */

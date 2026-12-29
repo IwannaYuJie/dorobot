@@ -1,8 +1,8 @@
 // A teammate's hand-off, read in place of the asker's chat: the two bots' exchange, live, with no message box.
-import { createContext, Fragment, use, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
-import { ArrowLeftRight, ChevronLeft } from "lucide-react";
+import { createContext, Fragment, use, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { ArrowLeftRight, ChevronDown, ChevronLeft, FileText, X } from "lucide-react";
 import { BotAvatar, InitialsAvatar } from "./Avatar";
-import { BotExchangeStatus } from "./BotExchangeLine";
+import { BotExchangeStatus, jumpToJobLine } from "./BotExchangeLine";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { DaySeparator } from "./DaySeparator";
 import { ClusterLabel } from "./RoomClusterLabel";
@@ -10,17 +10,21 @@ import { GlassBar, GlassScrollFrame } from "./GlassScrollFrame";
 import { ELEVATED_FLOAT, ELEVATED_HOVER, ELEVATED_TINT } from "./elevated";
 import { joinedCorners, SIMPLE_BOT_BUBBLE, SIMPLE_BUBBLE_MAX, SIMPLE_STACKED, SIMPLE_USER_BUBBLE } from "./chat-bubble";
 import { useCaptionChrome } from "@/components/DesktopCapabilities";
-import { exchangeLines } from "@/lib/bot-exchanges";
+import { exchangeEnded, exchangeLines, type BotExchangeEntry } from "@/lib/bot-exchanges";
 import { cn } from "@/lib/cn";
 import { conversationRows, handoffTranscript, LOADING_TRANSCRIPT, type ConversationRow, type ConversationSpeaker } from "@/lib/handoff-conversation";
 import { intlLocale, t } from "@/lib/i18n";
 import { listenLiveFrames } from "@/lib/live-events";
+import { useShowThreads } from "@/lib/thread-preferences";
 import { localDay } from "@/lib/transcript-derivations";
 import { BotExchangesContext, latestPersonTurn, useBotExchanges, useEarlierExchange } from "@/lib/use-bot-exchanges";
 import { loadFullThread } from "@/state/message-history";
 import { visibleMessages } from "@/state/snapshot-navigation";
-import type { Bot, Message } from "@/state/store";
-import { useStoreSelector } from "@/state/store-select";
+import type { Bot, Group, Message } from "@/state/store";
+import { useOptionalStoreDispatch, useOptionalStoreSelector, useStoreSelector } from "@/state/store-select";
+
+const EMPTY_GROUPS: Group[] = [];
+const EMPTY_GENERATIONS: Record<string, number> = {};
 
 type Named = ConversationSpeaker & { botId: string };
 
@@ -57,22 +61,43 @@ export function HandoffExchangeHost({ bot, children }: { bot: Bot; children: Rea
     [current, earlier, covered]);
   return (
     <BotExchangesContext value={exchanges}>
-      {exchange ? <HandoffExchangeView key={exchange.id ?? exchange.threadId} exchange={exchange} onBack={() => setOpen(null)} />
+      {exchange ? <HandoffExchangeView key={exchange.id ?? exchange.threadId} exchange={exchange} parentThreadId={bot.threadId} onBack={() => setOpen(null)} />
         : <OpenExchangeContext value={openExchange}>{children}</OpenExchangeContext>}
     </BotExchangesContext>
   );
 }
 
-export function HandoffExchangeView({ exchange: { asker, helper, threadId, id, endedAt }, onBack }: { exchange: HandoffExchange; onBack: () => void }) {
+export function HandoffExchangeView({
+  exchange: { asker, helper, threadId, id, endedAt },
+  parentThreadId,
+  onBack,
+}: {
+  exchange: HandoffExchange;
+  parentThreadId?: string;
+  onBack: () => void;
+}) {
   const [transcript, dispatch] = useReducer(handoffTranscript, LOADING_TRANSCRIPT);
   const [load, setLoad] = useState(0);
+  const [briefOpen, setBriefOpen] = useState(false);
+  const [resultFallback, setResultFallback] = useState<BotExchangeEntry | null>(null);
+  const mountedRef = useRef(true);
+  const jumpingRef = useRef(false);
   const reload = () => {
     dispatch({ type: "reload" });
     setLoad((count) => count + 1);
   };
   const bots = useStoreSelector((state) => state.bots);
+  const groups = useOptionalStoreSelector((state) => state.groups, EMPTY_GROUPS);
+  const transcriptGeneration = useOptionalStoreSelector((state) => state.transcriptGeneration, EMPTY_GENERATIONS);
+  const storeDispatch = useOptionalStoreDispatch();
+  const showThreads = useShowThreads();
   const { dragProps, noDragStyle } = useCaptionChrome();
   const remoteClient = window.ogb?.remoteClient?.active === true;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   useEffect(() => {
     let current = true;
@@ -94,6 +119,11 @@ export function HandoffExchangeView({ exchange: { asker, helper, threadId, id, e
   }), [threadId]);
 
   const entry = use(BotExchangesContext).exchanges.find((candidate) => candidate.id === id);
+  const entryEnded = Boolean(entry && exchangeEnded(entry.state));
+  useEffect(() => {
+    if (entryEnded) setBriefOpen(false);
+  }, [entryEnded]);
+
   const lines = useMemo(() => id === undefined ? null
     : exchangeLines(visibleMessages(transcript), { id, state: entry?.state ?? "working", finishedAt: entry?.finishedAt ?? endedAt }),
   [transcript, id, entry?.state, entry?.finishedAt, endedAt]);
@@ -110,10 +140,38 @@ export function HandoffExchangeView({ exchange: { asker, helper, threadId, id, e
     if (list && atEnd.current) list.scrollTop = list.scrollHeight;
   }, [rows]);
 
+  const handleJumpResult = useCallback((target: BotExchangeEntry) => {
+    if (jumpingRef.current) return;
+    if (!target.resultRef) {
+      if (target.result || target.outcomeDetail) setResultFallback(target);
+      else onBack();
+      return;
+    }
+    jumpingRef.current = true;
+    void jumpToJobLine(target.resultRef, target, {
+      bots,
+      groups,
+      transcriptGeneration,
+      currentThreadId: parentThreadId,
+      dispatch: storeDispatch,
+      showThreads,
+      onLocated: () => {
+        if (mountedRef.current) onBack();
+      },
+      onFallback: () => {
+        if (mountedRef.current) setResultFallback(target);
+      },
+    }).finally(() => {
+      jumpingRef.current = false;
+    });
+  }, [bots, groups, onBack, parentThreadId, showThreads, storeDispatch, transcriptGeneration]);
+
   const today = localDay(Date.now());
   const label = t("chat.handoffExchange.label", { asker: asker.name, helper: helper.name });
   const backTo = t("chat.handoffExchange.backTo", { name: asker.name });
   const botOf = (speaker: ConversationSpeaker) => speaker.botId ? bots.find((candidate) => candidate.id === speaker.botId) : undefined;
+  const fallbackBrief = !rows.length && !transcript.loading && !transcript.failed ? entry?.brief : undefined;
+  const fallbackResult = !rows.length && !transcript.loading && !transcript.failed ? entry?.result : undefined;
 
   return (
     <main data-look="chat" data-handoff-exchange={threadId} className="relative flex h-full min-w-0 flex-1 flex-col bg-app">
@@ -168,7 +226,28 @@ export function HandoffExchangeView({ exchange: { asker, helper, threadId, id, e
           }}
         >
           <div role="log" aria-live="polite" aria-label={label} data-simple-rows=""
-            className="glass-scroller-content chat-column relative flex w-full flex-col gap-4 pb-8">
+            style={{ "--glass-bottom-reach": "2rem" } as CSSProperties}
+            className="glass-scroller-content chat-column relative flex w-full flex-col gap-4">
+            {entry?.brief && rows.length > 0 && (
+              <div className="rounded-xl border border-hairline/40 bg-panel text-[13px]">
+                <button
+                  type="button"
+                  data-exchange-brief-toggle
+                  aria-expanded={briefOpen}
+                  onClick={() => setBriefOpen((prev) => !prev)}
+                  className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-start text-ink-secondary hover:bg-raised"
+                >
+                  <FileText size={13} aria-hidden="true" className="shrink-0" />
+                  <span className="min-w-0 flex-1 truncate font-medium text-ink">{t("chat.botExchange.briefLabel")}</span>
+                  <ChevronDown size={14} aria-hidden="true" className={cn("shrink-0 text-ink-tertiary transition-transform duration-150 motion-reduce:transition-none", briefOpen && "rotate-180")} />
+                </button>
+                {briefOpen && (
+                  <p data-exchange-brief dir="auto" className="max-h-60 overflow-y-auto border-t border-hairline/40 px-3 py-2 whitespace-pre-wrap [overflow-wrap:anywhere] text-ink-secondary">
+                    {entry.brief}
+                  </p>
+                )}
+              </div>
+            )}
             {rows.map((row, index) => {
               const previous = rows[index - 1], next = rows[index + 1];
               const day = !previous || localDay(row.at) !== localDay(previous.at);
@@ -196,13 +275,31 @@ export function HandoffExchangeView({ exchange: { asker, helper, threadId, id, e
               );
             })}
             {!rows.length && (
-              <p data-exchange-note className="py-6 text-center text-[13px] text-ink-secondary">
-                {transcript.loading ? t("chat.handoffExchange.loading")
-                  : transcript.failed ? t("chat.handoffExchange.failed")
-                  : lines?.kind === "waiting" ? t("chat.botExchange.waiting", { helper: helper.name })
-                  : lines?.kind === "unknown" ? t("chat.botExchange.unknown", { helper: helper.name })
-                  : t("chat.handoffExchange.empty")}
-              </p>
+              <div className="flex flex-col gap-3 py-4">
+                <p data-exchange-note className="py-2 text-center text-[13px] text-ink-secondary">
+                  {transcript.loading ? t("chat.handoffExchange.loading")
+                    : transcript.failed ? t("chat.handoffExchange.failed")
+                    : lines?.kind === "waiting" ? t("chat.botExchange.waiting", { helper: helper.name })
+                    : lines?.kind === "unknown" ? t("chat.botExchange.unknown", { helper: helper.name })
+                    : t("chat.handoffExchange.empty")}
+                </p>
+                {(fallbackBrief || fallbackResult) && (
+                  <div data-exchange-fallback className="flex flex-col gap-2 rounded-xl border border-hairline/40 bg-panel p-3 text-[13px] leading-[18px]">
+                    {fallbackBrief && (
+                      <div>
+                        <div className="mb-1 text-[12px] font-medium text-ink-tertiary">{t("chat.botExchange.briefLabel")}</div>
+                        <p dir="auto" className="whitespace-pre-wrap [overflow-wrap:anywhere] text-ink">{fallbackBrief}</p>
+                      </div>
+                    )}
+                    {fallbackResult && (
+                      <div className={fallbackBrief ? "border-t border-hairline/40 pt-2" : undefined}>
+                        <div className="mb-1 text-[12px] font-medium text-ink-tertiary">{t("chat.botExchange.resultLabel")}</div>
+                        <p dir="auto" className="whitespace-pre-wrap [overflow-wrap:anywhere] text-ink-secondary">{fallbackResult}</p>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             )}
             {transcript.failed && (
               <div className="text-center">
@@ -214,7 +311,47 @@ export function HandoffExchangeView({ exchange: { asker, helper, threadId, id, e
             )}
           </div>
         </div>
-        {id && <GlassBar edge="bottom" fade={!remoteClient} className="z-[25]"><BotExchangeStatus id={id} /></GlassBar>}
+        {id && (
+          <GlassBar edge="bottom" fade={!remoteClient} className="z-[25]">
+            {resultFallback && (
+              <div
+                data-exchange-result-fallback
+                role="region"
+                aria-label={t("chat.botExchange.resultLabel")}
+                className="chat-column mx-auto w-full px-4 pt-2"
+              >
+                <div className="flex flex-col gap-1.5 rounded-xl border border-hairline/40 bg-panel p-3 text-[13px] leading-[18px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[12px] font-medium text-ink-tertiary">{t("chat.botExchange.resultLabel")}</span>
+                    <button
+                      type="button"
+                      onClick={() => setResultFallback(null)}
+                      aria-label={t("common.close")}
+                      className="inline-flex size-6 items-center justify-center rounded-full text-ink-tertiary hover:bg-ink/[0.07] hover:text-ink"
+                    >
+                      <X size={13} aria-hidden="true" />
+                    </button>
+                  </div>
+                  {resultFallback.result ? (
+                    <p dir="auto" className="max-h-40 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] text-ink">
+                      {resultFallback.result}
+                    </p>
+                  ) : resultFallback.outcomeDetail ? (
+                    <p dir="auto" className="max-h-40 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] text-ink-secondary">
+                      {resultFallback.outcomeDetail}
+                    </p>
+                  ) : (
+                    <p className="text-ink-secondary">{t("chat.botExchange.resultNotLoaded")}</p>
+                  )}
+                  {resultFallback.result && resultFallback.outcomeDetail && resultFallback.outcomeDetail !== resultFallback.result && (
+                    <p dir="auto" className="text-[12px] leading-4 text-ink-tertiary">{resultFallback.outcomeDetail}</p>
+                  )}
+                </div>
+              </div>
+            )}
+            <BotExchangeStatus id={id} onJumpResult={handleJumpResult} />
+          </GlassBar>
+        )}
       </GlassScrollFrame>
     </main>
   );

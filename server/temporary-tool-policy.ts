@@ -6,6 +6,7 @@ import { CHIEF_ONLY_TOOL_NAMES } from "./agent-tool-policy.ts";
 import { folders, personalAlias as alias, personalOperation, personalToolNames } from "./personal-tools.ts";
 import { ownerContextsEnabled } from "./host/owner-contexts.ts";
 import type { McpServerSpec } from "./contracts.ts";
+import { MAX_GRANT_MINUTES } from "./temporary-tool-timeout.ts";
 import { compileServerToolSchema } from "./mcp-schema-validator.ts";
 import type { BotRecord } from "./store.ts";
 
@@ -22,7 +23,7 @@ export const grantSchema = z.object({
   })).min(1).max(64),
   targets: z.array(z.string().regex(/^[\w.-]{1,128}$/)).min(1).max(64).optional(),
   directories: folders.optional(),
-  ttl_minutes: z.number().int().min(1).max(480).optional(),
+  ttl_minutes: z.number().int().min(1).max(MAX_GRANT_MINUTES).optional(),
 }).strict();
 
 export type GrantRequest = z.infer<typeof grantSchema>;

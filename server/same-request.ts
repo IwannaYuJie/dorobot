@@ -9,8 +9,13 @@ export const SAME_REQUEST_MIN_CHARS = 40;
 
 /** Symbols and punctuation next to numbers can change the requested amount or comparison. */
 const words = (text: string) => text.toLowerCase()
-  .replace(/(?<![\p{N}\p{Sc}])[^\p{L}\p{N}\p{S}\s%](?![\p{N}\p{Sc}])/gu, " ")
+  .replace(/(?<![\p{N}\p{Sc}])[^\p{L}\p{M}\p{N}\p{S}\s%](?![\p{N}\p{Sc}])/gu, " ")
   .replace(/\s+/g, " ").trim();
+
+export function sameWords(a: string, b: string): boolean {
+  const left = words(a);
+  return left !== "" && left === words(b);
+}
 
 export function sameRequest(a: string, b: string): boolean {
   const left = words(a);

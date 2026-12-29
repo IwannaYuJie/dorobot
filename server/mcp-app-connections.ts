@@ -8,7 +8,7 @@ import type { McpServerSpec, RemoteMcpSpec, StdioMcpSpec } from "./contracts.ts"
 import { botBox } from "./bot-box/box.ts";
 import { createLineSplitter } from "./mcp-bridge.ts";
 import { UI_EXTENSION, withUiExtension } from "./mcp-app-observer.ts";
-import { MAX_REMOTE_MCP_BYTES, McpHttpError, McpRpcError, REMOTE_MCP_STARTUP_MS, RemoteMcpClient } from "./mcp-http.ts";
+import { type McpFetch, MAX_REMOTE_MCP_BYTES, McpHttpError, McpRpcError, REMOTE_MCP_STARTUP_MS, RemoteMcpClient } from "./mcp-http.ts";
 import { probeEnvironment, type McpProbeOptions } from "./mcp-probe.ts";
 import { killCliTree, spawnCli } from "./procs.ts";
 
@@ -34,6 +34,7 @@ export interface AppClient {
 export type AppServerAs = NonNullable<McpProbeOptions["asBot"]>;
 
 export interface AppClientHooks {
+  fetch?: McpFetch;
   onNotification(method: string): void;
 }
 
@@ -151,6 +152,7 @@ class RemoteAppClient implements AppClient {
 
   constructor(server: RemoteMcpSpec, hooks: AppClientHooks) {
     this.client = new RemoteMcpClient(server, {
+      fetch: hooks.fetch,
       maxBytes: MAX_REMOTE_MCP_BYTES,
       onNotification: (message) => { if (typeof message.method === "string") hooks.onNotification(message.method); },
     });

@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { exchangeEnded, exchangeLines, exchangesOf, exchangeState, type JobNodeRead, type JobRead } from "./bot-exchanges";
+import {
+  exchangeEnded,
+  exchangeLines,
+  exchangePhaseElapsedMs,
+  exchangesOf,
+  exchangeState,
+  findJobLineMessage,
+  formatCompactElapsed,
+  hasJobProjection,
+  type JobNodeRead,
+  type JobRead,
+} from "./bot-exchanges";
 
 const node = (id: string, extra: Partial<JobNodeRead> = {}): JobNodeRead => ({
   id, botId: "maestro", botName: "Maestro", threadId: "chat", status: "running", reply: "required", createdAt: 1_000, ...extra,
@@ -14,6 +25,9 @@ describe("an exchange's state", () => {
     [{ status: "waiting" }, false, "waiting"],
     [{ status: "resume" }, false, "working"],
     [{ status: "needs_input" }, false, "needs-you"],
+    [{ status: "needs_input", waitReason: "person" }, false, "needs-you"],
+    [{ status: "needs_input", waitReason: "requester" }, false, "waiting"],
+    [{ status: "needs_input", waitReason: "requester" }, true, "waiting"],
     [{ status: "running" }, true, "needs-you"],
     [{ status: "completed", outcome: "done" }, false, "answered"],
     [{ status: "cancelled", outcome: "stopped" }, false, "stopped"],
@@ -96,5 +110,66 @@ describe("an exchange's lines in the helper's thread", () => {
 
   it("are not guessed when the request line is not in the thread", () => {
     expect(ids(exchangeLines(thread, { id: "C", state: "answered", finishedAt: 20_000 }))).toBe("unknown");
+  });
+});
+
+describe("1.0.5 job projection fields", () => {
+  it("projects optional brief, timing, wait reason, refs and questionRefs while keeping legacy nodes lean", () => {
+    const root = node("root");
+    const projected = node("p1", {
+      parentId: "root",
+      botId: "engineer",
+      botName: "Engineer",
+      threadId: "work-1",
+      status: "running",
+      brief: "Audit the backup scripts",
+      phaseStartedAt: 5_000,
+      elapsedMs: 12_000,
+      waitReason: "computer",
+      waitDetail: "Waiting for desktop lock",
+      requestRef: { threadId: "work-1", id: "p1", phase: "request" },
+      resultRef: { threadId: "chat", id: "p1", phase: "result" },
+      questionRefs: [{ requestId: "q-1", originThreadId: "work-1", messageId: "m-1" }],
+      result: "Backup audit finished",
+    });
+    const [entry] = exchangesOf(job([root, projected]), "A teammate");
+    expect(entry).toMatchObject({
+      id: "p1",
+      brief: "Audit the backup scripts",
+      phaseStartedAt: 5_000,
+      elapsedMs: 12_000,
+      waitReason: "computer",
+      waitDetail: "Waiting for desktop lock",
+      requestRef: { threadId: "work-1", id: "p1", phase: "request" },
+      resultRef: { threadId: "chat", id: "p1", phase: "result" },
+      questionRefs: [{ requestId: "q-1", originThreadId: "work-1", messageId: "m-1" }],
+      result: "Backup audit finished",
+    });
+    expect(hasJobProjection(entry!)).toBe(true);
+
+    const legacy = node("p2", { parentId: "root", botId: "engineer", botName: "Engineer", threadId: "work-2" });
+    const [legacyEntry] = exchangesOf(job([root, legacy]), "A teammate");
+    expect(hasJobProjection(legacyEntry!)).toBe(false);
+  });
+
+  it("computes phase elapsed time for active tasks and total elapsedMs once ended, clamped at zero", () => {
+    expect(exchangePhaseElapsedMs({ state: "working", phaseStartedAt: 10_000, elapsedMs: 30_000, createdAt: 1_000 }, 15_400)).toBe(5_400);
+    expect(exchangePhaseElapsedMs({ state: "working", phaseStartedAt: 20_000, createdAt: 1_000 }, 15_000)).toBe(0);
+    expect(exchangePhaseElapsedMs({ state: "answered", phaseStartedAt: 10_000, elapsedMs: 42_000, createdAt: 1_000, finishedAt: 43_000 }, 99_000)).toBe(42_000);
+    expect(formatCompactElapsed(0)).toBe("0s");
+    expect(formatCompactElapsed(45_000)).toBe("45s");
+    expect(formatCompactElapsed(125_000)).toBe("2m");
+    expect(formatCompactElapsed(3_900_000)).toBe("1h5m");
+  });
+
+  it("locates a message by roomRequest id and phase", () => {
+    const messages = [
+      { id: "m1", roomRequest: { id: "h1", phase: "request" as const } },
+      { id: "m2", roomRequest: { id: "h1", phase: "result" as const } },
+      { id: "m3", roomRequest: { id: "h2", phase: "result" as const } },
+    ];
+    expect(findJobLineMessage(messages, { threadId: "t1", id: "h1", phase: "request" })?.id).toBe("m1");
+    expect(findJobLineMessage(messages, { threadId: "t1", id: "h1", phase: "result" })?.id).toBe("m2");
+    expect(findJobLineMessage(messages, { threadId: "t1", id: "missing", phase: "result" })).toBeUndefined();
   });
 });

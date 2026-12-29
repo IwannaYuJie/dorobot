@@ -286,7 +286,7 @@ export function createBrief(deps: BriefDeps) {
       said: { text: words("brief.row.clash", { first: oneLine(first.title, 52), second: oneLine(second.title, 52) }), note: words("brief.row.clashNote", { first: moment(first.start, "clock", zone), second: moment(second.start, "clock", zone) }) },
     }));
     const troubleRows: NeedRow[] = (trouble ?? []).map((one) => {
-      const app = one.app === "gmail" ? "Gmail" : "Google Calendar";
+      const app = one.app === "runs" ? "routine runs" : one.app === "gmail" ? "Gmail" : "Google Calendar";
       // Several accounts connected: the newest was read and refused, so Connected apps is where to look, not a later try.
       const connectedApps = one.signedOut || one.severalAccounts === true;
       return { key: `trouble:${one.app}`, text: w.couldNotRead(app), note: connectedApps ? w.reconnect(app) : w.tryAgainSoon,

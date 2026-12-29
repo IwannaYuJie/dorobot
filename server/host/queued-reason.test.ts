@@ -19,6 +19,11 @@ describe("why a queued handoff has not started", () => {
     expect(reason()(node(), () => false)).toBe(full);
   });
 
+  it("omits another conversation's title from a job hold", () => {
+    const wait = reason({ behindPerson: () => ({ kind: "question", threadId: "private", title: "Pick a date" }) });
+    expect(wait(node(), () => false)).not.toContain("Pick a date");
+  });
+
   it("keeps the person's open card first, as before", () => {
     expect(reason({ behindPerson: () => ({ kind: "question", title: "Pick a date" }) })(node()))
       .toBe('waiting for a free slot: that teammate is waiting on the person\'s answer in its thread "Pick a date"; tell the person to open it');

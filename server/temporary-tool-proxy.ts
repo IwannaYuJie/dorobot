@@ -1,15 +1,18 @@
 import { z } from "zod";
 
+import { fetchPastLimit } from "./drivers/openai-chat-fetch.ts";
+import { McpHttpError, McpRpcError } from "./mcp-http.ts";
+import { temporaryCallMs } from "./temporary-tool-timeout.ts";
 import type { McpServerSpec } from "./contracts.ts";
 import { openAppClient, type AppClient } from "./mcp-app-connections.ts";
 import { modelVisible } from "./mcp-app-observer.ts";
 import { fingerprint, freezeCatalog, type CatalogTool, requireGrant } from "./temporary-tool-policy.ts";
 
-export const GRANT_PATH = "/api/internal/temporary-tools/";
+export { GRANT_PATH } from "./temporary-tool-timeout.ts";
 export type FrozenTools = ReturnType<typeof freezeCatalog>;
 export type Connection = Pick<AppClient, "request" | "close">;
 export type Open = (spec: McpServerSpec, signal: AbortSignal) => Promise<Connection>;
-export const openTemporary: Open = (spec, signal) => openAppClient(spec, { onNotification() {} }, false, signal);
+export const openTemporary: Open = (spec, signal) => openAppClient(spec, { onNotification() {}, fetch: fetchPastLimit }, false, signal);
 const page = z.object({
   tools: z.array(z.unknown().refine(modelVisible).pipe(z.object({ name: z.string().min(1), inputSchema: z.record(z.string(), z.unknown()), description: z.string().optional() }))),
   nextCursor: z.string().min(1).optional(),
@@ -47,6 +50,12 @@ const rpc = z.object({
   method: z.string(), params: z.record(z.string(), z.unknown()).optional(),
 });
 
+function timedOut(error: unknown) {
+  if (error instanceof McpRpcError) return /\b(?:timeout|timed out)\b/i.test(error.detail);
+  if (error instanceof McpHttpError) return error.status === 408 || error.status === 504;
+  return error instanceof Error && (error.name === "TimeoutError" || "code" in error && error.code === "ETIMEDOUT");
+}
+
 export class TemporaryProxy {
   private readonly clients = new Map<string, Promise<Connection>>();
   private readonly stopped = new AbortController();
@@ -76,6 +85,7 @@ export class TemporaryProxy {
       requireGrant(spec && !this.stopped.signal.aborted);
       return spec;
     };
+    let deadline: AbortSignal | undefined;
     try {
       const spec = live();
       if (id === undefined) return undefined;
@@ -90,10 +100,14 @@ export class TemporaryProxy {
       const chosen = typeof params?.name === "string" ? this.frozen.get(prefix + params.name) : undefined;
       const args = params?.arguments === undefined ? {} : params.arguments;
       if (method === "tools/call" && !chosen?.accepts(args)) return error(-32602, "Tool or target outside the grant（设备、目录或操作未开放）");
-      const signal = AbortSignal.any([this.stopped.signal, AbortSignal.timeout(120_000)]);
+      deadline = AbortSignal.timeout(method === "tools/call" ? temporaryCallMs(args) : 120_000);
+      const signal = AbortSignal.any([this.stopped.signal, deadline]);
       let promise = this.clients.get(server);
       if (!promise) {
-        promise = this.open(spec, signal);
+        promise = this.open(spec, signal).catch(failure => {
+          this.clients.delete(server);
+          throw signal.aborted ? signal.reason : failure;
+        });
         this.clients.set(server, promise);
       }
       const client = await promise;
@@ -110,7 +124,14 @@ export class TemporaryProxy {
       const result = await client.request("tools/call", chosen!.call(args), signal);
       live();
       return reply(result);
-    } catch {
+    } catch (failure) {
+      const timeout = deadline?.aborted || timedOut(failure);
+      const answered = failure instanceof McpRpcError || failure instanceof McpHttpError && failure.kind === "status";
+      if (!this.stopped.signal.aborted && (timeout || answered) && current()) {
+        if (method === "tools/list") return error(-32603, timeout ? "Tool list timeout" : "Tool list failed");
+        const text = timeout ? "Tool call timeout. Check the outcome before retrying." : "Tool call failed.";
+        return reply({ isError: true, content: [{ type: "text", text }] });
+      }
       this.close();
       return error(-32001, "Temporary tool access ended or the service is unavailable");
     }

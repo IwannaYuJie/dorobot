@@ -29,7 +29,7 @@ interface QueueEntry {
     replyToId?: string;
     sendId?: string;
     dataContext?: Message["dataContext"];
-    reason?: SteerQueueReason;
+    reason?: SteerQueueReason; blockedBy?: "images" | "busy";
     /** Queued by a bot running unattended: the drained turn inherits it (a queue is a delay, not a person at the keyboard). */
     unattended?: boolean;
     peerAsk?: Message["peerAsk"];
@@ -98,6 +98,7 @@ export function queuedSteerSnapshot(ownsThread: (botId: string, threadId: string
     .map(([threadId, entry]) => [threadId, entry.items.filter((item) => !item.rowId).map((item) => ({
       queueId: item.messageId, text: item.text,
       ...(item.replyToId ? { replyToId: item.replyToId } : {}),
+      ...(item.blockedBy ? { blockedBy: item.blockedBy } : {}),
       ...(item.reason ? { reason: item.reason, why: whyHeld(threadId, item.reason) } : {}),
       ...(item.sender && shownSender(threadId, item.sender) ? { sender: shownSender(threadId, item.sender) } : {}),
     }))]));
@@ -116,7 +117,7 @@ export function queueSteeredMessage(
   botId: string,
   threadId: string,
   text: string,
-  options: { prompt?: string; replyToId?: string; sendId?: string; dataContext?: Message["dataContext"]; reason?: SteerQueueReason; unattended?: boolean; peerAsk?: Message["peerAsk"]; origin?: WorkOrigin; sender?: ResolvedSender; trigger?: UsageTrigger; callId?: string; via?: "call"; reaction?: string; fromApp?: Message["fromApp"]; relay?: Message["relay"]; rowId?: string; first?: boolean; queuedAt?: number; mentions?: string[]; aheadOfOthers?: string; threadAccessAutoApproveTools?: readonly string[] } = {},
+  options: { prompt?: string; replyToId?: string; sendId?: string; dataContext?: Message["dataContext"]; reason?: SteerQueueReason; blockedBy?: "images" | "busy"; unattended?: boolean; peerAsk?: Message["peerAsk"]; origin?: WorkOrigin; sender?: ResolvedSender; trigger?: UsageTrigger; callId?: string; via?: "call"; reaction?: string; fromApp?: Message["fromApp"]; relay?: Message["relay"]; rowId?: string; first?: boolean; queuedAt?: number; mentions?: string[]; aheadOfOthers?: string; threadAccessAutoApproveTools?: readonly string[] } = {},
 ): QueuedSteer {
   const id = newId();
   const entry = queues.get(threadId) ?? { botId, items: [] };
@@ -129,6 +130,7 @@ export function queueSteeredMessage(
     sendId: options.sendId,
     dataContext: options.dataContext,
     reason: options.reason,
+    ...(options.blockedBy ? { blockedBy: options.blockedBy } : {}),
     unattended: options.unattended,
     peerAsk: options.peerAsk,
     ...(options.origin ? { origin: options.origin } : {}),
@@ -220,35 +222,35 @@ export function drainSteeredMessages(
     if (rest.length > 0) queues.set(threadId, { botId: entry.botId, items: rest });
     else queues.delete(threadId);
     changed();
-    const appended: Message[] = [];
-    for (const item of group) {
-      const recorded = item.rowId ? store.messagesFor?.(threadId).find((message) => message.id === item.rowId) : undefined;
-      appended.push(
-        recorded ?? store.appendMessage(threadId, {
-          role: "user",
-          kind: "text",
-          text: item.text,
-          replyToId: item.replyToId,
-          sendId: item.sendId,
-          ...(item.dataContext ? { dataContext: item.dataContext } : {}),
-          queueId: item.messageId,
-          peerAsk: item.peerAsk,
-          sender: item.sender,
-          ...spokenLineFields(item.via, item.callId),
-          ...(item.fromApp ? { fromApp: item.fromApp } : {}),
-          ...(item.relay ? { relay: item.relay } : {}),
-          ...(item.reaction ? { reaction: item.reaction } : {}),
-        }),
-      );
-    }
-    if (ownerContextsEnabled()) restoreGrant(entry.botId, threadId, group[0], group);
-    const last = appended.at(-1);
-    if (!last) continue;
-    // A blank line keeps each message its own Markdown block; otherwise a trailing attachment tag merges into the next and stops being an image.
-    const prompt = group.map((item) => item.prompt).join("\n\n");
-    const mentions = group.flatMap((item) => item.mentions ?? []);
     let running: void | Promise<void>;
     try {
+      const appended: Message[] = [];
+      for (const item of group) {
+        const recorded = item.rowId ? store.messagesFor?.(threadId).find((message) => message.id === item.rowId) : undefined;
+        appended.push(
+          recorded ?? store.appendMessage(threadId, {
+            role: "user",
+            kind: "text",
+            text: item.text,
+            replyToId: item.replyToId,
+            sendId: item.sendId,
+            ...(item.dataContext ? { dataContext: item.dataContext } : {}),
+            queueId: item.messageId,
+            peerAsk: item.peerAsk,
+            sender: item.sender,
+            ...spokenLineFields(item.via, item.callId),
+            ...(item.fromApp ? { fromApp: item.fromApp } : {}),
+            ...(item.relay ? { relay: item.relay } : {}),
+            ...(item.reaction ? { reaction: item.reaction } : {}),
+          }),
+        );
+      }
+      if (ownerContextsEnabled()) restoreGrant(entry.botId, threadId, group[0], group);
+      const last = appended.at(-1);
+      if (!last) continue;
+      // A blank line keeps each message its own Markdown block; otherwise a trailing attachment tag merges into the next and stops being an image.
+      const prompt = group.map((item) => item.prompt).join("\n\n");
+      const mentions = group.flatMap((item) => item.mentions ?? []);
       running = run(
         entry.botId,
         threadId,
@@ -281,11 +283,11 @@ export function queuedSteeredMessage(
   botId: string,
   threadId: string,
   sendId: string,
-): { id: string; text: string; replyToId?: string; reason?: SteerQueueReason } | null {
+): { id: string; text: string; replyToId?: string; reason?: SteerQueueReason; blockedBy?: "images" | "busy" } | null {
   const entry = queues.get(threadId);
   if (!entry || entry.botId !== botId) return null;
   const item = entry.items.find((candidate) => candidate.sendId === sendId);
-  return item ? { id: item.messageId, text: item.text, replyToId: item.replyToId, ...(item.reason ? { reason: item.reason } : {}) } : null;
+  return item ? { id: item.messageId, text: item.text, replyToId: item.replyToId, ...(item.reason ? { reason: item.reason } : {}), ...(item.blockedBy ? { blockedBy: item.blockedBy } : {}) } : null;
 }
 
 /** Whose waiting line this is, or null when nothing waits under that id. */

@@ -2,7 +2,11 @@
 import { ApiError } from "./api";
 import type { Message } from "./store";
 
-export const optimisticMessageId = (sendId: string): string => `optimistic-${sendId}`;
+const OPTIMISTIC_MESSAGE_PREFIX = "optimistic-";
+
+export const optimisticMessageId = (sendId: string): string => `${OPTIMISTIC_MESSAGE_PREFIX}${sendId}`;
+
+export const isOptimisticMessageId = (id: string): boolean => id.startsWith(OPTIMISTIC_MESSAGE_PREFIX);
 
 export function optimisticUserMessage(
   text: string,

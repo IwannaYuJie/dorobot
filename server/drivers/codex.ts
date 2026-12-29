@@ -1,3 +1,4 @@
+import { redactTailForLog } from "../../shared/redact.ts";
 import { serverVersion } from "../environment.ts";
 import { decodeRoutedCodexConfig, managedCodexArgs, endpointCodexArgs, type CodexEndpointConfig } from "./codex-endpoint-config.ts";
 import { runCodexHttpText } from "./codex-http-text.ts";
@@ -25,7 +26,9 @@ import { cloudHomeConfigured } from "../cloud-home.ts";
 import { ChatGptPlanAuthController } from "./chatgpt-plan-auth.ts";
 import { chatgptPlanCodexArgs, PLAN_TOKEN_BRIDGE_ENV, planTokenRenewal, startPlanTokenBridge, type PlanTokenBridge } from "./codex-plan-token.ts";
 export { chatgptPlanCodexArgs } from "./codex-plan-token.ts";
-import { captureCliTree, describeSpawnFailure, killCliTree, spawnCli, waitForExit } from "../procs.ts";
+import { assertPipes, codexLaunchFailure, codexTurnStart } from "./codex-launch-failed.ts";
+import { mcpLaunchFiles } from "../mcp-private-config.ts";
+import { captureCliTree, killCliTree, spawnCli, waitForExit } from "../procs.ts";
 import { cliVersionProbe } from "../cli-version-probe.ts";
 import { codexLaunch, codexLaunchesStarting, codexLaunchSlot, codexRpcTimeoutMs, keepStopping, RELAUNCH_EXIT_WAIT_MS, spawnHoldingSlot, tryCodexLaunchSlot } from "./codex-process.ts";
 import { perTurnCustomMcp } from "../mcp-registry.ts";
@@ -67,6 +70,7 @@ import { parseProtocolAskQuestions, questionChoices } from "../../shared/ask-que
 import { codexQuestionReply, openAsyncQuestion, type CodexAsk } from "./codex-questions.ts";
 import { codexReleaseUpdate, codexUpdateCommand } from "./codex-update.ts";
 export { codexUpdateCommand };
+import { temporaryEndpoint, TEMPORARY_CLIENT_MS } from "../temporary-tool-timeout.ts";
 import { effectiveApprovalPolicy, effectiveApprovalsReviewer } from "./codex-approval-config.ts"; import { AGENTS_TOOL_TIMEOUT_SECONDS } from "./agents-tool-limit.ts"; import { COMPUTER_PROXY_TIMEOUT_MS } from "../harness-budget.ts";
 import { canUseMcpServer } from "../../shared/tool-scope.ts";
 import { assertToolScopeSupported } from "../../shared/tool-scope-support.ts";
@@ -540,12 +544,15 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         return { turnId };
       }
       const retryScale = Number(process.env.FAKE_CODEX_RETRY_SCALE ?? "1");
-      let announced = false;
-      const waitForLaunchSlot = async (attempt: number) => {
+      const { announce, launchFailed } = codexTurnStart({
+        threadId, turnId, active, emit: event => emit({ ...base(threadId, turnId), ...event }),
+        stopped: () => stopRequested, release: () => authBridge?.close(),
+        failure: error => codexLaunchFailure(error, config.cli, turn.cwd ?? homedir()),
+      });
+      const waitForLaunchSlot = async () => {
         const waiting: Turn = { stop: async () => { stopRequested = true; stopSignal.abort(); return true; }, turnId, asks: new Map() };
         active.set(threadId, waiting);
-        if (attempt === 0) emit({ ...base(threadId, turnId), type: "turn.started" });
-        announced = true;
+        announce();
         emit({ ...base(threadId, turnId), type: "runtime.notice", message: `Waiting for a free Codex slot: ${codexLaunchesStarting()} Codex runs are starting on this computer. This one starts on its own.` });
         const slot = await codexLaunchSlot(stopSignal.signal);
         if (slot && !stopRequested) return slot;
@@ -569,8 +576,10 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         const codexConfig = codexConfigMcp(env), declaredInCodexConfig = codexConfig.names;
         if (turn.toolScope !== undefined) appServerArgs.push(...codexMcpDisableArgs(declaredInCodexConfig));
         const baseEnv = new Map(Object.entries(env).filter(([, value]) => value !== undefined));
+        const launchFiles = mcpLaunchFiles();
         const mountedNames = new Set<string>();
         const selectedMcp = new Map<string, StdioMcpSpec>();
+        const temporaryMounts = new Set<string>();
         const selectedApprovals = new Map<string, McpApprovalMode>();
         const directoryMounts = new Set<string>();
         const literalEnvs = new Map<string, Record<string, string>>();
@@ -604,7 +613,11 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             if (scoped && !turn.guestConfined) approval = "approve";
             selectedMcp.set(mountName, selected);
             selectedApprovals.set(mountName, approval);
-            mountMcpServer(appServerArgs, env, mountName, selected, approval, literalEnvs.get(mountName), mountedNames, forward);
+            if (temporaryEndpoint(server)) {
+              temporaryMounts.add(mountName);
+              appServerArgs.push("-c", `mcp_servers.${mountName}.tool_timeout_sec=${TEMPORARY_CLIENT_MS / 1000}`);
+            }
+            mountMcpServer(appServerArgs, env, mountName, launchFiles.inline(selected), approval, literalEnvs.get(mountName), mountedNames, forward);
             if (turn.toolScope !== undefined && approval === "prompt") appServerArgs.push("-c", `mcp_servers.${mountName}.default_tools_approval_mode="prompt"`);
           }
         };
@@ -652,18 +665,22 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
 
         const selectionConfig: { config?: Record<string, unknown> } = turn.toolScope === undefined ? {} : { config: { mcp_servers: Object.fromEntries(
           [...selectedMcp].map(([name, server]) => [name, {
+            ...(temporaryMounts.has(name) ? { tool_timeout_sec: TEMPORARY_CLIENT_MS / 1000 } : {}),
             command: server.command, args: server.args, env_vars: Object.keys(server.env), env: {}, default_tools_approval_mode: selectedApprovals.get(name) ?? "prompt",
           }]),
         ) } };
 
         const commandCwd = permissionLaunchCwd(turn.cwd ?? homedir());
-        const releaseSlot = tryCodexLaunchSlot() ?? await waitForLaunchSlot(attempt);
+        launchFiles.moveConfigs(env);
+        const releaseSlot = tryCodexLaunchSlot() ?? await waitForLaunchSlot();
         if (!releaseSlot) return;
-        const child = spawnHoldingSlot(releaseSlot, () => spawnCli(...codexLaunch(config.cli, appServerArgs), {
+        const spawned = assertPipes(spawnHoldingSlot(releaseSlot, () => launchFiles.start(ro => spawnCli(...codexLaunch(config.cli, appServerArgs), {
           cwd: turn.cwd ?? homedir(),
           env,
           stdio: ["pipe", "pipe", "pipe"], ...customBox,
-        }, "bot"));
+          ...(ro.length ? { box: { ...customBox.box, ro } } : {}),
+        }, "bot"))));
+        const child = spawned instanceof Promise ? await spawned : spawned;
 
       let abandoned = false;
       let codexThreadId: string | null = null;
@@ -809,7 +826,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           return settle(false, failedStop);
         }
         await interruptibleDelay(Math.max(1, Math.round(delayMs * retryScale)), stopSignal.signal).promise;
-        if (!stopRequested) { try { turnConfigArgs = codexTurnConfigArgs(turn, childEnv()); } catch (error) { emit({ ...base(threadId, turnId), type: "runtime.error", message: error instanceof Error ? error.message : String(error) }); return settle(false, "rpc_error"); } void launchAttempt(attempt).catch(() => authBridge?.close()); }
+        if (!stopRequested) { try { turnConfigArgs = codexTurnConfigArgs(turn, childEnv()); } catch (error) { emit({ ...base(threadId, turnId), type: "runtime.error", message: error instanceof Error ? error.message : String(error) }); return settle(false, "rpc_error"); } void launchAttempt(attempt).catch(launchFailed); }
         else await settle(false, "interrupted");
       };
 
@@ -1268,9 +1285,9 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         if (stderrSinceOutput.length > 2048) stderrSinceOutput = stderrSinceOutput.slice(-2048);
       });
       child.on("error", (e) => {
-        if (abandoned) return;
-        emit({ ...base(threadId, turnId), type: "runtime.error", ...describeSpawnFailure(e, config.cli, turn.cwd ?? homedir()) });
-        void settle(false, "spawn_error");
+        if (abandoned || state.settled) return;
+        if (!stopRequested) emit({ ...base(threadId, turnId), type: "runtime.error", ...codexLaunchFailure(e, config.cli, turn.cwd ?? homedir()) });
+        void settle(false, stopRequested ? "interrupted" : "spawn_error");
       });
       child.on("close", (code, signal) => {
         if (abandoned) return;
@@ -1290,7 +1307,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             ? { transient: false, reason: "interrupted" }
             : classifyError({ exitCode: code, stderr: recentStderr });
         const exitMessage = `codex exited ${code}${signal ? ` (signal ${signal})` : ""} before turn/completed${
-          recentStderr ? `: ${recentStderr.slice(-300)}` : hadStreamedOutput && stderr.trim() ? "; no stderr after the last app-server output" : ""
+          recentStderr ? `: ${redactTailForLog(recentStderr, 300).text}` : hadStreamedOutput && stderr.trim() ? "; no stderr after the last app-server output" : ""
         }`;
         // Relaunch only when turn/start was never acknowledged: a replay could re-run tools the user saw.
         if (!stopRequested && codexTurnId === null && earlyNotifications.length === 0 && verdict.transient && attempt < RETRY_MAX_ATTEMPTS - 1) {
@@ -1302,7 +1319,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       });
 
       active.set(threadId, { stop, turnId, asks, steer: steerActiveTurn, pid: child.pid });
-      if (attempt === 0 && !announced) emit({ ...base(threadId, turnId), type: "turn.started" });
+      announce();
 
       try {
         const initialized = await request("initialize", {
@@ -1533,7 +1550,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       }
     };
 
-    void launchAttempt(0).catch(() => authBridge?.close());
+    void launchAttempt(0).catch(launchFailed);
     return { turnId };
   };
 

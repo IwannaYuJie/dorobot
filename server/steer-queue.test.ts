@@ -73,6 +73,14 @@ function fakeStore(bots: BotRecord[]): SteerStore & { messages: Message[] } {
 }
 
 describe("steer-queue module", () => {
+  it("retains the busy image reason on retries, queued snapshots and restore", () => {
+    const { id } = queueSteeredMessage("builder", "work", "image", { sendId: "img", blockedBy: "images" });
+    restoreSteeredMessages();
+    expect(queuedSteeredMessage("builder", "work", "img")).toMatchObject({ id, blockedBy: "images" });
+    expect(queuedSteerSnapshot(() => true).work).toEqual([{ queueId: id, text: "image", blockedBy: "images" }]);
+    drainSteeredMessages(fakeStore([]), vi.fn());
+  });
+
   it("合并同一主人连发的消息，只为最后一行恢复一次凭据，不合并陌生来源", () => {
     const bot = fakeBot("steer-owner", "owner-main", false);
     const store = fakeStore([bot]);
@@ -966,7 +974,7 @@ describe("steer-queue e2e (fake ACP fleet)", () => {
 
       const second = await api("POST", `/api/bots/${bot.id}/messages`, { text: "steer two" });
       expect(second.status).toBe(202);
-      expect(second.body).toMatchObject({ ok: true, queued: true });
+      expect(second.body).toMatchObject({ ok: true, queued: true, blockedBy: "busy" });
       const third = await api("POST", `/api/bots/${bot.id}/messages`, { text: "steer three" });
       expect(third.body.queued).toBe(true);
 

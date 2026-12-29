@@ -11,7 +11,7 @@ const MINUTE = 60_000;
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
-function setup(options: { fenced?: boolean; may?: (app: ReadApp) => boolean } = {}) {
+function setup(options: { readRuns?: () => RoutineRun[]; fenced?: boolean; may?: (app: ReadApp) => boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "omb-routine-checks-"));
   dirs.push(dir);
   let now = Date.parse("2026-10-22T08:00:00Z");
@@ -40,7 +40,7 @@ function setup(options: { fenced?: boolean; may?: (app: ReadApp) => boolean } = 
   const sorted: Array<[string, number]> = [];
   const checks = createRoutineChecks({
     dataDir: dir, reads, now: () => now, mayRead: (_bot, app) => options.may?.(app) ?? true, fenced: () => options.fenced ?? true,
-    timeZone: () => "UTC", runs: () => runs, dismissedFrom: () => [], report: (report) => { reports.push(report); },
+    timeZone: () => "UTC", runs: options.readRuns ?? (() => runs), dismissedFrom: () => [], report: (report) => { reports.push(report); },
     sorted: (routineId, count) => sorted.push([routineId, count]),
   });
   const routine = (extra: Partial<Routine> = {}): Routine => ({
@@ -169,6 +169,47 @@ describe("a routine's checks", () => {
     expect(result.wakeAt).toBe(later.start - 4 * 60 * MINUTE);
     await s.checks.check(s.routine({ checks: ["calendar"] }), { manual: false, hold: "capped" });
     expect(s.reports[1]!.remind).toEqual([]);
+  });
+
+  it("keeps mail and calendar results on a failed run read and catches up once on schedule", async () => {
+    let fail = true;
+    const runs: RoutineRun[] = [];
+    const s = setup({ readRuns: () => { if (fail) throw Error("runs unavailable"); return runs; } });
+    const routine = s.routine();
+    runs.push({ ...run("x", "completed"), routineId: "other", finishedAt: s.now() - MINUTE, output: "Done." });
+    s.mail("a", 5);
+    s.meeting("standup", 8);
+    const result = await s.checks.check(routine, { manual: false });
+    expect(result.trouble).toContain("routine runs");
+    expect(result.run?.prompt).toContain("Subject a");
+    expect(s.reports[0]?.remind?.map(event => event.title)).toEqual(["standup"]);
+    expect(s.reports[0]?.runs).toBeUndefined();
+    s.checks.commit(result.run!.key);
+    expect(JSON.parse(readFileSync(s.file, "utf8")).routines.watch.runsCursor).toBeUndefined();
+    fail = false;
+    s.advance(15 * MINUTE);
+    expect((await s.checks.check(routine, { manual: false })).run).toBeUndefined();
+    expect(s.reports[1]).toMatchObject({ runs, remind: [] });
+    s.advance(15 * MINUTE);
+    await s.checks.check(routine, { manual: false });
+    expect(s.reports[2]?.runs).toEqual([]);
+  });
+
+  it("keeps work in flight and the last good cursor when the pending-run lookup fails", async () => {
+    let fail = false;
+    const s = setup({ readRuns: () => { if (fail) throw Error("read failed"); return []; } });
+    s.mail("a", 2);
+    const routine = s.routine();
+    const first = await s.checks.check(routine, { manual: false });
+    const before = s.now();
+    fail = true;
+    s.advance(15 * MINUTE);
+    s.meeting("soon", 8);
+    const second = await s.checks.check(routine, { manual: false, hold: "running" });
+    expect(second.trouble).toContain("routine runs");
+    expect(s.checks.items(first.run!.key)?.mail).toHaveLength(1);
+    expect(s.reports[1]?.remind).toHaveLength(1);
+    expect(JSON.parse(readFileSync(s.file, "utf8")).routines.watch.runsCursor).toBe(before);
   });
 
   it("other routines' finished runs go to the brief, once", async () => {

@@ -264,7 +264,7 @@ export interface FollowupPayload {
   replyToId?: string;
   sendId?: string;
   dataContext?: Message["dataContext"];
-  reason?: SteerQueueReason;
+  reason?: SteerQueueReason; blockedBy?: "images" | "busy";
   unattended?: boolean;
   peerAsk?: Message["peerAsk"];
   mode?: "chat" | "goal";

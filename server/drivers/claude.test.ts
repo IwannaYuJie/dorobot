@@ -3810,6 +3810,30 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(JSON.parse(readFileSync(join(scratch, "idle-dump.json"), "utf8")).argv).toContain("--resume");
   }, 30_000);
 
+  it("redacts credential-shaped text from the stderr shown when the CLI exits before result", async () => {
+    const token = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789";
+    const realSpawnCli = procs.spawnCli;
+    const spawnSpy = vi.spyOn(procs, "spawnCli").mockImplementation((...args: Parameters<typeof procs.spawnCli>) => {
+      const child = realSpawnCli(...args);
+      child.stderr.on("data", (c: Buffer) => {
+        if (c.toString().includes("simulated crash")) child.stderr.emit("data", Buffer.from(` webhook signing secret whsec_${"A".repeat(32)} api key ${token}`));
+      });
+      return child;
+    });
+    try {
+      await create("exit-early");
+      await instance.adapter.sendTurn({ threadId: "t-crash-redact", text: "go" });
+      const done = await recorder.until((e) => e.type === "turn.completed");
+      expect(done).toMatchObject({ ok: false, stopReason: "exit_before_result" });
+      const error = recorder.events.find((e) => e.type === "runtime.error")!;
+      expect(error.message).toContain("simulated crash");
+      expect(error.message).not.toContain(token);
+      expect(error.message).not.toContain(`whsec_${"A".repeat(32)}`);
+    } finally {
+      spawnSpy.mockRestore();
+    }
+  });
+
   it("an exit before result becomes runtime.error + failed turn", async () => {
     await create("exit-early");
     await instance.adapter.sendTurn({ threadId: "t-crash", text: "go" });

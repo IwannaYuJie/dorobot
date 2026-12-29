@@ -1,6 +1,8 @@
 import { api } from "./api";
+import { mergeConversationTail } from "./lazy-messages";
 import { loadFullThread } from "./message-history";
 import { optimisticMessageId, optimisticUserMessage } from "./optimistic-send";
+import { latestDescendantLeaf } from "./thread-tail-sync";
 import type { Action, AppState, BotAnnouncement, Group, Message } from "./store";
 
 export interface ForkPanelState {
@@ -8,6 +10,7 @@ export interface ForkPanelState {
   ownerId: string;
   threadId: string;
   messages: Message[];
+  hasMore: boolean;
   activeLeafId: string | null;
   loading: boolean;
   loadId: string;
@@ -28,7 +31,7 @@ export function reduceForkPanel(state: AppState, action: ForkPanelAction): AppSt
     case "forkMessage": return state;
     case "openForkPanel":
       return { ...state, settingsOpen: false, computerOpen: false, inspectorOpen: false, activityOpen: false,
-        forkPanel: { kind: action.kind, ownerId: action.ownerId, threadId: action.threadId, messages: [], activeLeafId: null,
+        forkPanel: { kind: action.kind, ownerId: action.ownerId, threadId: action.threadId, messages: [], hasMore: false, activeLeafId: null,
           loading: true, loadId: action.loadId ?? "", loadFailed: false } };
     case "forkPanelLoaded": {
       const panel = state.forkPanel;
@@ -49,12 +52,16 @@ export function reduceForkPanel(state: AppState, action: ForkPanelAction): AppSt
       const optimisticId = action.message.sendId ? optimisticMessageId(action.message.sendId) : null;
       const replacedOptimistic = optimisticId && panel.messages.some((message) => message.id === optimisticId);
       const existing = panel.messages.some((message) => message.id === action.message.id);
+      const relinked = optimisticId && replacedOptimistic
+        ? panel.messages.map((message) => message.parentId === optimisticId ? { ...message, parentId: action.message.id } : message)
+        : panel.messages;
       const messages = existing || replacedOptimistic
-        ? panel.messages.map((message) => message.id === action.message.id || message.id === optimisticId ? action.message : message)
+        ? relinked.map((message) => message.id === action.message.id || message.id === optimisticId ? action.message : message)
         : action.patch && !panel.loading ? panel.messages : [...panel.messages, action.message];
-      const activeLeafId = replacedOptimistic && panel.activeLeafId === optimisticId ? action.message.id
-        : !action.patch && !panel.loading && !existing && (action.message.parentId ?? null) === panel.activeLeafId
-          ? action.message.id : panel.activeLeafId;
+      const adoptsLeaf =
+        (replacedOptimistic && (panel.activeLeafId === optimisticId || (action.message.parentId ?? null) === panel.activeLeafId)) ||
+        (!action.patch && !panel.loading && !existing && (action.message.parentId ?? null) === panel.activeLeafId);
+      const activeLeafId = adoptsLeaf ? latestDescendantLeaf(messages, action.message.id) : panel.activeLeafId;
       return { ...state, forkPanel: { ...panel, messages, activeLeafId } };
     }
     case "forkPanelActive":
@@ -63,6 +70,20 @@ export function reduceForkPanel(state: AppState, action: ForkPanelAction): AppSt
     case "closeForkPanel":
       return state.forkPanel ? { ...state, forkPanel: null } : state;
   }
+}
+
+export function hydrateForkPanelTail(
+  state: AppState,
+  action: Omit<Extract<Action, { type: "conversationMessagesHydrated" }>, "type" | "kind">,
+): AppState {
+  const panel = state.forkPanel;
+  if (!panel || panel.ownerId !== action.id || panel.threadId !== action.threadId || panel.loading || panel.loadFailed) {
+    return state;
+  }
+  const { messages, hasMore } = mergeConversationTail(panel, action, action.atStart?.fork);
+  const baseLeaf = action.activeLeafId === undefined ? panel.activeLeafId : action.activeLeafId;
+  const activeLeafId = latestDescendantLeaf(messages, baseLeaf);
+  return { ...state, forkPanel: { ...panel, messages, hasMore: Boolean(hasMore), activeLeafId } };
 }
 
 type ForkSend = Extract<Action, { type: "send" | "sendGroup" }>;
@@ -85,10 +106,14 @@ export function removeForkOptimistic(state: AppState, action: Extract<Action, { 
   const optimisticId = optimisticMessageId(action.sendId);
   if (panel?.threadId !== action.threadId || !panel.messages.some((message) => message.id === optimisticId)) return state;
   const optimistic = panel.messages.find((message) => message.id === optimisticId)!;
+  const messages = panel.messages
+    .filter((message) => message.id !== optimisticId)
+    .map((message) => message.parentId === optimisticId ? { ...message, parentId: optimistic.parentId ?? null } : message);
+  const baseLeaf = action.restoreLeafId !== undefined ? action.restoreLeafId : (optimistic.parentId ?? null);
   return { ...state, forkPanel: { ...panel,
-    messages: panel.messages.filter((message) => message.id !== optimisticId),
+    messages,
     activeLeafId: panel.activeLeafId === optimisticId
-      ? action.restoreLeafId ?? optimistic.parentId ?? null : panel.activeLeafId } };
+      ? latestDescendantLeaf(messages, baseLeaf) : panel.activeLeafId } };
 }
 
 type ForkEffect = Extract<Action, { type: "forkMessage" | "openForkPanel" }>;

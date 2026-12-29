@@ -22,7 +22,7 @@ const PERSON_ONLY = new RegExp([
 
 /** Whether a question asks for something no bot can give: a sign-in, a payment, a secret or the person's own account. */
 export function personOnly(question: string): boolean {
-  return PERSON_ONLY.test(question);
+  return PERSON_ONLY.test(question) || /(?:请[您你]?|需要[您你]?|麻烦[您你]?|先|手动|扫码|完成|确认)(?:先|重新|扫码|完成|手动)?(?:登录|登入|支付|付款)/u.test(question);
 }
 
 /** A NEEDS INPUT question split from the default its asker named after it (`Default: …`), when it named one. */

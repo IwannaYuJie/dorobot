@@ -11,6 +11,7 @@ import type { Bot, Message } from "@/state/store";
 const fixture = vi.hoisted(() => ({
   api: vi.fn(),
   load: vi.fn(),
+  dispatch: null as ReturnType<typeof vi.fn> | null,
   listeners: new Set<LiveFrameListener>(),
 }));
 const bot = (id: string, name: string, threadId: string, extra: Partial<Bot> = {}): Bot => ({
@@ -26,6 +27,7 @@ vi.mock("@/state/api", async (importOriginal) => ({ ...await importOriginal<type
 vi.mock("@/state/store-select", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/state/store-select")>(),
   useStoreSelector: (select: (state: unknown) => unknown) => select({ bots: [pepper, helper, designer, reviewer] }),
+  useOptionalStoreDispatch: () => fixture.dispatch,
 }));
 vi.mock("@/state/message-history", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/state/message-history")>(), loadFullThread: fixture.load,
@@ -39,7 +41,7 @@ vi.mock("./Avatar", () => ({
   InitialsAvatar: ({ initials }: { initials: string }) => createElement("span", { "data-avatar": initials }),
 }));
 import { ApiError } from "@/state/api";
-import { BotExchangeLine } from "./BotExchangeLine";
+import { BotExchangeLine, jumpToJobLine } from "./BotExchangeLine";
 import { HandoffExchangeHost } from "./HandoffExchange";
 
 const root = (): JobNodeRead => ({ id: "root", botId: "pepper", botName: "Pepper", threadId: "chat-1", status: "running", reply: "required", createdAt: 5_100 });
@@ -63,6 +65,9 @@ beforeEach(() => {
   fixture.listeners.clear();
   fixture.load.mockReset();
   fixture.api.mockReset();
+  fixture.dispatch = null;
+  pepper.messages = [asked];
+  pepper.hasMore = undefined;
   current = job([root(), handoff()]);
   stop = () => ({ ok: true, outcome: "stopped" });
   fixture.api.mockImplementation(async (path: string, init?: { method?: string; signal?: AbortSignal }) => {
@@ -743,5 +748,385 @@ describe("an opened exchange", () => {
     await openExchange();
     expect(shown()).toEqual([]);
     expect(note()).toBe("It isn't clear which lines of Engineer's conversation belong to this exchange, so none are shown.");
+  });
+});
+
+describe("1.0.5 projection: live phase elapsed, wait reasons, brief disclosure, auto-fold and fallback", () => {
+  it("shows live phase elapsed time, waitReason, expandable brief without step counters, and gently folds when finished", async () => {
+    setLocale("zh");
+    const base = 1_700_000_000_000;
+    vi.useFakeTimers({ now: base });
+    let answer: (value: JobRead) => void = () => {};
+    current = {
+      ...job([
+        root(),
+        handoff({
+          id: "h1",
+          status: "queued",
+          waitReason: "queue",
+          waitDetail: "等待当前并发空位",
+          phaseStartedAt: base - 12_000,
+          brief: "请检查备份清理逻辑并输出变更清单",
+        }),
+      ]),
+      now: base,
+    };
+    fixture.api.mockImplementation(async (path: string) =>
+      path.includes("wait=") ? new Promise<JobRead>((resolve) => { answer = resolve; }) : current);
+    render();
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync(() => {});
+
+    expect(line()!.textContent).toContain("排队中");
+    expect(line()!.querySelector("[data-bot-exchange-elapsed]")!.textContent).toBe("12s");
+    expect(line()!.textContent).not.toMatch(/步数|步骤|steps/i);
+
+    // Phase timer ticks live every second
+    flushSync(() => { vi.advanceTimersByTime(3_000); });
+    expect(line()!.querySelector("[data-bot-exchange-elapsed]")!.textContent).toBe("15s");
+
+    // Expand details + brief in place
+    const detailsBtn = host.querySelector<HTMLButtonElement>("[data-bot-exchange-details-toggle]")!;
+    flushSync(() => detailsBtn.click());
+    expect(host.querySelector('[data-bot-exchange-wait-detail="h1"]')!.textContent).toBe("等待当前并发空位");
+    const briefToggle = host.querySelector<HTMLButtonElement>('[data-bot-exchange-brief-toggle="h1"]')!;
+    flushSync(() => briefToggle.click());
+    expect(host.querySelector('[data-bot-exchange-brief="h1"]')!.textContent).toBe("请检查备份清理逻辑并输出变更清单");
+
+    // Task completes -> automatically gently folds into quiet ended pill
+    answer({
+      ...job([
+        { ...root(), status: "completed" },
+        handoff({
+          id: "h1",
+          status: "completed",
+          elapsedMs: 28_000,
+          finishedAt: base + 16_000,
+          brief: "请检查备份清理逻辑并输出变更清单",
+          result: "已完成清理方案梳理",
+          resultRef: { threadId: "chat-1", id: "h1", phase: "result" },
+        }),
+      ], "v2"),
+      now: base + 16_000,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync(() => {});
+
+    expect(popover()).toBeNull();
+    const endedPill = host.querySelector<HTMLButtonElement>("[data-bot-exchange-ended-summary]")!;
+    expect(endedPill).not.toBeNull();
+    expect(endedPill.getAttribute("aria-expanded")).toBe("false");
+    expect(endedPill.textContent).toContain("Engineer · 已完成 · 28s");
+
+    // Opening the folded ended pill reveals brief toggle and Jump to result
+    flushSync(() => endedPill.click());
+    expect(host.querySelector('[data-bot-exchange-jump-result="h1"]')!.textContent).toContain("查看结果");
+    expect(host.querySelector('[data-bot-exchange-brief-toggle="h1"]')).not.toBeNull();
+  });
+
+  it("falls back to saved brief and result inside HandoffExchangeView when lines are missing, and shows stalled reason", async () => {
+    setLocale("zh");
+    current = {
+      ...job([
+        root(),
+        handoff({
+          id: "h1",
+          status: "failed",
+          outcome: "stalled",
+          outcomeDetail: "连续追问同一问题未获新答复",
+          elapsedMs: 19_000,
+          brief: "核对上游变更并总结",
+          result: "多次追问后已暂停",
+          resultRef: { threadId: "chat-1", id: "h1", phase: "result" },
+        }),
+      ]),
+      now: 30_000,
+    };
+    fixture.load.mockResolvedValue({ messages: [], activeLeafId: null });
+    render();
+    await settle();
+
+    // Open folded ended pill -> open exchange
+    flushSync(() => host.querySelector<HTMLButtonElement>("[data-bot-exchange-ended-summary]")!.click());
+    const openBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find((btn) => btn.textContent === "查看交流")!;
+    flushSync(() => openBtn.click());
+    await settle();
+
+    const fallback = host.querySelector("[data-exchange-fallback]")!;
+    expect(fallback.textContent).toContain("核对上游变更并总结");
+    expect(fallback.textContent).toContain("多次追问后已暂停");
+    expect(status()!.textContent).toContain("多次追问后已暂停");
+    expect(status()!.textContent).toContain("连续追问同一问题未获新答复");
+    expect(host.querySelector('[data-bot-exchange-jump-result="h1"]')).not.toBeNull();
+  });
+
+  it("does not count requester-decided needs_input exchanges as needs-you in the multi-task summary", async () => {
+    setLocale("zh");
+    const now = Date.now();
+    current = job([
+      root(),
+      handoff({ id: "h1", botId: "engineer", botName: "Engineer", status: "needs_input", waitReason: "requester", createdAt: now - 60_000 }),
+      handoff({ id: "h2", botId: "designer", botName: "Designer", status: "running", createdAt: now - 30_000 }),
+    ]);
+    fixture.load.mockResolvedValue({ messages: [], activeLeafId: null });
+    render();
+    await settle();
+
+    expect(summary()!.hasAttribute("data-needs-you")).toBe(false);
+    expect(summary()!.textContent).toBe("2 个协作进行中 · Engineer、Designer");
+
+    flushSync(() => summary()!.click());
+    const rows = Array.from(host.querySelectorAll<HTMLButtonElement>("[data-bot-exchange]"));
+    expect(rows[0]!.getAttribute("data-state")).toBe("waiting");
+    expect(rows[0]!.textContent).toContain("等派发方处理…");
+
+    // Opening the requester-waiting exchange shows the requester decision status
+    flushSync(() => rows[0]!.click());
+    await settle();
+    expect(status()!.textContent).toContain("Engineer · 等派发方处理…");
+  });
+
+  it("loads older messages and focuses the result row when jumping to an unloaded resultRef", async () => {
+    setLocale("zh");
+    const dispatchSpy = vi.fn();
+    fixture.dispatch = dispatchSpy;
+    pepper.hasMore = true;
+    const resultMessage: Message = {
+      id: "res-msg-1",
+      role: "bot",
+      kind: "text",
+      text: "这是回传结果",
+      at: 25_000,
+      roomRequest: { id: "h1", phase: "result" },
+    } as Message;
+    current = {
+      ...job([
+        { ...root(), status: "completed" },
+        handoff({
+          id: "h1",
+          status: "completed",
+          elapsedMs: 12_000,
+          result: "已完成核对",
+          resultRef: { threadId: "chat-1", id: "h1", phase: "result" },
+        }),
+      ]),
+      now: 30_000,
+    };
+    fixture.load.mockResolvedValue({ messages: [], activeLeafId: null });
+    fixture.api.mockImplementation(async (path: string, init?: { signal?: AbortSignal }) => {
+      if (path.includes("/messages?")) return { messages: [resultMessage], hasMore: false };
+      if (path.includes("wait=")) return new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(new Error("aborted"))));
+      return current;
+    });
+
+    render({ ...pepper, busy: false });
+    await settle();
+    flushSync(() => host.querySelector<HTMLButtonElement>("[data-bot-exchange-ended-summary]")!.click());
+    const openBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find((btn) => btn.textContent === "查看交流")!;
+    flushSync(() => openBtn.click());
+    await settle();
+
+    flushSync(() => host.querySelector<HTMLButtonElement>('[data-bot-exchange-jump-result="h1"]')!.click());
+    await settle();
+
+    // Loaded older messages, exited exchange view back to parent chat, and focused the located result row
+    expect(host.querySelector("[data-handoff-exchange]")).toBeNull();
+    expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
+      type: "olderMessages",
+      threadId: "chat-1",
+      before: "p1",
+      messages: [resultMessage],
+    }));
+    expect(dispatchSpy).toHaveBeenCalledWith({
+      type: "focusMessage",
+      threadId: "chat-1",
+      messageId: "res-msg-1",
+    });
+  });
+
+  it("shows a fallback result summary instead of blindly jumping back when the result row cannot be located", async () => {
+    setLocale("zh");
+    const dispatchSpy = vi.fn();
+    fixture.dispatch = dispatchSpy;
+    const askLine: Message = {
+      id: "ask-1",
+      role: "bot",
+      kind: "text",
+      text: "请核对结果",
+      at: 10_100,
+      parentId: null,
+      from: { botId: "pepper", name: "Pepper", color: "blue" },
+      roomRequest: { id: "h1", phase: "request" },
+    } as Message;
+    const replyLine: Message = {
+      id: "reply-1",
+      role: "bot",
+      kind: "text",
+      text: "已完成核对",
+      at: 12_000,
+      parentId: "ask-1",
+    } as Message;
+    current = {
+      ...job([
+        { ...root(), status: "completed" },
+        handoff({
+          id: "h1",
+          status: "completed",
+          elapsedMs: 12_000,
+          result: "完整回退摘要：已核对 3 项结果",
+          resultRef: { threadId: "chat-1", id: "h1", phase: "result" },
+        }),
+      ]),
+      now: 30_000,
+    };
+    fixture.load.mockResolvedValue({ messages: [askLine, replyLine], activeLeafId: "reply-1" });
+
+    render({ ...pepper, busy: false });
+    await settle();
+
+    // 1) In folded ended popover: clicking jumpResult when result line isn't in chat expands fallback summary inline
+    flushSync(() => host.querySelector<HTMLButtonElement>("[data-bot-exchange-ended-summary]")!.click());
+    flushSync(() => host.querySelector<HTMLButtonElement>('[data-bot-exchange-jump-result="h1"]')!.click());
+    await settle();
+    expect(host.querySelector('[data-bot-exchange-result-fallback="h1"]')!.textContent).toContain("完整回退摘要：已核对 3 项结果");
+    expect(dispatchSpy).not.toHaveBeenCalledWith(expect.objectContaining({ type: "focusMessage" }));
+
+    // 2) Inside HandoffExchangeView (with rows loaded): clicking jumpResult stays in view and shows fallback summary
+    const openBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find((btn) => btn.textContent === "查看交流")!;
+    flushSync(() => openBtn.click());
+    await settle();
+    expect(host.querySelector("[data-handoff-exchange]")).not.toBeNull();
+
+    flushSync(() => host.querySelector<HTMLButtonElement>('[data-bot-exchange-jump-result="h1"]')!.click());
+    await settle();
+    expect(host.querySelector("[data-handoff-exchange]")).not.toBeNull();
+    expect(host.querySelector("[data-exchange-result-fallback]")!.textContent).toContain("完整回退摘要：已核对 3 项结果");
+    expect(dispatchSpy).not.toHaveBeenCalledWith(expect.objectContaining({ type: "focusMessage" }));
+  });
+
+  it("switches with whole: true when cross-thread jump locates the 81st-from-tail message beyond an 80-message cache", async () => {
+    const dispatchSpy = vi.fn();
+    const cachedTail: Message[] = Array.from({ length: 80 }, (_, index) => ({
+      id: `m-${index + 1}`,
+      role: "bot",
+      kind: "text",
+      text: `msg ${index + 1}`,
+      at: 1_000 + index * 10,
+    }));
+    const target81st: Message = {
+      id: "m-0-result",
+      role: "bot",
+      kind: "text",
+      text: "第 81 条历史结果",
+      at: 500,
+      roomRequest: { id: "h1", phase: "result" },
+    } as Message;
+    const ownerWith80 = bot("pepper", "Pepper", "chat-1", {
+      messages: cachedTail,
+      hasMore: true,
+    });
+    fixture.api.mockImplementation(async (path: string) => {
+      if (path.includes("/messages?limit=200&before=m-1")) {
+        return { messages: [target81st], hasMore: false };
+      }
+      return current;
+    });
+
+    const entry = {
+      id: "h1",
+      threadId: "work-1",
+      state: "answered" as const,
+      createdAt: 10_000,
+      asker: { botId: "pepper", name: "Pepper" },
+      helper: { botId: "engineer", name: "Engineer" },
+      resultRef: { threadId: "chat-1", id: "h1", phase: "result" as const },
+    };
+
+    const located = await jumpToJobLine(entry.resultRef, entry, {
+      bots: [ownerWith80, helper],
+      groups: [],
+      currentThreadId: "engineer-main",
+      dispatch: dispatchSpy,
+      showThreads: true,
+    });
+
+    expect(located).toBe(true);
+    expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
+      type: "olderMessages",
+      threadId: "chat-1",
+      before: "m-1",
+      messages: [target81st],
+    }));
+    expect(dispatchSpy).toHaveBeenCalledWith({
+      type: "switchTask",
+      botId: "pepper",
+      threadId: "chat-1",
+      whole: true,
+    });
+    expect(dispatchSpy).toHaveBeenCalledWith({
+      type: "focusMessage",
+      threadId: "chat-1",
+      messageId: "m-0-result",
+    });
+
+    // Also when the target is already in cache at index 0 of 81 messages (outside the latest 80 window)
+    dispatchSpy.mockClear();
+    const ownerWith81 = bot("pepper", "Pepper", "chat-1", {
+      messages: [target81st, ...cachedTail],
+      hasMore: false,
+    });
+    const locatedFromCache = await jumpToJobLine(entry.resultRef, entry, {
+      bots: [ownerWith81, helper],
+      groups: [],
+      currentThreadId: "engineer-main",
+      dispatch: dispatchSpy,
+      showThreads: true,
+    });
+    expect(locatedFromCache).toBe(true);
+    expect(dispatchSpy).toHaveBeenCalledWith({
+      type: "switchTask",
+      botId: "pepper",
+      threadId: "chat-1",
+      whole: true,
+    });
+  });
+
+  it("shows an inline bilingual hint instead of opening exchange details when folded-list locate fails without summary", async () => {
+    const dispatchSpy = vi.fn();
+    fixture.dispatch = dispatchSpy;
+    current = {
+      ...job([
+        { ...root(), status: "completed" },
+        handoff({
+          id: "h1",
+          status: "completed",
+          elapsedMs: 12_000,
+          resultRef: { threadId: "chat-1", id: "h1", phase: "result" },
+        }),
+      ]),
+      now: 30_000,
+    };
+
+    for (const [locale, expectedText] of [
+      ["zh", "原结果消息尚未加载，暂无法直接定位。"],
+      ["en", "The result line isn't loaded yet, so it couldn't be focused directly."],
+    ] as const) {
+      setLocale(locale);
+      render({ ...pepper, busy: false });
+      await settle();
+
+      const endedBtn = host.querySelector<HTMLButtonElement>("[data-bot-exchange-ended-summary]")!;
+      if (endedBtn.getAttribute("aria-expanded") !== "true") {
+        flushSync(() => endedBtn.click());
+      }
+      flushSync(() => host.querySelector<HTMLButtonElement>('[data-bot-exchange-jump-result="h1"]')!.click());
+      await settle();
+
+      expect(host.querySelector("[data-handoff-exchange]")).toBeNull();
+      const fallback = host.querySelector('[data-bot-exchange-result-fallback="h1"]');
+      expect(fallback).not.toBeNull();
+      expect(fallback!.textContent).toContain(expectedText);
+    }
   });
 });

@@ -103,14 +103,17 @@ const appName: Record<ReadApp, string> = { gmail: "Gmail", googlecalendar: "Goog
 const addressOf = (from: string): string => (/<([^<>\s]+)>/.exec(from)?.[1] ?? from).trim().toLowerCase();
 
 /** A read that failed; `severalAccounts` when it named one of the app's several connected accounts. */
-export interface ReadTrouble { app: ReadApp; signedOut: boolean; severalAccounts?: boolean }
+export interface ReadTrouble { app: ReadApp | "runs"; signedOut: boolean; severalAccounts?: boolean }
 
 export function troubleSentence(trouble: ReadonlyArray<ReadTrouble>): string | undefined {
   if (!trouble.length) return undefined;
-  const names = trouble.map((one) => appName[one.app]).join(" or ");
-  if (trouble.some((one) => one.signedOut)) return `Couldn't read ${names}. Reconnect it in Connected apps.`;
-  if (trouble.some((one) => one.severalAccounts)) return `Couldn't read ${names}. Several accounts are connected, so I read the newest one; check or reconnect it in Connected apps.`;
-  return `Couldn't read ${names}. I'll try again soon.`;
+  const names = trouble.flatMap(one => one.app === "runs" ? [] : [appName[one.app]]).join(" or ");
+  const reads = !names ? undefined
+    : trouble.some(one => one.signedOut) ? `Couldn't read ${names}. Reconnect it in Connected apps.`
+    : trouble.some(one => one.severalAccounts) ? `Couldn't read ${names}. Several accounts are connected, so I read the newest one; check or reconnect it in Connected apps.`
+    : `Couldn't read ${names}. I'll try again soon.`;
+  const runs = trouble.some(one => one.app === "runs") ? "Couldn't read routine runs. I'll try again on the next check." : undefined;
+  return [reads, runs].filter(Boolean).join(" ");
 }
 
 export function createRoutineChecks(deps: RoutineChecksDeps): RoutineChecks & {
@@ -207,16 +210,29 @@ export function createRoutineChecks(deps: RoutineChecksDeps): RoutineChecks & {
     const checks = routine.checks ?? [];
     const entry = of(routine.id);
     const at = now();
-    for (const [key, pending] of Object.entries(entry.pending ?? {})) {
-      const run = deps.runs().find((candidate) => candidate.checkKey === key);
-      if ((run && !ACTIVE.has(run.status)) || (!run && at - pending.at > PENDING_MS)) release(key);
+    const trouble: ReadTrouble[] = [];
+    const outstanding = Object.entries(entry.pending ?? {});
+    let finished: RoutineRun[] | undefined;
+    if (checks.includes("runs") || outstanding.length) {
+      try {
+        const runs = deps.runs();
+        for (const [key, pending] of outstanding) {
+          const run = runs.find(candidate => candidate.checkKey === key);
+          if ((run && !ACTIVE.has(run.status)) || (!run && at - pending.at > PENDING_MS)) release(key);
+        }
+        if (checks.includes("runs")) {
+          const since = entry.runsCursor ?? routine.createdAt;
+          finished = runs.filter(run => run.routineId !== routine.id && run.finishedAt !== undefined && run.finishedAt > since && ["completed", "failed", "missed"].includes(run.status));
+        }
+      } catch {
+        trouble.push({ app: "runs", signedOut: false });
+      }
     }
     // The first check fixes where mail is watched from, so mail a failed read or run gave back is read again.
     if (checks.includes("mail")) entry.mailCursor ??= emailSince({ now: at });
     const brief = routine.deliver === "brief";
     const aiAllowed = !context.hold && (routine.access !== "read-and-draft" || deps.fenced(routine.botId));
     const report: CheckReport = { routine, at };
-    const trouble: ReadTrouble[] = [];
     const items: CheckItems = { mail: [], prep: [], runs: [] };
     const pending: Omit<Pending, "at"> = { mail: [], prep: [], replies: [] };
     const held = new Set(Object.values(entry.pending ?? {}).flatMap((one) => [...one.mail, ...one.prep]));
@@ -306,9 +322,7 @@ export function createRoutineChecks(deps: RoutineChecksDeps): RoutineChecks & {
       }
     }
 
-    if (checks.includes("runs")) {
-      const since = entry.runsCursor ?? routine.createdAt;
-      const finished = deps.runs().filter((run) => run.routineId !== routine.id && run.finishedAt !== undefined && run.finishedAt > since && ["completed", "failed", "missed"].includes(run.status));
+    if (finished) {
       if (brief) {
         report.runs = finished;
         entry.runsCursor = at;

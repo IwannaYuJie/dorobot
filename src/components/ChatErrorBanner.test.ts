@@ -77,10 +77,14 @@ describe("ChatNotice", () => {
     expect(markup({ kind: "bot-gone", botName: null })).toContain('role="status"');
   });
 
-  it("says why a pressed Steer left pictures queued", () => {
+  it("says why a pressed Steer left pictures or a busy follow-up queued", () => {
     const text = markup({ kind: "steer-images", botName: null });
     expect(text).toContain("Pictures can&#x27;t be steered into this bot&#x27;s running turn. Your message will be sent as the next turn.");
     expect(text).toContain('role="status"');
+
+    const busy = markup({ kind: "steer-busy", botName: null });
+    expect(busy).toContain("This bot is busy right now. Your message will be sent as the next turn.");
+    expect(busy).toContain('role="status"');
   });
 
   it("shows the server's own words when a deletion went through with something left to tidy", () => {

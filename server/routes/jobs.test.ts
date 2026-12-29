@@ -41,6 +41,7 @@ async function serve(f: Fixture, recheckMs = 60_000): Promise<string> {
   f.subscribers = () => listeners;
   const routes = [createJobRoutes({
     store,
+    questionRows: (thread, ids) => ids ? store.messagesById(thread, ids) : store.messagesFor(thread),
     coordinator: { job: () => {
       f.reads += 1;
       if (f.failing) throw new Error("runtime.db is not readable");
@@ -119,6 +120,35 @@ describe("GET /api/threads/:id/job", () => {
     expect((await get(base, `/api/threads/${f.threadId}/job?scope=all`)).status).toBe(400);
     expect((await get(base, `/api/threads/${f.threadId}/job?wait=999999`)).status).toBe(400);
     expect((await get(base, `/api/threads/${f.threadId}/job?since=-1`)).status).toBe(400);
+  });
+
+  it.each(["needs-input", "choice", "live"])("projects one %s reference on both reads until the original closes", async kind => {
+    const f = fixture();
+    const helper = f.store.createBot({ name: "Builder" });
+    const originThreadId = helper.threadId;
+    const requestId = kind === "needs-input" ? "needs-input-a-1" : "pick-1";
+    const card = { title: "Question", subtitle: "Which?", options: ["A", "B"], requestId, requestType: "question" as const };
+    const msg = f.store.appendMessage(originThreadId, { role: "bot", kind: "options", card });
+    if (kind === "live") f.store.setTaskActivity(helper.id, originThreadId, "waiting-on-you");
+    const child = f.root({ id: "a", parentId: "root", depth: 1, status: kind === "live" ? "running" : "needs_input",
+      assignee: { botId: helper.id, destination: { kind: "work_thread", threadId: originThreadId } },
+      ...(kind === "choice" ? { cards: [msg.id] } : {}) });
+    f.rows = [f.root({ status: "waiting" }), child];
+    const base = await serve(f);
+    const read = async (id: string) => (await get(base, `/api/threads/${id}/job?since=0`)).body;
+    const before = await read(f.threadId);
+    const ref = { requestId, originThreadId, messageId: msg.id };
+    expect(before.nodes[1].questionRefs).toEqual([ref]);
+    expect((await read(originThreadId)).nodes[1].questionRefs).toEqual([ref]);
+    expect(f.store.messagesFor(f.threadId).some(m => m.card?.requestId === requestId)).toBe(false);
+    f.hidden.add(originThreadId);
+    expect(JSON.stringify(await read(f.threadId))).not.toContain(requestId);
+    f.hidden.clear();
+    f.store.patchMessage(originThreadId, msg.id, { card: { ...card, answered: "answer" } });
+    const after = await read(f.threadId);
+    expect(after.version).not.toBe(before.version);
+    expect(after.nodes[1].questionRefs).toBeUndefined();
+    expect((await read(originThreadId)).nodes[1].questionRefs).toBeUndefined();
   });
 
   it("holds a read until the job changes, waking on the store's change feed", async () => {

@@ -9,13 +9,14 @@ export interface QueuedReasonDeps {
   /** The bot's threads that hold a slot now, and how many it may run at once when a bot starts the work. */
   slots(botId: string): { busy: { threadId: string; title: string }[]; limit: number };
   groupTurn(botId: string): boolean;
-  behindPerson(node: HandoffView): { kind: PersonWaitKind; title: string } | undefined;
+  behindPerson(node: HandoffView): { kind: PersonWaitKind; title: string; threadId?: string } | undefined;
 }
 
 /** `showTitle`: name the busy threads it allows; only for the receiver itself, whose own threads they are. Otherwise just the count. */
 export function createQueuedReason(deps: QueuedReasonDeps) {
   return (node: HandoffView, showTitle?: (threadId: string) => boolean): string => {
     const card = deps.behindPerson(node);
+    if (card && showTitle && card.threadId && !showTitle(card.threadId)) return "waiting for a free slot while that teammate waits on the person";
     if (card) return `waiting for a free slot: that teammate is waiting on the person's ${card.kind === "question" ? "answer" : card.kind} in its thread ${JSON.stringify(card.title)}; tell the person to open it`;
     // A room's handoff waits on the room, not on these.
     if (node.groupId) return "waiting for that teammate to be free";

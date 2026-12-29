@@ -29,6 +29,13 @@ const base = {
 };
 
 describe("buildTurnDigest", () => {
+  it("drops a report before extracting the first sentence and keeps sticker handling", () => {
+    const envelope = '{"bot":"Atlas","task":"Check","status":"completed","result":"3 rows. Done."}';
+    const reply = `${envelope}\nThe export looks fine. {{sticker:ok}}`;
+    expect(buildTurnDigest({ ...base, activities: [], memory: [], reply }).reply).toBe("The export looks fine.");
+    expect(buildTurnDigest({ ...base, activities: [], memory: [], reply: `${envelope}\n{{sticker:ok}}` }).reply).toBe("");
+  });
+
   it("groups path-titled reads by engine identity and keeps commands separate", () => {
     const read = (name: string, readTool: "read" | "read_file", ok: boolean) => {
       const row = activity(name, ok);

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import type { JobProjection, JobQuestionRef } from "../shared/job-projection.ts";
 import type { Assignment, AssignmentStoppedBy } from "./runtime/types.ts";
 
 export type JobScope = "job" | "turn";
@@ -13,7 +14,7 @@ export interface ConversationState {
   queued: number;
 }
 
-export interface JobNode {
+export interface JobNode extends JobProjection {
   id: string;
   rootId: string;
   parentId?: string;
@@ -64,6 +65,8 @@ export interface JobInput {
   scopes: readonly string[];
   rows: readonly Assignment[];
   conversation: ConversationState;
+  holds?: ReadonlyMap<string, string>;
+  questionsOf?(row: Assignment): JobQuestionRef[];
   activityOf(row: Assignment): string | undefined;
   nameOf(botId: string): string | undefined;
   titleOf(row: Assignment): string | undefined;
@@ -102,7 +105,7 @@ export function jobView(input: JobInput): JobView {
   const live = input.scope === "turn"
     ? scoped.filter((row) => !ended(row) && row.status !== "waiting")
     : input.rows.filter((row) => !ended(row) && counts(row));
-  const parked = live.filter((row) => row.status === "needs_input");
+  const parked = live.filter((row) => row.status === "needs_input" && !row.decide);
   const asking = live.filter((row) => row.status === "running" && input.activityOf(row) === "waiting-on-you");
   const { conversation } = input;
   const lead = scoped.at(-1);
@@ -150,13 +153,18 @@ export function jobView(input: JobInput): JobView {
     else if (row.status === "resume") tally.queued += 1;
     else tally[row.status] += 1;
   }
-  const version = createHash("sha256").update(JSON.stringify([
-    state, conversation.busy, conversation.activity ?? "", conversation.queued, asking.map((row) => row.id),
-    input.rows.map((row) => [row.id, row.status, row.outcome ?? "", row.stoppedBy?.kind ?? "", row.executions, row.question ?? ""]),
-  ])).digest("base64url").slice(0, 16);
   const node = (row: Assignment): JobNode => {
     const { destination } = row.assignee;
     const title = input.titleOf(row);
+    const activity = row.status === "running" ? input.activityOf(row) : undefined;
+    const waitReason = row.status === "queued" ? "queue" : row.status === "resume" ? "resume"
+      : row.status === "waiting" ? "teammates" : row.status === "needs_input" ? row.decide ? "requester" : "person"
+      : activity === "waiting-on-you" ? "person" : activity === "parked.computer" ? "computer" : undefined;
+    const waitDetail = input.holds?.get(row.id);
+    const questionRefs = waitReason === "person" ? input.questionsOf?.(row) : undefined;
+    const parent = row.parentId ? byId.get(row.parentId) : undefined;
+    const direct = row.parentId && !destination.groupId && row.mode !== "notify" && !row.proactiveOrigin;
+    const phaseStartedAt = row.status === "running" ? row.startedAt ?? row.createdAt : row.lastActivityAt;
     const result = ended(row) || row.status === "waiting" || row.status === "needs_input" ? row.result : "";
     return {
       id: row.id, rootId: row.rootId, ...(row.parentId ? { parentId: row.parentId } : {}), depth: row.depth,
@@ -164,15 +172,29 @@ export function jobView(input: JobInput): JobView {
       ...(title ? { threadTitle: title } : {}), ...(destination.groupId ? { groupId: destination.groupId } : {}),
       status: row.status, ...(row.outcome ? { outcome: row.outcome } : {}), ...(row.outcomeDetail ? { outcomeDetail: row.outcomeDetail } : {}), ...(row.stoppedBy ? { stoppedBy: row.stoppedBy } : {}),
       ...(row.question ? { question: row.question } : {}), mode: row.mode, reply: row.reply,
+      ...(row.parentId ? { brief: row.brief } : {}),
+      ...(!ended(row) ? { phaseStartedAt } : {}),
+      elapsedMs: Math.max(0, (row.finishedAt ?? input.now) - row.createdAt),
+      ...(waitReason ? { waitReason } : {}), ...(waitDetail ? { waitDetail } : {}),
+      ...(questionRefs?.length ? { questionRefs } : {}),
+      ...(direct && row.startedAt !== undefined ? { requestRef: { threadId: destination.threadId, id: row.id, phase: "request" } } : {}),
+      ...(direct && ended(row) && row.reportedAt !== undefined && parent && shows(parent)
+        ? { resultRef: { threadId: parent.assignee.destination.threadId, id: row.id, phase: "result" } } : {}),
       awaited: input.scope === "job" ? counts(row) : starts.has(row.id),
       createdAt: row.createdAt, ...(row.startedAt !== undefined ? { startedAt: row.startedAt } : {}),
       ...(row.finishedAt !== undefined ? { finishedAt: row.finishedAt } : {}), executions: row.executions,
       ...(result ? { result: input.full || result.length <= RESULT_CLIP ? result : `${result.slice(0, RESULT_CLIP)}…` } : {}),
     };
   };
+  const nodes = ordered.map(node);
+  const version = createHash("sha256").update(JSON.stringify([
+    state, conversation.busy, conversation.activity ?? "", conversation.queued, asking.map((row) => row.id),
+    input.rows.map((row) => [row.id, row.status, row.outcome ?? "", row.stoppedBy?.kind ?? "", row.executions, row.question ?? ""]),
+    nodes.map(n => [n.id, n.waitReason, n.waitDetail, n.phaseStartedAt, n.questionRefs, n.requestRef, n.resultRef]),
+  ])).digest("base64url").slice(0, 16);
   return {
     threadId: input.threadId, scope: input.scope, since: input.since, now: input.now, state, reason, version, conversation,
-    roots: [...input.scopes], nodes: ordered.map(node), hidden: input.rows.length - shown.length, counts: tally,
+    roots: [...input.scopes], nodes, hidden: input.rows.length - shown.length, counts: tally,
     needsInput: [...parked, ...asking].filter((row) => input.visible(row.assignee.destination.threadId)).map((row) => ({
       id: row.id, botId: row.assignee.botId, botName: nameOf(row.assignee.botId), threadId: row.assignee.destination.threadId,
       question: row.question ?? "An approval is waiting in its conversation",

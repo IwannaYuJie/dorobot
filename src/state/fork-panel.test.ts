@@ -1,11 +1,13 @@
-import { expect, it } from "vitest";
-import { addForkOptimistic, reduceForkPanel, removeForkOptimistic, type ForkPanelState } from "./fork-panel";
-import { initialState, reducer, type AppState, type Message } from "./store";
+import { expect, it, vi } from "vitest";
+import { addForkOptimistic, hydrateForkPanelTail, reduceForkPanel, removeForkOptimistic, type ForkPanelState } from "./fork-panel";
+import { tailSnapshot } from "./thread-tail-sync";
+import { loadOlderPage } from "./message-history";
+import { initialState, reducer, visibleMessages, type Action, type AppState, type Message } from "./store";
 
 const source: Message = { id: "source", role: "user", kind: "text", text: "Start", at: 1, parentId: null };
 const panel = (): ForkPanelState => ({
   kind: "bot", ownerId: "bot", threadId: "fork", messages: [source], activeLeafId: source.id,
-  loading: false, loadId: "load-1", loadFailed: false,
+  hasMore: false, loading: false, loadId: "load-1", loadFailed: false,
 });
 const state = (forkPanel = panel()): AppState => ({
   forkPanel, bots: [{ id: "bot", threadId: "main" }], groups: [],
@@ -56,4 +58,55 @@ it("prefers a live patch over an older fetched copy while loading", () => {
   const loaded = reduceForkPanel(updated, { type: "forkPanelLoaded", threadId: "fork", loadId: "load-2", messages: [source], activeLeafId: source.id });
   expect(loaded.forkPanel).toMatchObject({ loading: false, activeLeafId: source.id });
   expect(loaded.forkPanel?.messages[0]?.text).toBe("Updated");
+});
+
+it("hydrates a fork panel tail resync while preserving live patches and advancing activeLeafId", () => {
+  const missing: Message = { id: "m1", role: "bot", kind: "text", text: "Missing middle", at: 2, parentId: source.id };
+  const livePatched: Message = { id: "m2", role: "bot", kind: "text", text: "Patched live", at: 3, parentId: missing.id };
+  const staleM2: Message = { ...livePatched, text: "Stale copy" };
+  const start = state({ ...panel(), messages: [source, staleM2] });
+  const atStart = tailSnapshot(start, "fork", start.forkPanel!.messages);
+  const updated = reduceForkPanel(start, { type: "forkPanelMessage", threadId: "fork", patch: true, message: livePatched });
+  const synced = hydrateForkPanelTail(updated, {
+    id: "bot",
+    threadId: "fork",
+    atStart,
+    messages: [source, missing, staleM2],
+    activeLeafId: livePatched.id,
+  });
+  expect(synced.forkPanel?.messages.map((m) => m.id)).toEqual([source.id, missing.id, livePatched.id]);
+  expect(synced.forkPanel?.messages[2]?.text).toBe("Patched live");
+  expect(synced.forkPanel?.activeLeafId).toBe(livePatched.id);
+});
+
+it.each(["bot", "group"] as const)("pages back across a large gap in an independent %s fork", async (kind) => {
+  const chain: Message[] = Array.from({ length: 303 }, (_, i) => ({
+    ...source, id: `m${i}`, parentId: i ? `m${i - 1}` : null, at: i,
+  }));
+  const start = { ...initialState, forkPanel: { ...panel(), kind, messages: [chain[0]!, ...chain.slice(222)] } };
+  let current = reducer(start, {
+    type: "conversationMessagesHydrated", kind: "fork", id: "bot", threadId: "fork",
+    messages: chain.slice(223), activeLeafId: "m302", hasMore: true,
+  });
+  expect(current.forkPanel?.hasMore).toBe(true);
+  const fetchPage = vi.fn()
+    .mockResolvedValueOnce(Response.json({ messages: chain.slice(23, 223), hasMore: true }))
+    .mockResolvedValueOnce(Response.json({ messages: chain.slice(0, 23), hasMore: false }));
+  vi.stubGlobal("fetch", fetchPage);
+  const inFlight = new Set<string>();
+  try {
+    for (const before of ["m223", "m23"]) {
+      const load = { type: "loadOlderMessages", threadId: "fork" } as const;
+      current = reducer(current, load);
+      const page = await new Promise<Action>((resolve, reject) => loadOlderPage(load, current, inFlight, resolve, reject));
+      expect(fetchPage.mock.calls.at(-1)?.[0]).toBe(`/api/threads/fork/messages?limit=200&before=${before}`);
+      current = reducer(current, page);
+      expect(current.forkPanel?.hasMore).toBe(before === "m223");
+      expect(current.loadingOlder.fork).toBeUndefined();
+    }
+    expect(visibleMessages(current.forkPanel!)).toEqual(chain);
+    expect(current.forkPanel?.messages).toHaveLength(chain.length);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

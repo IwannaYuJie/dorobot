@@ -1,4 +1,5 @@
 // With `wait` and the `version` a previous read returned, the request is held until the job changes or the wait runs out.
+import { liveCardKind } from "../../shared/live-approval.ts";
 import type { RequestAuth } from "../request-auth.ts";
 import type { SessionRegistry } from "../sessions.ts";
 import type { Viewer, VisibleSet } from "../bot-visibility.ts";
@@ -6,7 +7,7 @@ import { queuedChannelSends } from "../channel-queue.ts";
 import type { Coordinator } from "../coordinator.ts";
 import { jobView, type ConversationState, type JobScope, type JobView } from "../job-view.ts";
 import { hasQueuedSteeredMessages } from "../steer-queue.ts";
-import type { Store } from "../store.ts";
+import type { Message, Store } from "../store.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 /** Clients ask again with the version they got. */
@@ -15,7 +16,8 @@ const RECHECK_MS = 2_000;
 const SETTLE_MS = 150;
 
 export interface JobRouteDeps {
-  store: Pick<Store, "bot" | "botByThread" | "groupByThread" | "taskByThread" | "groupTaskByThread" | "onChange">;
+  store: Pick<Store, "bot" | "botByThread" | "groupByThread" | "taskByThread" | "groupTaskByThread" | "onChange" | "messagesFor">;
+  questionRows?(threadId: string, ids?: readonly string[]): Message[];
   coordinator: Pick<Coordinator, "job" | "node" | "stopHandoff">;
   /** Why this reader may not stop this conversation's work (a shared conversation's request is its asker's), or null. */
   stopRefusal?(auth: RequestAuth, threadId: string): string | null;
@@ -49,9 +51,21 @@ export function createJobRoutes(deps: JobRouteDeps): RouteHandler {
     const conversation = conversationOf(threadId);
     if (!conversation) return null;
     const owner = store.botByThread(threadId);
-    const { scopes, rows } = coordinator.job(threadId, since, owner?.id);
+    const { scopes, rows, holds } = coordinator.job(threadId, since, owner?.id);
     return jobView({
-      threadId, scope, since, now: now(), scopes, rows, conversation, full,
+      threadId, scope, since, now: now(), scopes, rows, conversation, full, holds,
+      questionsOf: row => {
+        const originThreadId = row.assignee.destination.threadId;
+        if (row.assignee.destination.groupId) return [];
+        const parked = row.status === "needs_input" && !row.cards?.length;
+        const request = parked ? `needs-input-${row.id}-${row.executions}` : undefined;
+        const messages = parked ? store.messagesFor(originThreadId) : deps.questionRows?.(originThreadId, row.cards) ?? [];
+        return messages.flatMap(({ id, card, inbox }) => {
+          if (inbox || !card?.requestId || card.requestType !== "question" || card.stopped || liveCardKind(card) !== "question") return [];
+          if (request && card.requestId !== request) return [];
+          return [{ requestId: card.requestId, originThreadId, messageId: id }];
+        });
+      },
       activityOf: (row) => row.assignee.destination.groupId
         ? store.bot(row.assignee.botId)?.activity
         : store.taskByThread(row.assignee.botId, row.assignee.destination.threadId)?.activity,

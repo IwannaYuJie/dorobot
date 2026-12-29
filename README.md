@@ -1,8 +1,8 @@
-# DoroBot 1.0.0
+# DoroBot 1.0.5
 
-[查看更新日志](CHANGELOG.md) · [下载 v1.0.0](https://github.com/IwannaYuJie/dorobot/releases/tag/v1.0.0)
+[查看更新日志](CHANGELOG.md) · [下载 v1.0.5](https://github.com/IwannaYuJie/dorobot/releases/tag/v1.0.5)
 
-本版改用三段式版本号，沿用原有数据格式。更新前请退出正在运行的程序，备份数据目录。
+本版改进任务进度展示、消息同步与历史加载，沿用原有数据格式。更新前请退出正在运行的程序，备份数据目录。
 
 **面向本地部署与个人自用的多助手 AI 聊天工作台**——基于 [OpenMausBot](https://github.com/milind-soni/OpenMausBot) 二次开发，默认采用复古 QQ 2008 界面风格，支持多引擎接入、多主题切换与多端远程协作。
 
@@ -14,12 +14,12 @@
 
 ## 一键安装
 
-安装脚本下载 [v1.0.0 对应平台的便携包](https://github.com/IwannaYuJie/dorobot/releases/tag/v1.0.0) 并核对 SHA-256。包内已有 Node.js 和编译好的本地服务、网页界面，无需另外安装 Node.js、pnpm 或 Electron。
+安装脚本下载 [v1.0.5 对应平台的便携包](https://github.com/IwannaYuJie/dorobot/releases/tag/v1.0.5) 并核对 SHA-256。包内已有 Node.js 和编译好的本地服务、网页界面，无需另外安装 Node.js、pnpm 或 Electron。
 
 **Windows x64** · 在 PowerShell 中运行
 
 ```powershell
-irm https://raw.githubusercontent.com/IwannaYuJie/dorobot/v1.0.0/install.ps1 | iex
+irm https://raw.githubusercontent.com/IwannaYuJie/dorobot/v1.0.5/install.ps1 | iex
 ```
 
 打开 `%LOCALAPPDATA%\DoroBot`，双击 `DoroBot.cmd`。等窗口显示 `Listening` 后双击 `Pair.cmd`，打开它给出的本机登录链接。
@@ -27,7 +27,7 @@ irm https://raw.githubusercontent.com/IwannaYuJie/dorobot/v1.0.0/install.ps1 | i
 **macOS / Linux** · 在终端中运行（Apple 芯片、Intel Mac、Linux glibc x64 或 ARM64）
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/IwannaYuJie/dorobot/v1.0.0/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/IwannaYuJie/dorobot/v1.0.5/install.sh | bash
 ```
 
 运行 `~/.local/share/dorobot/dorobot`，另开终端执行 `~/.local/share/dorobot/dorobot pair` 获取登录链接。Intel Mac 包不含本地向量嵌入组件。

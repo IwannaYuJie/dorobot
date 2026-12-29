@@ -1,4 +1,6 @@
 // The bots' exchanges under the person's latest request, read from the conversation's job.
+import type { JobLineRef, JobProjection, JobQuestionRef } from "../../shared/job-projection.ts";
+
 type Status = "queued" | "running" | "needs_input" | "waiting" | "resume" | "completed" | "failed" | "cancelled";
 
 /** The fields of `GET /api/threads/:id/job` the line reads. */
@@ -10,7 +12,7 @@ export interface ExchangeStoppedBy {
   intervened?: boolean;
 }
 
-export interface JobNodeRead {
+export interface JobNodeRead extends JobProjection {
   id: string;
   parentId?: string;
   botId: string;
@@ -21,15 +23,19 @@ export interface JobNodeRead {
   outcome?: string;
   outcomeDetail?: string;
   stoppedBy?: ExchangeStoppedBy;
+  question?: string;
   reply: "required" | "optional" | "none";
   createdAt: number;
   finishedAt?: number;
+  result?: string;
 }
 
 export interface JobRead {
   threadId?: string;
   roots?: string[];
   since: number;
+  now?: number;
+  state?: string;
   version: string;
   nodes: JobNodeRead[];
   needsInput: Array<{ id: string }>;
@@ -37,7 +43,7 @@ export interface JobRead {
 
 export type ExchangeState = "asking" | "working" | "waiting" | "needs-you" | "answered" | "stopped" | "expired" | "failed";
 
-export interface BotExchangeEntry {
+export interface BotExchangeEntry extends JobProjection {
   /** The hand-off's assignment: what Stop names. */
   id: string;
   /** No bot id: the asker works in a conversation the reader may not open. */
@@ -45,19 +51,70 @@ export interface BotExchangeEntry {
   helper: { botId: string; name: string };
   threadId: string;
   state: ExchangeState;
+  outcome?: string;
+  outcomeDetail?: string;
   stoppedBy?: ExchangeStoppedBy;
   createdAt: number;
   finishedAt?: number;
+  result?: string;
 }
 
 export const exchangeEnded = (state: ExchangeState): boolean =>
   state === "answered" || state === "stopped" || state === "expired" || state === "failed";
 
-export function exchangeState(node: Pick<JobNodeRead, "status" | "outcome">, needsYou: boolean): ExchangeState {
+export function hasJobProjection(entry: Pick<BotExchangeEntry, keyof JobProjection | "result">): boolean {
+  return (
+    entry.brief !== undefined
+    || entry.phaseStartedAt !== undefined
+    || entry.elapsedMs !== undefined
+    || entry.waitReason !== undefined
+    || entry.waitDetail !== undefined
+    || entry.requestRef !== undefined
+    || entry.resultRef !== undefined
+    || Boolean(entry.questionRefs?.length)
+    || entry.result !== undefined
+  );
+}
+
+/** Live phase elapsed time while active (`phaseStartedAt` when present), or total elapsed time once ended. */
+export function exchangePhaseElapsedMs(
+  entry: Pick<BotExchangeEntry, "state" | "phaseStartedAt" | "elapsedMs" | "createdAt" | "finishedAt">,
+  now: number,
+): number {
+  if (!exchangeEnded(entry.state)) {
+    if (entry.phaseStartedAt !== undefined) return Math.max(0, now - entry.phaseStartedAt);
+    if (entry.elapsedMs !== undefined) return Math.max(0, entry.elapsedMs);
+    return Math.max(0, now - entry.createdAt);
+  }
+  if (entry.elapsedMs !== undefined) return Math.max(0, entry.elapsedMs);
+  return Math.max(0, (entry.finishedAt ?? now) - entry.createdAt);
+}
+
+export function formatCompactElapsed(ms: number): string {
+  const sec = Math.max(0, Math.floor(ms / 1_000));
+  if (sec < 60) return `${sec}s`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m`;
+  const hr = Math.floor(min / 60);
+  const remMin = min % 60;
+  return remMin > 0 ? `${hr}h${remMin}m` : `${hr}h`;
+}
+
+export function findJobLineMessage<T extends { id: string; roomRequest?: { id: string; phase: "request" | "result" } }>(
+  messages: readonly T[],
+  ref: JobLineRef,
+): T | undefined {
+  return messages.find((message) => message.roomRequest?.id === ref.id && message.roomRequest?.phase === ref.phase);
+}
+
+export function exchangeState(
+  node: Pick<JobNodeRead, "status" | "outcome" | "waitReason">,
+  needsYou: boolean,
+): ExchangeState {
   switch (node.status) {
     case "queued": return "asking";
-    case "needs_input": return "needs-you";
-    case "running": return needsYou ? "needs-you" : "working";
+    case "needs_input": return node.waitReason === "requester" ? "waiting" : "needs-you";
+    case "running": return needsYou && node.waitReason !== "requester" ? "needs-you" : "working";
     case "waiting": return "waiting";
     case "resume": return "working";
     case "completed": return "answered";
@@ -85,8 +142,19 @@ export function exchangesOf(job: JobRead, teammate: string): BotExchangeEntry[] 
       threadId: node.threadId,
       state,
       createdAt: node.createdAt,
+      ...(node.outcome ? { outcome: node.outcome } : {}),
+      ...(node.outcomeDetail ? { outcomeDetail: node.outcomeDetail } : {}),
       ...(node.stoppedBy ? { stoppedBy: node.stoppedBy } : {}),
       ...(node.finishedAt !== undefined ? { finishedAt: node.finishedAt } : {}),
+      ...(node.brief !== undefined ? { brief: node.brief } : {}),
+      ...(node.phaseStartedAt !== undefined ? { phaseStartedAt: node.phaseStartedAt } : {}),
+      ...(node.elapsedMs !== undefined ? { elapsedMs: node.elapsedMs } : {}),
+      ...(node.waitReason !== undefined ? { waitReason: node.waitReason } : {}),
+      ...(node.waitDetail !== undefined ? { waitDetail: node.waitDetail } : {}),
+      ...(node.requestRef !== undefined ? { requestRef: node.requestRef } : {}),
+      ...(node.resultRef !== undefined ? { resultRef: node.resultRef } : {}),
+      ...(node.questionRefs?.length ? { questionRefs: node.questionRefs as JobQuestionRef[] } : {}),
+      ...(node.result !== undefined ? { result: node.result } : {}),
     });
   }
   const open = (entry: BotExchangeEntry) => Number(!exchangeEnded(entry.state));

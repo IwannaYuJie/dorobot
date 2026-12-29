@@ -320,7 +320,7 @@ export function createInstanceRoutes(deps: InstanceRouteDeps): RouteHandler {
       if (state.phase !== "waiting") registry.forgetSnapshots();
       return json(res, 200, { auth: state });
     }
-    const instanceAction = /^\/api\/instances\/([\w.-]+)\/(refresh-models|install|check|auth\/start|auth\/complete|auth\/cancel|auth\/sign-out)$/.exec(path);
+    const instanceAction = /^\/api\/instances\/([\w.-]+)\/(refresh-models|install|check|test-tools|auth\/start|auth\/complete|auth\/cancel|auth\/sign-out)$/.exec(path);
     if (method === "POST" && instanceAction) {
       if (!String(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) {
         return json(res, 415, { error: "content-type must be application/json" });
@@ -330,6 +330,16 @@ export function createInstanceRoutes(deps: InstanceRouteDeps): RouteHandler {
       const owner = auth.kind === "session" ? auth.session.id : "loopback";
       if (action.startsWith("auth/")) res.setHeader("cache-control", "no-store");
       try {
+        if (action === "test-tools") {
+          const instance = registry.get(instanceId);
+          if (!instance) return json(res, 404, { error: "unknown instance" });
+          if (instance.driverKind !== "openai-compat" || !instance.probeTool) return json(res, 400, { error: "saved OpenAI-compatible instance required" });
+          const body = await readBody(req, 4096);
+          const model = typeof body?.model === "string" ? body.model.trim() : "";
+          if (!model) return json(res, 400, { error: "model is required" });
+          res.setHeader("cache-control", "no-store");
+          return json(res, 200, await instance.probeTool(model));
+        }
         if (action === "check") {
           const instance = registry.get(instanceId);
           if (!instance) return json(res, 404, { error: "unknown instance" });

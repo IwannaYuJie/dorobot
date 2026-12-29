@@ -188,7 +188,7 @@ for (let index = 0; process.env.FAKE_CODEX_MCP_OVERRIDES === "1" && index < proc
     for (const [, key] of process.argv[index]!.matchAll(/("(?:[^"\\]|\\.)*") = \{ enabled = false \}/g)) mcpOverrides[JSON.parse(key!) as string] = { enabled: false };
     continue;
   }
-  const match = process.argv[index - 1] === "-c" ? /^mcp_servers\.([^.]+)\.([^.]+)=(.*)$/.exec(process.argv[index]!) : null;
+  const match = process.argv[index - 1] === "-c" ? /^mcp_servers\.([^.]+)\.([^.=]+)=(.*)$/.exec(process.argv[index]!) : null;
   if (match) (mcpOverrides[match[1]!] ??= {})[match[2]!] = JSON.parse(match[3]!);
 }
 // codex-cli 0.160 config/read reports every shell_environment_policy field, null when unset. A `-c
@@ -264,6 +264,8 @@ const startStdioMcp = (mount: Record<string, unknown>, handshake: unknown): Prom
   const done = (result: McpStartup) => { clearTimeout(timer); child.kill(); resolve(result); };
   const timer = setTimeout(() => done({ status: "failed", error: "startup timed out" }), 20_000);
   child.on("error", (error) => done({ status: "failed", error: mcpError(error) }));
+  child.on("close", () => done({ status: "failed", error: "connection closed: initialize response" }));
+  child.stdin.on("error", () => {});
   const write = (frame: object) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...frame })}\n`);
   let pending = "";
   child.stdout.on("data", (chunk) => {

@@ -299,6 +299,33 @@ describe("QueuedComposerMessages", () => {
     );
     expect(markup).toBe("");
   });
+
+  it("shows blockedBy reasons and prefers explicit server why while preserving the queued message", () => {
+    const busyHtml = renderToStaticMarkup(createElement(QueuedComposerMessages, {
+      items: [{ queueId: "q-busy", text: "check deployment status", blockedBy: "busy" }],
+      onCancel: () => undefined,
+      onEdit: () => undefined,
+    }));
+    expect(busyHtml).toContain('data-queued-blocked-by="busy"');
+    expect(busyHtml).toContain("Busy right now.");
+    expect(busyHtml).toContain("check deployment status");
+
+    const imgHtml = renderToStaticMarkup(createElement(QueuedComposerMessages, {
+      items: [{ queueId: "q-img", text: "look at this screenshot", blockedBy: "images" }],
+      onCancel: () => undefined,
+    }));
+    expect(imgHtml).toContain('data-queued-blocked-by="images"');
+    expect(imgHtml).toContain("Pictures can&#x27;t join a running turn.");
+    expect(imgHtml).toContain("look at this screenshot");
+
+    const whyHtml = renderToStaticMarkup(createElement(QueuedComposerMessages, {
+      items: [{ queueId: "q-why", text: "follow-up note", blockedBy: "busy", why: "Waiting for active tool turn" }],
+      onCancel: () => undefined,
+    }));
+    expect(whyHtml).toContain("Waiting for active tool turn");
+    expect(whyHtml).not.toContain('data-queued-blocked-by="busy"');
+    expect(whyHtml).toContain("follow-up note");
+  });
 });
 
 describe("applyQueuedEditRestore", () => {

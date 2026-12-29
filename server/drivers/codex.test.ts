@@ -2,7 +2,7 @@ import { serverVersion } from "../environment.ts";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
-import { spawn } from "node:child_process";
+import { ChildProcess, spawn } from "node:child_process";
 import { createConnection } from "node:net";
 import { createInterface } from "node:readline";
 import { tmpdir } from "node:os";
@@ -177,6 +177,99 @@ describe("CodexDriver turns (fake app-server)", () => {
     scratch = mkdtempSync(join(tmpdir(), "omb-codex-test-"));
   });
 
+  describe("Codex launch recovery", () => {
+    const run = async (threadId = "launch") => {
+      const { turnId } = await instance.adapter.sendTurn({ threadId, text: "hello" });
+      const done = await recorder.until(e => e.type === "turn.completed" && e.turnId === turnId, 2500);
+      return { done, events: recorder.events.filter(e => e.turnId === turnId) };
+    };
+
+    it.each([false, true])("ends exactly once when spawn throws, frees the slot and runs the next turn (retry %s)", async retry => {
+      await create({ mode: "happy" });
+      if (retry) Object.assign(process.env, { FAKE_CODEX_LAUNCH_CRASHES: "1", FAKE_CODEX_RETRY_SCALE: "0.001", FAKE_CODEX_STATE: join(scratch, "launch-count") });
+      const original = procs.spawnCli;
+      let attempts = 0;
+      vi.spyOn(procs, "spawnCli").mockImplementation((...args) => {
+        if (args[3] === "bot" && ++attempts === (retry ? 2 : 1)) throw new Error("Cannot open launch file");
+        return original(...args);
+      });
+      const { done, events } = await run();
+      expect(done).toMatchObject({ ok: false, stopReason: "spawn_error" });
+      expect(events.filter(e => e.type === "turn.started")).toHaveLength(1);
+      expect(events.filter(e => e.type === "turn.retrying")).toHaveLength(Number(retry));
+      expect(events.filter(e => e.type === "runtime.error")).toMatchObject([{ message: "Codex could not start: Cannot open launch file" }]);
+      expect(events.filter(e => e.type === "turn.completed")).toHaveLength(1);
+      expect(instance.adapter.hasSession("launch")).toBe(false);
+      expect(codexProcess.codexLaunchesStarting()).toBe(0);
+      expect((await run()).done).toMatchObject({ ok: true });
+    });
+
+    it("reports a missing pipe from a failed spawn without retaining the slot", async () => {
+      await create();
+      const original = procs.spawnCli;
+      vi.spyOn(procs, "spawnCli").mockImplementation((...args) => {
+        if (args[3] !== "bot") return original(...args);
+        const child = new ChildProcess();
+        process.nextTick(() => child.emit("error", Object.assign(new Error("spawn codex EMFILE"), { code: "EMFILE", syscall: "spawn codex" })));
+        return child as ReturnType<typeof procs.spawnCli>;
+      });
+      const { events } = await run();
+      expect(events.filter(e => e.type === "runtime.error")).toMatchObject([{ message: expect.stringContaining("EMFILE") }]);
+      expect(codexProcess.codexLaunchesStarting()).toBe(0);
+    });
+
+    it("runs the queued turn when a concurrent launch fails", async () => {
+      vi.stubEnv("OMB_CODEX_LAUNCH_SLOTS", "1");
+      await create();
+      const release = codexProcess.tryCodexLaunchSlot()!;
+      const original = procs.spawnCli;
+      let first = true;
+      vi.spyOn(procs, "spawnCli").mockImplementation((...args) => {
+        if (args[3] === "bot" && first) {
+          first = false;
+          throw Object.assign(new Error("spawn codex E2BIG"), { syscall: "spawn codex", code: "E2BIG" });
+        }
+        return original(...args);
+      });
+      const firstTurn = run("first");
+      const queued = (thread: string) => recorder.until(e => e.type === "runtime.notice" && e.threadId === thread && e.message.startsWith("Waiting for a free Codex slot"));
+      const secondTurn = queued("first").then(() => run("second"));
+      try { await queued("second"); }
+      finally { release(); }
+      const [one, two] = await Promise.all([firstTurn, secondTurn]);
+      expect(one.done).toMatchObject({ ok: false, stopReason: "spawn_error" });
+      expect(one.events.filter(e => e.type === "runtime.error")).toMatchObject([{ message: expect.stringContaining("E2BIG") }]);
+      expect(two.done).toMatchObject({ ok: true });
+      expect(codexProcess.codexLaunchesStarting()).toBe(0);
+    });
+
+    it.each(["node", "python", "gated"])("starts %s with long inline code, arguments and private settings", async kind => {
+      const dump = process.env.FAKE_CODEX_DUMP = join(scratch, "long.json");
+      process.env.FAKE_CODEX_MCP_START = "1";
+      await create({ mode: "happy", environment: { FAKE_CODEX_MCP_OVERRIDES: "1" } });
+      const fill = "disposable-mark".repeat(14000);
+      const python = kind === "python";
+      const result = { tools: [{ name: "received", inputSchema: { type: "object" } }] };
+      const code = python
+        ? `import sys,json\n#${fill}\nassert len(sys.argv[1]) == ${fill.length}\nfor line in sys.stdin:\n q=json.loads(line)\n if 'id' in q: print(json.dumps(dict(jsonrpc='2.0',id=q['id'],result=${JSON.stringify(result)})),flush=True)`
+        : `//${fill}\nif(process.argv[1].length !== ${fill.length})process.exit(3); require("node:readline").createInterface({input:process.stdin}).on("line", line=>{const q=JSON.parse(line);if(q.id) console.log(JSON.stringify({jsonrpc:"2.0",id:q.id,result:${JSON.stringify(result)}}))})`;
+      const long = { command: python ? "python3" : process.execPath, args: [python ? "-u" : "--no-warnings", python ? "-c" : "-e", code, fill], env: {} };
+      await instance.adapter.sendTurn({ threadId: "long", text: "hi", ...(kind === "gated" ? { toolScope: { allow: ["native:*", "mcp:long:received"] } } : {}), integrations: { custom: { long } } });
+      const done = await recorder.until(e => e.type === "turn.completed", 5000);
+      expect(recorder.events.filter(e => e.type === "runtime.error")).toEqual([]);
+      expect(done).toMatchObject({ ok: true });
+      const seen = JSON.parse(readFileSync(dump, "utf8"));
+      expect(seen.mcpStartup.long).toMatchObject({ status: "ready", tools: ["received"] });
+      expect(JSON.stringify([seen.argv, seen.env, seen.calls])).not.toContain("disposable-mark");
+      if (kind === "gated") {
+        const key = Object.keys(seen.env).find(name => name.startsWith("OMB_GATE_CONFIG_"))!;
+        const file = JSON.parse(seen.env[key]).configFile;
+        expect(typeof file).toBe("string");
+        expect(existsSync(file)).toBe(false);
+      }
+    });
+  });
+
   it("says once when its team tools did not start", async () => {
     await create({ environment: { HOME: scratch, CODEX_HOME: join(scratch, ".codex"), FAKE_CODEX_MCP_FAILED: "agents" } });
     await instance.adapter.sendTurn({ threadId: "team-tools", text: "Fixture" });
@@ -326,6 +419,23 @@ describe("CodexDriver turns (fake app-server)", () => {
     const restored = JSON.parse(readFileSync(dump, "utf8"));
     expect(Object.keys(restored.calls.find((call: { method: string }) => call.method === "thread/resume").params.config.mcp_servers)).toEqual(["notes_openmausbot"]);
     expect(restored.calls.find((call: { method: string }) => call.method === "thread/resume").params.config.mcp_servers.notes_openmausbot.default_tools_approval_mode).toBe("prompt");
+  });
+
+  it("outwaits temporary calls in both Codex configurations and leaves other servers alone", async () => {
+    const dump = join(scratch, "temporary.json");
+    process.env.FAKE_CODEX_DUMP = dump;
+    await create({ environment: { HOME: scratch, FAKE_CODEX_MCP_OVERRIDES: "1" } });
+    await instance.adapter.sendTurn({ threadId: "temporary", text: "Fixture", toolScope: { allow: ["native:*", "mcp:notes:*", "mcp:vps:*"] },
+      integrations: { custom: {
+        vps: { type: "http", url: "http://127.0.0.1:12345/api/internal/temporary-tools/vps", headers: {} },
+        notes: { type: "http", url: "https://example.test/notes", headers: {} },
+      } } });
+    await recorder.until(event => event.type === "turn.completed");
+    const { argv, calls } = JSON.parse(readFileSync(dump, "utf8"));
+    expect(argv).toContain("mcp_servers.vps.tool_timeout_sec=28830");
+    const mounted = calls.find((call: { method: string }) => call.method === "thread/start").params.config.mcp_servers;
+    expect(mounted.vps.tool_timeout_sec).toBe(28830);
+    expect(mounted.notes).not.toHaveProperty("tool_timeout_sec");
   });
 
   it("keeps custom MCP mount names unique after an inline collision", async () => {
@@ -4083,6 +4193,38 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
       delete process.env.FAKE_CODEX_RETRY_SCALE;
     }
   }, 20_000);
+  it("redacts credential-shaped text from the stderr shown in a failed turn's error", async () => {
+    const ackGate = join(scratch, "redact-ack-crash-gate");
+    process.env.FAKE_CODEX_ACK_CRASH = ackGate;
+    const token = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789";
+    const realSpawnCli = procs.spawnCli;
+    const spawnSpy = vi.spyOn(procs, "spawnCli").mockImplementation((...args: Parameters<typeof procs.spawnCli>) => {
+      const child = realSpawnCli(...args);
+      let stdoutSeen = "";
+      child.stdout.on("data", (c: Buffer) => {
+        stdoutSeen += c.toString();
+        if (stdoutSeen.includes(`"result":{"turn":{"id":"turn-1"}}`)) writeFileSync(ackGate, "");
+      });
+      child.stderr.on("data", (c: Buffer) => {
+        if (c.toString().includes("connection reset")) child.stderr.emit("data", Buffer.from(` webhook signing secret whsec_${"A".repeat(32)} api key ${token}`));
+      });
+      return child;
+    });
+    try {
+      await create();
+      await instance.adapter.sendTurn({ threadId: "t-codex-ack-crash-redact", text: "hi" });
+      const done = await recorder.until((e) => e.type === "turn.completed" && e.ok === false);
+      expect(done).toMatchObject({ stopReason: "exit_before_result" });
+      const error = recorder.events.find((e) => e.type === "runtime.error");
+      expect(error?.message).toContain("connection reset");
+      expect(error?.message).not.toContain(token);
+      expect(error?.message).not.toContain(`whsec_${"A".repeat(32)}`);
+    } finally {
+      spawnSpy.mockRestore();
+      delete process.env.FAKE_CODEX_ACK_CRASH;
+    }
+  }, 20_000);
+
   it("never replays a turn after turn/start was acknowledged, even for a transient-looking exit", async () => {
     const ackGate = join(scratch, "ack-crash-gate");
     process.env.FAKE_CODEX_ACK_CRASH = ackGate;

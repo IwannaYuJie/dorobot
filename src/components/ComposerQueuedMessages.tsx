@@ -87,7 +87,7 @@ export function QueuedComposerMessages({
   oneThreadPerBot = false,
   onSeePlans,
 }: {
-  items: Array<{ queueId: string; text: string; reason?: SteerQueueReason }>;
+  items: Array<{ queueId: string; text: string; reason?: SteerQueueReason; blockedBy?: "images" | "busy"; why?: string }>;
   oneThreadPerBot?: boolean;
   onSeePlans?: () => void;
   onSteer?: () => void;
@@ -197,15 +197,36 @@ export function QueuedComposerMessages({
           </div>
         </div>
       )}
-      {items.some((item) => item.reason === "group-turn") && (
-        <p className="px-3 pt-2 text-[12px] text-ink-secondary">{t("composer.queued.groupTurn")}</p>
-      )}
-      {items.some((item) => item.reason === "capacity") && (
-        <p className="px-3 pt-2 text-[12px] text-ink-secondary">
-          {t(oneThreadPerBot ? "composer.queued.capacityStarter" : "composer.queued.capacity")}
-          {oneThreadPerBot && onSeePlans && <>{" "}<button type="button" className="underline" onClick={onSeePlans}>{t("composer.queued.seePlans")}</button></>}
-        </p>
-      )}
+      {(() => {
+        const explicitWhys = [...new Set(items.map((item) => item.why?.trim()).filter((text): text is string => Boolean(text)))];
+        const withoutWhy = items.filter((item) => !item.why?.trim());
+        const hasGroupTurn = withoutWhy.some((item) => item.reason === "group-turn");
+        const hasCapacity = withoutWhy.some((item) => item.reason === "capacity");
+        const hasBlockedImages = withoutWhy.some((item) => !item.reason && item.blockedBy === "images");
+        const hasBlockedBusy = withoutWhy.some((item) => !item.reason && item.blockedBy === "busy");
+        return (
+          <>
+            {explicitWhys.map((why) => (
+              <p key={why} data-queued-why="" dir="auto" className="px-3 pt-2 text-[12px] text-ink-secondary">{why}</p>
+            ))}
+            {hasGroupTurn && (
+              <p className="px-3 pt-2 text-[12px] text-ink-secondary">{t("composer.queued.groupTurn")}</p>
+            )}
+            {hasCapacity && (
+              <p className="px-3 pt-2 text-[12px] text-ink-secondary">
+                {t(oneThreadPerBot ? "composer.queued.capacityStarter" : "composer.queued.capacity")}
+                {oneThreadPerBot && onSeePlans && <>{" "}<button type="button" className="underline" onClick={onSeePlans}>{t("composer.queued.seePlans")}</button></>}
+              </p>
+            )}
+            {hasBlockedImages && (
+              <p data-queued-blocked-by="images" className="px-3 pt-2 text-[12px] text-ink-secondary">{t("composer.queued.blockedImages")}</p>
+            )}
+            {hasBlockedBusy && (
+              <p data-queued-blocked-by="busy" className="px-3 pt-2 text-[12px] text-ink-secondary">{t("composer.queued.blockedBusy")}</p>
+            )}
+          </>
+        );
+      })()}
       <ul className="divide-y divide-hairline/25" aria-label={t("composer.queued.list")}>
         {items.map((item, index) => {
           const label = queuedMessageLabel(item.text);

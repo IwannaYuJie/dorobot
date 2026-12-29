@@ -209,7 +209,7 @@ function ownComputerSentence(lent: ReadonlyArray<{ name: string; platform: LentP
  * `ownComputer`: on a Cloud home, the person's lent computers (newest first) when this turn has the shared-computer tools. */
 export function surfacePrompt(
   mounted: MountedSurfaces,
-  opts: { pinned?: Surface | null; note?: string; canSelect?: boolean; cloudHome?: boolean; botOpened?: boolean; sharedComputers?: boolean;
+  opts: { pinned?: Surface | null; note?: string; canSelect?: boolean; cloudHome?: boolean; botOpened?: boolean; sharedComputers?: boolean; localTools?: boolean;
     ownComputer?: ReadonlyArray<{ name: string; platform: LentPlatform | null }> } = {},
 ): string {
   const reportBack = opts.botOpened && !opts.canSelect;
@@ -229,7 +229,9 @@ export function surfacePrompt(
       ` Everything you do on screen happens on ${computer}, web pages included, through its own browser; there is no separate built-in browser this turn. If you need the user to sign in, tell them it is on ${computer}.`;
   } else if (mounted.browser) {
     text =
-      " Everything you do on screen happens in the built-in browser tab; there is no desktop computer this turn, but your own shell and file tools still work for ordinary code and file tasks, if you have them. If you need the user to sign in, tell them it is in the Browser tab of the Screen panel.";
+      " Everything you do on screen happens in the built-in browser tab; there is no desktop computer this turn" +
+      (opts.localTools === false ? "" : ", but your own shell and file tools still work for ordinary code and file tasks, if you have them") +
+      ". If you need the user to sign in, tell them it is in the Browser tab of the Screen panel.";
   }
   if (text) text += RESTATE_SENTENCE + (opts.canSelect
     ? SURFACE_AUTHORITY.replace(ASK_TO_SWITCH, "inspect connected choices with select_computer and select the requested available place; on a pending result end this turn so DoroBot can reconnect the correct tools and continue the original request")

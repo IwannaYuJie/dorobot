@@ -3385,3 +3385,454 @@ describe("fleet order from the server", () => {
     expect(reducer(hydrated, { type: "botsOrdered", botIds: ["a", "b", "c", "d"] })).toBe(hydrated);
   });
 });
+
+describe("online reply sync races", () => {
+  it("aligns activeLeafId to the latest continuous chain tip when a queued optimistic placeholder is removed after a new server reply arrives", () => {
+    const m0: Message = { id: "m0", role: "user", kind: "text", text: "status?", at: 100, parentId: null };
+    const bot: Bot = {
+      id: "chief",
+      threadId: "t-chief",
+      name: "Chief",
+      title: "",
+      description: "",
+      notifications: true,
+      color: "green",
+      unread: false,
+      modelSelection: { instanceId: "codex", model: "default" },
+      messages: [m0],
+      activeLeafId: m0.id,
+      tasks: [{ threadId: "t-chief", title: "Main", createdAt: 100 }],
+    };
+
+    let state = reducer(
+      { ...initialState, bots: [bot], selectedId: bot.id },
+      { type: "send", botId: bot.id, threadId: bot.threadId, sendId: "queued-1", text: "但这个回复了啊" },
+    );
+    expect(state.bots[0]?.activeLeafId).toBe("optimistic-queued-1");
+
+    const report: Message = {
+      id: "m1-report",
+      role: "bot",
+      kind: "text",
+      text: "860字完整验收汇报",
+      at: 200,
+      parentId: m0.id,
+    };
+    state = reducer(state, { type: "messageAdded", threadId: bot.threadId, message: report });
+    state = reducer(state, { type: "optimisticMessageRemoved", threadId: bot.threadId, sendId: "queued-1" });
+
+    expect(state.bots[0]?.activeLeafId).toBe(report.id);
+    expect(visibleMessages(state.bots[0]!).map((message) => message.id)).toEqual([m0.id, report.id]);
+
+    const drained: Message = {
+      id: "m2-user",
+      role: "user",
+      kind: "text",
+      text: "但这个回复了啊",
+      at: 300,
+      parentId: report.id,
+      queueId: "q-1",
+    };
+    const followup: Message = {
+      id: "m3-reply",
+      role: "bot",
+      kind: "text",
+      text: "已收到追问",
+      at: 400,
+      parentId: drained.id,
+    };
+    state = reducer(state, { type: "messageAdded", threadId: bot.threadId, message: drained });
+    state = reducer(state, { type: "messageAdded", threadId: bot.threadId, message: followup });
+
+    expect(state.bots[0]?.activeLeafId).toBe(followup.id);
+    expect(visibleMessages(state.bots[0]!).map((message) => message.id)).toEqual([
+      m0.id,
+      report.id,
+      drained.id,
+      followup.id,
+    ]);
+  });
+
+  it("resyncs the thread tail once and restores a missed intermediate message when a live frame arrives with an unknown parentId", async () => {
+    class StreamFixture {
+      static opened: StreamFixture[] = [];
+      onopen: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onmessage: ((event: { data: string; lastEventId?: string }) => void) | null = null;
+      constructor(readonly url: string) { StreamFixture.opened.push(this); }
+      close() {}
+      send(frame: object, id?: string) {
+        this.onmessage?.({ data: JSON.stringify(frame), lastEventId: id });
+      }
+    }
+
+    const m0: Message = { id: "m0", role: "user", kind: "text", text: "检查状态", at: 100, parentId: null };
+    const m1Missing: Message = { id: "m1-report", role: "bot", kind: "text", text: "860字完整汇报", at: 200, parentId: m0.id };
+    const m2User: Message = { id: "m2-user", role: "user", kind: "text", text: "但这个回复了啊", at: 300, parentId: m1Missing.id };
+    const m3Reply: Message = { id: "m3-reply", role: "bot", kind: "text", text: "刚帮你核了实时状态", at: 400, parentId: m2User.id };
+    const chief: BotAnnouncement = {
+      id: "chief",
+      threadId: "t-chief",
+      name: "Chief",
+      title: "",
+      description: "",
+      notifications: true,
+      color: "green",
+      unread: false,
+      modelSelection: { instanceId: "codex", model: "default" },
+      tasks: [{ threadId: "t-chief", title: "Main", createdAt: 100 }],
+    };
+
+    let seen!: AppState;
+    function Probe() {
+      seen = useStore().state;
+      return null;
+    }
+
+    const tailRequests: string[] = [];
+    const stored = new Map<string, string>();
+    const json = (body: unknown) => Promise.resolve(new Response(JSON.stringify(body)));
+    let root: Root | undefined;
+    let container: HTMLDivElement | undefined;
+
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => void stored.set(key, value),
+    });
+    vi.stubGlobal("EventSource", StreamFixture);
+    vi.stubGlobal("fetch", (path: string) => {
+      if (path.startsWith("/api/bots?")) return json({ bots: [chief], groups: [] });
+      if (path.startsWith("/api/bots/chief?")) {
+        return json({ bot: { ...chief, messages: [m0], hasMore: false, activeLeafId: m0.id } });
+      }
+      if (path.startsWith("/api/threads/t-chief/messages")) {
+        tailRequests.push(path);
+        return json({ messages: [m0, m1Missing, m2User], hasMore: false, activeLeafId: m2User.id });
+      }
+      if (path === "/api/instances") return json({ instances: [] });
+      if (path === "/api/config") return json({});
+      if (path.startsWith("/api/routines")) return json({ routines: [], runs: [] });
+      if (path === "/api/webhooks") return json({ webhooks: [], attempts: [], ingress: null });
+      if (path === "/api/notifications") return json({ notifications: [] });
+      return json({});
+    });
+
+    try {
+      const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+      container = document.createElement("div");
+      document.body.append(container);
+      root = createRoot(container);
+      flushSync(() => root!.render(createElement(StoreProvider, null, createElement(Probe))));
+      await wait(40);
+      const stream = StreamFixture.opened[0]!;
+      stream.send({ kind: "hello", resumed: false, cursor: "run:0" });
+      await wait(40);
+
+      expect(seen.bots[0]?.messages.map((message) => message.id)).toEqual([m0.id]);
+      expect(seen.bots[0]?.activeLeafId).toBe(m0.id);
+
+      stream.send({ kind: "message", threadId: "t-chief", message: m2User }, "run:2");
+      stream.send({ kind: "message", threadId: "t-chief", message: m3Reply }, "run:3");
+
+      await vi.waitFor(() => {
+        expect(tailRequests).toEqual(["/api/threads/t-chief/messages?limit=80"]);
+        expect(seen.bots[0]?.activeLeafId).toBe(m3Reply.id);
+      }, { timeout: 2_000 });
+      await wait(100);
+
+      expect(tailRequests).toEqual(["/api/threads/t-chief/messages?limit=80"]);
+      const synced = seen.bots[0]!;
+      expect(synced.activeLeafId).toBe(m3Reply.id);
+      expect(visibleMessages(synced).map((message) => message.id)).toEqual([
+        m0.id,
+        m1Missing.id,
+        m2User.id,
+        m3Reply.id,
+      ]);
+      expect(seen.error).toBeNull();
+    } finally {
+      root?.unmount();
+      container?.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(["server", "live"])("keeps the %s answer when resyncing a cached unanswered card", async (answer) => {
+    class StreamFixture {
+      static opened: StreamFixture[] = [];
+      onopen: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onmessage: ((event: { data: string; lastEventId?: string }) => void) | null = null;
+      constructor(readonly url: string) { StreamFixture.opened.push(this); }
+      close() {}
+      send(frame: object, id?: string) {
+        this.onmessage?.({ data: JSON.stringify(frame), lastEventId: id });
+      }
+    }
+
+    const m0: Message = { id: "m0", role: "user", kind: "text", text: "开始", at: 100, parentId: null };
+    const m1Missing: Message = { id: "m1-missing", role: "bot", kind: "text", text: "中间结果", at: 200, parentId: m0.id };
+    const m2CardUnanswered: Message = {
+      id: "m2-card",
+      role: "bot",
+      kind: "options",
+      at: 300,
+      parentId: m1Missing.id,
+      card: { title: "确认继续？", subtitle: "", options: ["A", "B"] },
+    };
+    const m2CardAnswered: Message = {
+      ...m2CardUnanswered,
+      card: { ...m2CardUnanswered.card!, answered: "A", dismissed: true },
+    };
+    const chief: BotAnnouncement = {
+      id: "chief",
+      threadId: "t-chief",
+      name: "Chief",
+      title: "",
+      description: "",
+      notifications: true,
+      color: "green",
+      unread: false,
+      modelSelection: { instanceId: "codex", model: "default" },
+      tasks: [{ threadId: "t-chief", title: "Main", createdAt: 100 }],
+    };
+
+    let seen!: AppState;
+    function Probe() {
+      seen = useStore().state;
+      return null;
+    }
+
+    let resolveTail!: (response: Response) => void;
+    const stored = new Map<string, string>();
+    const json = (body: unknown) => Promise.resolve(new Response(JSON.stringify(body)));
+    let root: Root | undefined;
+    let container: HTMLDivElement | undefined;
+
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => void stored.set(key, value),
+    });
+    vi.stubGlobal("EventSource", StreamFixture);
+    vi.stubGlobal("fetch", (path: string) => {
+      if (path.startsWith("/api/bots?")) return json({ bots: [chief], groups: [] });
+      if (path.startsWith("/api/bots/chief?")) {
+        return json({ bot: { ...chief, messages: [m0], hasMore: false, activeLeafId: m0.id } });
+      }
+      if (path.startsWith("/api/threads/t-chief/messages")) {
+        return new Promise<Response>((resolve) => { resolveTail = resolve; });
+      }
+      if (path === "/api/instances") return json({ instances: [] });
+      if (path === "/api/config") return json({});
+      if (path.startsWith("/api/routines")) return json({ routines: [], runs: [] });
+      if (path.startsWith("/api/webhooks")) return json({ webhooks: [], attempts: [], ingress: null });
+      if (path.startsWith("/api/notifications")) return json({ notifications: [] });
+      return json({});
+    });
+
+    try {
+      const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+      container = document.createElement("div");
+      document.body.append(container);
+      root = createRoot(container);
+      flushSync(() => root!.render(createElement(StoreProvider, null, createElement(Probe))));
+      await wait(40);
+      const stream = StreamFixture.opened[0]!;
+      stream.send({ kind: "hello", resumed: false, cursor: "run:0" });
+      await wait(40);
+
+      stream.send({ kind: "message", threadId: "t-chief", message: m2CardUnanswered }, "run:2");
+      await vi.waitFor(() => {
+        expect(resolveTail).toBeTypeOf("function");
+      }, { timeout: 2_000 });
+
+      if (answer === "live") {
+        stream.send({ kind: "message.patch", threadId: "t-chief", message: m2CardAnswered }, "run:3");
+        await vi.waitFor(() => {
+          expect(seen.bots[0]?.messages.find((m) => m.id === m2CardUnanswered.id)?.card?.answered).toBe("A");
+        });
+      }
+      resolveTail(new Response(JSON.stringify({
+        messages: [m0, m1Missing, answer === "server" ? m2CardAnswered : m2CardUnanswered],
+        hasMore: false,
+        activeLeafId: m2CardUnanswered.id,
+      })));
+
+      await vi.waitFor(() => {
+        expect(visibleMessages(seen.bots[0]!).map((m) => m.id)).toEqual([m0.id, m1Missing.id, m2CardUnanswered.id]);
+      }, { timeout: 2_000 });
+      expect(seen.bots[0]?.messages.find((m) => m.id === m2CardUnanswered.id)?.card).toMatchObject({
+        answered: "A",
+        dismissed: true,
+      });
+    } finally {
+      root?.unmount();
+      container?.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([83, 163])("restores all %i rows when the cached prefix has a gap before or inside it", (length) => {
+    const from = length - 80;
+    const chain: Message[] = Array.from({ length }, (_, index) => ({
+      id: `m${index}`,
+      role: index % 2 === 0 ? "user" : "bot",
+      kind: "text",
+      text: `msg-${index}`,
+      at: 100 + index * 10,
+      parentId: index === 0 ? null : `m${index - 1}`,
+    }));
+    const bot: Bot = {
+      id: "chief",
+      threadId: "t-chief",
+      name: "Chief",
+      title: "",
+      description: "",
+      notifications: true,
+      color: "green",
+      unread: false,
+      modelSelection: { instanceId: "codex", model: "default" },
+      messages: [chain[0]!, ...chain.slice(82)],
+      hasMore: false,
+      activeLeafId: "m0",
+      tasks: [{ threadId: "t-chief", title: "Main", createdAt: 100 }],
+    };
+
+    const hydrated = reducer(
+      { ...initialState, bots: [bot], selectedId: bot.id },
+      {
+        type: "conversationMessagesHydrated",
+        kind: "bot",
+        id: bot.id,
+        threadId: bot.threadId,
+        messages: chain.slice(from),
+        hasMore: true,
+        activeLeafId: chain.at(-1)!.id,
+      },
+    );
+
+    const afterTail = hydrated.bots[0]!;
+    expect(afterTail.hasMore).toBe(true);
+    expect(afterTail.messages[0]?.id).toBe(chain[from]!.id);
+    expect(afterTail.activeLeafId).toBe(chain.at(-1)!.id);
+    expect(visibleMessages(afterTail).map((m) => m.id)).toEqual(chain.slice(from).map((m) => m.id));
+
+    const complete = reducer(hydrated, {
+      type: "olderMessages",
+      threadId: bot.threadId,
+      generation: hydrated.transcriptGeneration[bot.threadId] ?? 0,
+      before: afterTail.messages[0]!.id,
+      messages: chain.slice(0, from),
+      hasMore: false,
+    });
+
+    const restored = complete.bots[0]!;
+    expect(restored.hasMore).toBe(false);
+    expect(restored.messages).toHaveLength(length);
+    expect(visibleMessages(restored).map((m) => m.id)).toEqual(chain.map((m) => m.id));
+  });
+
+  it("resyncs an open fork panel when a live frame arrives with a missing parentId", async () => {
+    class StreamFixture {
+      static opened: StreamFixture[] = [];
+      onopen: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onmessage: ((event: { data: string; lastEventId?: string }) => void) | null = null;
+      constructor(readonly url: string) { StreamFixture.opened.push(this); }
+      close() {}
+      send(frame: object, id?: string) {
+        this.onmessage?.({ data: JSON.stringify(frame), lastEventId: id });
+      }
+    }
+
+    const m0: Message = { id: "m0", role: "user", kind: "text", text: "分支起点", at: 100, parentId: null };
+    const m1Missing: Message = { id: "m1-fork-missing", role: "bot", kind: "text", text: "分支遗漏回复", at: 200, parentId: m0.id };
+    const m2Fork: Message = { id: "m2-fork-next", role: "bot", kind: "text", text: "分支最新回复", at: 300, parentId: m1Missing.id };
+    const chief: BotAnnouncement = {
+      id: "chief",
+      threadId: "t-chief",
+      name: "Chief",
+      title: "",
+      description: "",
+      notifications: true,
+      color: "green",
+      unread: false,
+      modelSelection: { instanceId: "codex", model: "default" },
+      tasks: [
+        { threadId: "t-chief", title: "Main", createdAt: 100 },
+        { threadId: "t-fork", title: "Fork", createdAt: 150 },
+      ],
+    };
+
+    let seen!: AppState;
+    let storeDispatch!: (action: Action) => void;
+    function Probe() {
+      const store = useStore();
+      seen = store.state;
+      storeDispatch = store.dispatch;
+      return null;
+    }
+
+    const forkTailRequests: string[] = [];
+    const stored = new Map<string, string>();
+    const json = (body: unknown) => Promise.resolve(new Response(JSON.stringify(body)));
+    let root: Root | undefined;
+    let container: HTMLDivElement | undefined;
+
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => void stored.set(key, value),
+    });
+    vi.stubGlobal("EventSource", StreamFixture);
+    vi.stubGlobal("fetch", (path: string) => {
+      if (path.startsWith("/api/bots?")) return json({ bots: [chief], groups: [] });
+      if (path.startsWith("/api/bots/chief?")) {
+        return json({ bot: { ...chief, messages: [m0], hasMore: false, activeLeafId: m0.id } });
+      }
+      if (path.startsWith("/api/threads/t-fork/messages?limit=200")) {
+        return json({ messages: [m0], hasMore: false, activeLeafId: m0.id });
+      }
+      if (path.startsWith("/api/threads/t-fork/messages?limit=80")) {
+        forkTailRequests.push(path);
+        return json({ messages: [m0, m1Missing, m2Fork], hasMore: false, activeLeafId: m2Fork.id });
+      }
+      if (path === "/api/instances") return json({ instances: [] });
+      if (path === "/api/config") return json({});
+      if (path.startsWith("/api/routines")) return json({ routines: [], runs: [] });
+      if (path.startsWith("/api/webhooks")) return json({ webhooks: [], attempts: [], ingress: null });
+      if (path.startsWith("/api/notifications")) return json({ notifications: [] });
+      return json({});
+    });
+
+    try {
+      const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+      container = document.createElement("div");
+      document.body.append(container);
+      root = createRoot(container);
+      flushSync(() => root!.render(createElement(StoreProvider, null, createElement(Probe))));
+      await wait(40);
+      const stream = StreamFixture.opened[0]!;
+      stream.send({ kind: "hello", resumed: false, cursor: "run:0" });
+      await wait(40);
+
+      flushSync(() => storeDispatch({ type: "openForkPanel", kind: "bot", ownerId: "chief", threadId: "t-fork" }));
+      await vi.waitFor(() => {
+        expect(seen.forkPanel?.loading).toBe(false);
+        expect(seen.forkPanel?.messages.map((m) => m.id)).toEqual([m0.id]);
+      }, { timeout: 2_000 });
+
+      stream.send({ kind: "message", threadId: "t-fork", message: m2Fork }, "run:2");
+
+      await vi.waitFor(() => {
+        expect(forkTailRequests).toEqual(["/api/threads/t-fork/messages?limit=80"]);
+        expect(seen.forkPanel?.activeLeafId).toBe(m2Fork.id);
+      }, { timeout: 2_000 });
+
+      expect(visibleMessages(seen.forkPanel!).map((m) => m.id)).toEqual([m0.id, m1Missing.id, m2Fork.id]);
+    } finally {
+      root?.unmount();
+      container?.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+});

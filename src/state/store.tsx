@@ -2,7 +2,7 @@ import { cloudAsleep, onCloudPower } from "../lib/cloud-power";
 import { api, ApiError, retryRequest, snapshotArrays } from "./api";
 import { loadOlderPage, MESSAGE_PAGE_SIZE, reduceOlderMessages, reduceTrimHeldMessages } from "./message-history";
 export { MESSAGE_PAGE_SIZE } from "./message-history";
-import { addForkOptimistic, reduceForkPanel, removeForkOptimistic, runForkEffect, type ForkPanelAction, type ForkPanelState } from "./fork-panel";
+import { addForkOptimistic, hydrateForkPanelTail, reduceForkPanel, removeForkOptimistic, runForkEffect, type ForkPanelAction, type ForkPanelState } from "./fork-panel";
 import { use, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createAppStore } from "./app-store"; import { readOneBot } from "./bot-read"; import { StoreContext, StoreSourceContext } from "./store-context";
 import { flushSync } from "react-dom";
@@ -71,8 +71,9 @@ import { isNoAiRefusal, useChatErrorClear } from "./chat-error";
 import { openLiveEvents, publishLiveFrame, publishMissedFrames, withoutScreenPixels } from "@/lib/live-events";
 import { unlessRefused } from "@/lib/admin-scope";
 import { olderRunsSince, ROUTINE_RUNS_WINDOW_MS, trimRoutineRuns, withOlderRoutineRuns } from "./routine-runs";
-import { reconcileSnapshotQueues, rememberConsumedQueueId, replaceBotQueues } from "./queue-receipts";
-import { INITIAL_SELECTED_MESSAGE_COUNT, mergeHydratedConversationMessages, resolveHydratedSelectedId } from "./lazy-messages";
+import { handleSendReceipt, handleSteerReceipt, reconcileSnapshotQueues, rememberConsumedQueueId, replaceBotQueues, type QueueBlockedBy } from "./queue-receipts";
+import { INITIAL_SELECTED_MESSAGE_COUNT, mergeConversationTail, mergeHydratedConversationMessages, resolveHydratedSelectedId } from "./lazy-messages";
+import { createThreadTailResync, tailSnapshot, latestDescendantLeaf, missingParentForLiveMessage } from "./thread-tail-sync";
 import { triggerIosHaptic } from "@/lib/ios-bridge";
 
 export type { MausColor } from "@/lib/mascot";
@@ -550,14 +551,14 @@ export interface AppState {
   connected: boolean;
   hydrated?: true;
   error: string | null;
-  notice: { kind: "thread-gone" | "bot-gone" | "steer-images" | "note"; botName: string | null; text?: string } | null;
+  notice: { kind: "thread-gone" | "bot-gone" | "steer-images" | "steer-busy" | "note"; botName: string | null; text?: string } | null;
   revealThread: { threadId: string; nonce: number } | null;
   mascotMotion: {
     botId: string;
     nonce: number;
     kind: Exclude<MausMotion, "none">;
   } | null;
-  pendingQueued: Record<string, Array<{ queueId: string; text: string; replyToId?: string; reason?: SteerQueueReason; sender?: ResolvedSender }>>;
+  pendingQueued: Record<string, Array<{ queueId: string; text: string; replyToId?: string; reason?: SteerQueueReason; blockedBy?: QueueBlockedBy; why?: string; sender?: ResolvedSender }>>;
   consumedQueueIds: Record<string, true>;
   backgroundThreadEvents: Record<string, Array<Extract<Action, { type: "messageAdded" | "messagePatched" | "threadActive" | "optimisticMessageRemoved" }>>>;
   loadingOlder: Record<string, true>;
@@ -582,7 +583,8 @@ export type Action =
     }
   | {
       type: "conversationMessagesHydrated";
-      kind: "bot" | "group";
+      atStart?: ReturnType<typeof tailSnapshot>;
+      kind: "bot" | "group" | "fork";
       id: string;
       threadId: string;
       messages: Message[];
@@ -647,7 +649,7 @@ export type Action =
   | { type: "deleteGroup"; groupId: string }
   | { type: "newGroupTask"; groupId: string }
   | ForkPanelAction
-  | { type: "switchGroupTask"; groupId: string; threadId: string }
+  | { type: "switchGroupTask"; groupId: string; threadId: string; whole?: true }
   | { type: "renameGroupTask"; groupId: string; threadId: string; title: string }
   | { type: "pinGroupTask"; groupId: string; threadId: string; pinned: boolean; title: string }
   | { type: "archiveGroupTask"; groupId: string; threadId: string; archivedAt: number | null }
@@ -674,7 +676,7 @@ export type Action =
       dataContext?: import("../../shared/data-context").DataContext; pointed?: import("../../shared/app-frame/point").PointedElement[]; openPage?: import("../lib/open-page").OpenPage; mode?: "chat" | "goal";
       followUp?: import("../../shared/follow-up").FollowUp; mentions?: string[]; onError?: () => void;
     }
-  | { type: "pendingQueued"; threadId: string; queueId: string; text: string; replyToId?: string; reason?: SteerQueueReason }
+  | { type: "pendingQueued"; threadId: string; queueId: string; text: string; replyToId?: string; reason?: SteerQueueReason; blockedBy?: QueueBlockedBy; why?: string }
   | { type: "consumePendingQueued"; threadId: string; queueId: string }
   | { type: "cancelQueued"; botId: string; queueId: string; threadId?: string; onCancelled?: () => void }
   | { type: "steerQueued"; botId: string; queueId: string; threadId?: string; onError?: () => void; onSettled?: () => void }
@@ -982,21 +984,27 @@ export function reducer(state: AppState, action: Action): AppState {
       );
     }
     case "conversationMessagesHydrated": {
+      if (action.kind === "fork") {
+        return hydrateForkPanelTail(state, action);
+      }
       if (action.kind === "bot") {
         let changed = false;
         const bots = state.bots.map((bot) => {
           if (bot.id !== action.id || bot.threadId !== action.threadId) return bot;
           changed = true;
-          const merged = mergeHydratedConversationMessages(bot.messages, action.messages);
-          return {
-            ...bot,
-            messages: merged,
-            hasMore: action.hasMore ?? bot.hasMore,
-            activeLeafId: action.activeLeafId === undefined ? bot.activeLeafId : action.activeLeafId,
-          };
+          const tail = mergeConversationTail(bot, action, action.atStart?.messages);
+          const baseLeaf = action.activeLeafId === undefined ? (bot.activeLeafId ?? null) : action.activeLeafId;
+          const activeLeafId =
+            action.activeLeafId === undefined && bot.activeLeafId === undefined
+              ? undefined
+              : latestDescendantLeaf(tail.messages, baseLeaf);
+          return { ...bot, ...tail, activeLeafId };
         });
         if (!changed) return state;
-        const next: AppState = { ...state, bots };
+        let next: AppState = { ...state, bots };
+        if (next.forkPanel?.threadId === action.threadId) {
+          next = hydrateForkPanelTail(next, action);
+        }
         const owner = bots.find((bot) => bot.id === action.id);
         if (owner && state.unreadDivider?.threadId === owner.threadId) {
           next.unreadDivider = placeUnreadDivider(state.unreadDivider, owner.threadId, visibleMessages(owner), Boolean(owner.hasMore));
@@ -1007,15 +1015,13 @@ export function reducer(state: AppState, action: Action): AppState {
       const groups = state.groups.map((group) => {
         if (group.id !== action.id || group.threadId !== action.threadId) return group;
         changed = true;
-        const merged = mergeHydratedConversationMessages(group.messages, action.messages);
-        return {
-          ...group,
-          messages: merged,
-          hasMore: action.hasMore ?? group.hasMore,
-        };
+        return { ...group, ...mergeConversationTail(group, action, action.atStart?.messages) };
       });
       if (!changed) return state;
-      const next: AppState = { ...state, groups };
+      let next: AppState = { ...state, groups };
+      if (next.forkPanel?.threadId === action.threadId) {
+        next = hydrateForkPanelTail(next, action);
+      }
       const owner = groups.find((group) => group.id === action.id);
       if (owner && state.unreadDivider?.threadId === owner.threadId) {
         next.unreadDivider = placeUnreadDivider(state.unreadDivider, owner.threadId, visibleMessages(owner), Boolean(owner.hasMore));
@@ -1330,20 +1336,37 @@ export function reducer(state: AppState, action: Action): AppState {
         ? bot.messages.findIndex((message) => message.id === optimisticId)
         : -1;
       if (optimisticIndex >= 0) {
-        return updateBot(stamped, bot.id, (current) => ({
-          ...current,
-          messages: current.messages.map((message, index) =>
-            index === optimisticIndex ? action.message : message
-          ),
-          activeLeafId: current.activeLeafId === optimisticId
-            ? action.message.id
-            : current.activeLeafId,
-        }));
+        return updateBot(stamped, bot.id, (current) => {
+          const parentIndex = action.message.parentId
+            ? current.messages.findIndex((message) => message.id === action.message.parentId)
+            : -1;
+          const relinked = current.messages.map((message) =>
+            message.parentId === optimisticId ? { ...message, parentId: action.message.id } : message,
+          );
+          const messages = parentIndex > optimisticIndex
+            ? [...relinked.filter((_, index) => index !== optimisticIndex), action.message]
+            : relinked.map((message, index) => (index === optimisticIndex ? action.message : message));
+          const adoptsLeaf =
+            current.activeLeafId === optimisticId ||
+            (action.message.parentId ?? null) === (current.activeLeafId ?? null);
+          return {
+            ...current,
+            messages,
+            activeLeafId: adoptsLeaf
+              ? latestDescendantLeaf(messages, action.message.id)
+              : current.activeLeafId,
+          };
+        });
       }
       const next = updateBot(stamped, bot.id, (b) => {
+        const messages = [...b.messages, action.message];
         // A message parented off the leaf is a late chain-insert; the leaf stays put.
         const adoptsLeaf = (action.message.parentId ?? null) === (b.activeLeafId ?? null);
-        return { ...b, messages: [...b.messages, action.message], activeLeafId: adoptsLeaf ? action.message.id : b.activeLeafId };
+        return {
+          ...b,
+          messages,
+          activeLeafId: adoptsLeaf ? latestDescendantLeaf(messages, action.message.id) : b.activeLeafId,
+        };
       });
       const motion =
         action.message.role === "user" && action.message.kind === "text" && Boolean(action.message.queueId)
@@ -1366,20 +1389,27 @@ export function reducer(state: AppState, action: Action): AppState {
       const id = optimisticMessageId(action.sendId);
       const remove = (messages: Message[], optimistic: Message) => messages
         .filter((message) => message.id !== id)
-        .map((message) => message.optimisticThreadOrderAt === optimistic.at
-          ? { ...message, optimisticThreadOrderAt: optimistic.optimisticThreadOrderAt }
-          : message);
+        .map((message) => {
+          const reparented = message.parentId === id ? { ...message, parentId: optimistic.parentId ?? null } : message;
+          return reparented.optimisticThreadOrderAt === optimistic.at
+            ? { ...reparented, optimisticThreadOrderAt: optimistic.optimisticThreadOrderAt }
+            : reparented;
+        });
       const bot = state.bots.find((candidate) => candidate.threadId === action.threadId);
       if (bot) {
         const optimistic = bot.messages.find((message) => message.id === id);
         if (!optimistic) return state;
-        const cleared = updateBot(state, bot.id, (current) => ({
-          ...current,
-          messages: remove(current.messages, optimistic),
-          activeLeafId: current.activeLeafId === id
-            ? (action.restoreLeafId !== undefined ? action.restoreLeafId : (optimistic.parentId ?? null))
-            : current.activeLeafId,
-        }));
+        const cleared = updateBot(state, bot.id, (current) => {
+          const messages = remove(current.messages, optimistic);
+          const baseLeaf = action.restoreLeafId !== undefined ? action.restoreLeafId : (optimistic.parentId ?? null);
+          return {
+            ...current,
+            messages,
+            activeLeafId: current.activeLeafId === id
+              ? latestDescendantLeaf(messages, baseLeaf)
+              : current.activeLeafId,
+          };
+        });
         const task = bot.tasks?.find((candidate) => candidate.threadId === action.threadId);
         const kept = cleared.bots.find((candidate) => candidate.id === bot.id)?.messages ?? [];
         return rewindThreadUpdatedAt(cleared, action.threadId, kept, task?.createdAt ?? 0, bot.hasMore ? optimistic.optimisticThreadOrderAt : undefined);
@@ -1723,7 +1753,14 @@ export function reducer(state: AppState, action: Action): AppState {
         ...state,
         pendingQueued: {
           ...state.pendingQueued,
-          [action.threadId]: [...prev, { queueId: action.queueId, text: action.text, ...(action.replyToId ? { replyToId: action.replyToId } : {}), ...(action.reason ? { reason: action.reason } : {}) }],
+          [action.threadId]: [...prev, {
+            queueId: action.queueId,
+            text: action.text,
+            ...(action.replyToId ? { replyToId: action.replyToId } : {}),
+            ...(action.reason ? { reason: action.reason } : {}),
+            ...(action.blockedBy ? { blockedBy: action.blockedBy } : {}),
+            ...(action.why ? { why: action.why } : {}),
+          }],
         },
       };
     }
@@ -2224,11 +2261,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const loadingConversationThreads = useRef(new Set<string>());
   const ensureConversationMessages = useCallback((targetId: string | undefined) => {
     if (!targetId) return;
-    const current = stateRef.current;
+    const current = store.getState();
     const bot = current.bots.find((b) => b.id === targetId);
     if (bot) {
       const threadId = bot.threadId;
       if (!threadId || loadedConversationThreads.current.has(threadId) || loadingConversationThreads.current.has(threadId)) return;
+      const atStart = tailSnapshot(current, threadId, bot.messages);
       loadingConversationThreads.current.add(threadId);
       void api<{ bot?: Bot }>(`/api/bots/${encodeURIComponent(bot.id)}?messages=${INITIAL_SELECTED_MESSAGE_COUNT}`)
         .then((res) => {
@@ -2237,6 +2275,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           loadedConversationThreads.current.add(threadId);
           rawDispatch({
             type: "conversationMessagesHydrated",
+            atStart,
             kind: "bot",
             id: bot.id,
             threadId,
@@ -2255,6 +2294,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (group) {
       const threadId = group.threadId;
       if (!threadId || loadedConversationThreads.current.has(threadId) || loadingConversationThreads.current.has(threadId)) return;
+      const atStart = tailSnapshot(current, threadId, group.messages);
       loadingConversationThreads.current.add(threadId);
       void api<{ messages?: Message[]; hasMore?: boolean; activeLeafId?: string | null }>(
         `/api/threads/${encodeURIComponent(threadId)}/messages?limit=${INITIAL_SELECTED_MESSAGE_COUNT}`,
@@ -2263,6 +2303,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           loadedConversationThreads.current.add(threadId);
           rawDispatch({
             type: "conversationMessagesHydrated",
+            atStart,
             kind: "group",
             id: group.id,
             threadId,
@@ -2276,7 +2317,36 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           loadingConversationThreads.current.delete(threadId);
         });
     }
-  }, [rawDispatch]);
+  }, [rawDispatch, store]);
+  const tailResync = useMemo(
+    () =>
+      createThreadTailResync({
+        getState: store.getState,
+        fetchTail: (threadId, signal) =>
+          api<{ messages?: Message[]; hasMore?: boolean; activeLeafId?: string | null }>(
+            `/api/threads/${encodeURIComponent(threadId)}/messages?limit=${SWITCH_MESSAGE_COUNT}`,
+            { signal },
+          ),
+        onHydrated: ({ kind, id, threadId, page, atStart }) => {
+          if (kind !== "fork") loadedConversationThreads.current.add(threadId);
+          rawDispatch({
+            type: "conversationMessagesHydrated",
+            atStart,
+            kind,
+            id,
+            threadId,
+            messages: page.messages ?? [],
+            hasMore: page.hasMore,
+            activeLeafId: page.activeLeafId,
+          });
+        },
+      }),
+    [store, rawDispatch],
+  );
+  useEffect(() => {
+    tailResync.revive();
+    return () => tailResync.dispose();
+  }, [tailResync]);
   const clearChatError = useCallback(() => {
     rawDispatch({ type: "error", message: null });
   }, []);
@@ -2525,16 +2595,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         case "steerQueued":
           void api(`/api/bots/${action.botId}/queue/${action.queueId}/steer`, { method: "POST", body: JSON.stringify({ threadId: action.threadId }) })
             .then((body) => {
-              if (body?.steered === true && Array.isArray(body.messages) && typeof body.threadId === "string") {
-                for (const message of body.messages) {
-                  rawDispatch({ type: "messageAdded", threadId: body.threadId, message });
-                }
-                for (const queueId of body.queueIds ?? []) {
-                  rawDispatch({ type: "consumePendingQueued", threadId: body.threadId, queueId });
-                }
-              } else if (body?.queued === true && body.blockedBy === "images") {
-                wrapped({ type: "notice", notice: { kind: "steer-images", botName: null } });
-              }
+              handleSteerReceipt(body, rawDispatch, (notice) => wrapped({ type: "notice", notice }));
               action.onSettled?.();
             })
             .catch((error) => {
@@ -2556,16 +2617,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             body: JSON.stringify({ threadId: action.threadId }),
           })
             .then((body) => {
-              if (body?.steered === true && Array.isArray(body.messages) && typeof body.threadId === "string") {
-                for (const message of body.messages) {
-                  rawDispatch({ type: "messageAdded", threadId: body.threadId, message });
-                }
-                for (const queueId of body.queueIds ?? []) {
-                  rawDispatch({ type: "consumePendingQueued", threadId: body.threadId, queueId });
-                }
-              } else if (body?.queued === true && body.blockedBy === "images") {
-                wrapped({ type: "notice", notice: { kind: "steer-images", botName: null } });
-              }
+              handleSteerReceipt(body, rawDispatch, (notice) => wrapped({ type: "notice", notice }));
               action.onSettled?.();
             })
             .catch((error) => {
@@ -2594,33 +2646,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 action.onSuccess?.("sent");
                 return;
               }
-              const body = sent.body;
-              if (body?.message && typeof body.threadId === "string") {
-                rawDispatch({ type: "messageAdded", threadId: body.threadId, message: body.message });
-                rawDispatch({ type: "forkPanelMessage", threadId: body.threadId, message: body.message });
+              const rawBody = sent.body && typeof sent.body === "object" ? (sent.body as { threadId?: unknown; message?: Message }) : null;
+              const missingParent = rawBody?.message && typeof rawBody.threadId === "string"
+                ? missingParentForLiveMessage(
+                    store.getState(),
+                    rawBody.threadId,
+                    rawBody.message,
+                    loadedConversationThreads.current,
+                    loadingConversationThreads.current,
+                  )
+                : null;
+              const outcome = handleSendReceipt(
+                sent.body,
+                { sendId, text: action.text, replyToId: action.replyToId, notifyQueued: action.followUp === "steer" },
+                rawDispatch,
+                (notice) => wrapped({ type: "notice", notice }),
+              );
+              if (missingParent && typeof rawBody?.threadId === "string") {
+                tailResync.schedule({ ...missingParent, threadId: rawBody.threadId });
               }
-              if (
-                body?.queued &&
-                typeof body.threadId === "string" &&
-                typeof body.queueId === "string"
-              ) {
-                rawDispatch({
-                  type: "optimisticMessageRemoved",
-                  threadId: body.threadId,
-                  sendId,
-                });
-                rawDispatch({
-                  type: "pendingQueued",
-                  threadId: body.threadId,
-                  queueId: body.queueId,
-                  text: action.text,
-                  replyToId: action.replyToId,
-                  reason: body.reason === "capacity" || body.reason === "group-turn" ? body.reason : undefined,
-                });
-                action.onSuccess?.("queued");
-              } else if (body?.message && typeof body.threadId === "string") {
-                action.onSuccess?.("sent");
-              }
+              if (outcome) action.onSuccess?.(outcome);
             })
             .catch((error) => {
               if (threadId) {
@@ -2865,32 +2910,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 action.onSuccess?.("sent");
                 return;
               }
-              const body = sent.body;
-              if (body?.message && typeof body.threadId === "string") {
-                rawDispatch({ type: "messageAdded", threadId: body.threadId, message: body.message });
-                rawDispatch({ type: "forkPanelMessage", threadId: body.threadId, message: body.message });
+              const rawBody = sent.body && typeof sent.body === "object" ? (sent.body as { threadId?: unknown; message?: Message }) : null;
+              const missingParent = rawBody?.message && typeof rawBody.threadId === "string"
+                ? missingParentForLiveMessage(
+                    store.getState(),
+                    rawBody.threadId,
+                    rawBody.message,
+                    loadedConversationThreads.current,
+                    loadingConversationThreads.current,
+                  )
+                : null;
+              const outcome = handleSendReceipt(
+                sent.body,
+                { sendId, text: action.text, replyToId: action.replyToId },
+                rawDispatch,
+                (notice) => wrapped({ type: "notice", notice }),
+              );
+              if (missingParent && typeof rawBody?.threadId === "string") {
+                tailResync.schedule({ ...missingParent, threadId: rawBody.threadId });
               }
-              if (
-                body?.queued &&
-                typeof body.threadId === "string" &&
-                typeof body.queueId === "string"
-              ) {
-                rawDispatch({
-                  type: "optimisticMessageRemoved",
-                  threadId: body.threadId,
-                  sendId,
-                });
-                rawDispatch({
-                  type: "pendingQueued",
-                  threadId: body.threadId,
-                  queueId: body.queueId,
-                  text: action.text,
-                  replyToId: action.replyToId,
-                });
-                action.onSuccess?.("queued");
-              } else if (body?.message && typeof body.threadId === "string") {
-                action.onSuccess?.("sent");
-              }
+              if (outcome) action.onSuccess?.(outcome);
             })
             .catch((error) => {
               if (threadId) {
@@ -3054,7 +3093,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             .catch(showError);
           break;
         case "switchGroupTask":
-          api<{ group?: Partial<Group> & { id: string } }>(`/api/groups/${action.groupId}/tasks/${action.threadId}?messages=${SWITCH_MESSAGE_COUNT}`, { method: "POST" })
+          api<{ group?: Partial<Group> & { id: string } }>(
+            `/api/groups/${action.groupId}/tasks/${action.threadId}${action.whole ? "" : `?messages=${SWITCH_MESSAGE_COUNT}`}`,
+            { method: "POST" },
+          )
             .then(roomAnswer(action.groupId, true))
             .catch(showError);
           break;
@@ -3102,7 +3144,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
     };
     return wrapped;
-  }, [botPatchQueue, navigation]);
+  }, [botPatchQueue, navigation, tailResync]);
 
   const launched = useRef(false);
   useEffect(() => {
@@ -3298,6 +3340,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             if (Array.isArray(group.messages) && group.messages.length > 0 && group.threadId) nextLoaded.add(group.threadId);
           }
           loadedConversationThreads.current = nextLoaded;
+          tailResync.invalidate();
           rawDispatch({
             type: "hydrate",
             bots: hydratedBots,
@@ -3394,8 +3437,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           rawDispatch({ type: "botQueues", queues: frame.queues });
           break;
         case "message": {
-          rawDispatch({ type: "messageAdded", threadId: frame.threadId, message: frame.message as Message });
-          rawDispatch({ type: "forkPanelMessage", threadId: frame.threadId, message: frame.message as Message });
+          const incoming = frame.message as Message;
+          const missingParent = missingParentForLiveMessage(
+            store.getState(),
+            frame.threadId,
+            incoming,
+            loadedConversationThreads.current,
+            loadingConversationThreads.current,
+          );
+          rawDispatch({ type: "messageAdded", threadId: frame.threadId, message: incoming });
+          rawDispatch({ type: "forkPanelMessage", threadId: frame.threadId, message: incoming });
+          if (missingParent) {
+            tailResync.schedule({ ...missingParent, threadId: frame.threadId });
+          }
           if (frame.message?.role === "user" && typeof frame.message.queueId === "string") {
             rawDispatch({
               type: "consumePendingQueued",

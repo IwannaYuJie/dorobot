@@ -21,6 +21,7 @@ import {
   MAX_REMOTE_MCP_BYTES,
   McpHttpError,
   McpRpcError,
+  McpSessionExpiredError,
   REMOTE_MCP_CONFIG_ENV,
   RemoteMcpClient,
   plainHttpProxyFetch,
@@ -32,6 +33,9 @@ import { fitToolListResult } from "./mcp-tool-schema.ts";
 import { toolSchemaProfileFromEnv } from "./tool-schema-profile.ts";
 import { capToolListResult, toolLimitFromEnv } from "./tool-count-limit.ts";
 import { textOnlyToolsFromEnv, withoutResultImages } from "./mcp-text-only.ts";
+import { fetchPastLimit } from "./drivers/openai-chat-fetch.ts";
+import { readPrivateConfig } from "./mcp-private-config.ts";
+import { temporaryEndpoint, TEMPORARY_CLIENT_MS } from "./temporary-tool-timeout.ts";
 import { APP_EXTENSION_KEY } from "../shared/app.ts";
 
 type Json = Record<string, unknown>;
@@ -76,7 +80,7 @@ function privateSettings(): Record<string, string | undefined> {
   const raw = process.env[key];
   delete process.env[key];
   try {
-    const value: unknown = JSON.parse(raw ?? "");
+    const value = readPrivateConfig(raw);
     if (isRecord(value) && Object.entries(value).every(([name, setting]) => SETTINGS.includes(name) && typeof setting === "string")) {
       return value as Record<string, string>;
     }
@@ -165,7 +169,8 @@ let searching = false;
 const context: DirectoryContext = { server: directory?.server ?? "" };
 
 const closed = new AbortController();
-const viaProxy = plainHttpProxyFetch(process.env);
+const temporary = temporaryEndpoint(spec);
+const viaProxy = temporary ? fetchPastLimit : plainHttpProxyFetch(process.env);
 const client = new RemoteMcpClient(spec, {
   maxBytes: MAX_REMOTE_MCP_BYTES,
   ...(viaProxy ? { fetch: viaProxy } : {}),
@@ -308,6 +313,12 @@ async function directed(message: Json, signal: AbortSignal): Promise<unknown> {
 function failureReply(failure: unknown, aborted: boolean): { code: number; message: string } {
   if (failure instanceof Refusal) return { code: failure.code, message: failure.message };
   if (failure instanceof McpRpcError) return { code: failure.code ?? -32603, message: remoteErrorText(failure.detail) };
+  if (failure instanceof McpSessionExpiredError && !aborted) {
+    const status = failure.recoveryError?.status === 401
+      ? "The new session needs sign-in (HTTP 401). Open Plugins → MCP servers and sign in again or check its header values."
+      : failure.reconnected ? "A new session is open. Check its URL if the problem persists." : "The session could not be reopened.";
+    return { code: -32603, message: `The MCP session expired (HTTP 404). This request may already have run and was not retried. Check its result before repeating it. ${status}` };
+  }
   if (failure instanceof McpHttpError && failure.status === 401) return { code: -32603, message: CREDENTIALS_REFUSED };
   if (failure instanceof McpHttpError && failure.kind === "status" && !aborted) return { code: -32603, message: remoteStatusText(failure.status) };
   if (failure instanceof McpHttpError && failure.kind === "network" && failure.message === "request failed" && !aborted) return { code: -32603, message: UNREACHABLE };
@@ -375,7 +386,7 @@ async function handle(message: Json): Promise<void> {
   const controller = new AbortController();
   pending.set(id, controller);
   // Engines keep their own tool-call deadline (Gemini CLI and Qwen Code wait ten minutes) and cancel through this proxy.
-  const deadline = message.method === "initialize" ? INITIALIZE_MS : message.method !== "tools/call" ? 30_000 : directory ? 120_000 : undefined;
+  const deadline = message.method === "initialize" ? INITIALIZE_MS : message.method !== "tools/call" ? 30_000 : temporary ? TEMPORARY_CLIENT_MS : directory ? 120_000 : undefined;
   const signal = deadline === undefined ? controller.signal : AbortSignal.any([controller.signal, AbortSignal.timeout(deadline)]);
   try {
     const result = directory ? await directed(message, signal) : await upstream(message.method, message.params, signal);

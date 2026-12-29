@@ -192,6 +192,8 @@ export function gateServer(input: {
   const proxyOptions = {
     nodeEnv: input.nodeEnv,
     execPath: input.execPath,
+    ...(remote && scoped && input.configEnvName && Buffer.byteLength(JSON.stringify(server)) > 30_000
+      ? { configEnvName: input.configEnvName.replace("OMB_GATE_CONFIG_", "OMB_REMOTE_MCP_CONFIG_") } : {}),
     sourceEnv: input.sourceEnv,
     ...(directory ? { directory: { name, ...(scoped ? { toolScope: parsed.scope } : {}) } } : {}),
     ...(apps && remote ? { apps } : {}),

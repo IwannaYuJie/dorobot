@@ -15,8 +15,7 @@ import { contextText, isContextMessage, type HandedState } from "../delta-contex
 import { foldPoint } from "../compaction-summary.ts";
 import { DEFAULT_CONTEXT_WINDOW, SINGLE_WINDOW_IDLE_MS, SINGLE_WINDOW_KEEP_EXCHANGES, singleWindowIdleBudget, singleWindowIdleMeasuredTokens } from "../context-budget.ts";
 import { isFreshStart, sinceFreshStart } from "../fresh-start.ts";
-import { wakeHoldOf } from "../routine-due.ts";
-import type { Routine, RoutineRun } from "../routines.ts";
+import type { RoutineManager } from "../routines.ts";
 import { serverLine } from "../server-lines.ts";
 import type { Message, Store } from "../store.ts";
 import type { WaitRecord } from "../waits.ts";
@@ -48,7 +47,7 @@ export interface WarmSummaryHostDeps {
   queued(botId: string, threadId: string): boolean;
   coordinator: { activeDirect(threadId: string): boolean; awaitingTeammateThreads(): Set<string> };
   waits(): { all(): WaitRecord[] } | null;
-  routines(): { listRoutines(): Routine[]; listRuns(): RoutineRun[] } | null;
+  routines(): Pick<RoutineManager, "holdsSummary"> | null;
   /** OpenMausBot's fold, now: true when it wrote a summary, false when the conversation does not need one yet. */
   fold(target: WarmSummaryTarget, signal: AbortSignal): Promise<boolean>;
   /** The summary call's usage, booked like a keep-warm ping. */
@@ -189,8 +188,7 @@ export function createWarmSummaryHost(deps: WarmSummaryHostDeps) {
       if (deps.waits()?.all().some((w) => w.botId === botId && w.threadId === threadId && w.followUp !== undefined && w.ending?.status === "fired")) {
         return { reason: "a wait has fired and will carry on here", retry: false };
       }
-      const routines = deps.routines();
-      if (routines && wakeHoldOf(routines.listRoutines().filter((r) => r.botId === botId), routines.listRuns().filter((r) => r.botId === botId), now(), WARM_SUMMARY_RETRY_MS).hold) {
+      if (deps.routines()?.holdsSummary(botId, now(), WARM_SUMMARY_RETRY_MS)) {
         return { reason: "a routine of this bot is about to run", retry: true };
       }
       return null;

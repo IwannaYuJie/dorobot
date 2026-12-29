@@ -36,7 +36,7 @@ export function parseSkillTags(raw: string | undefined): string[] | undefined {
   return tags.length > 0 ? tags : undefined;
 }
 
-/** Unwraps only a matched quote pair, per YAML: "…" unescapes \" \\ \n, '…' folds '' to '. */
+/** Unwraps only a matched quote pair, per YAML: "…" unescapes \" \\ \n \r, '…' folds '' to '. */
 function unquoteScalar(raw: string): string {
   const value = raw.trim();
   if (value.length >= 2) {
@@ -47,8 +47,8 @@ function unquoteScalar(raw: string): string {
         const c = value[i]!;
         if (c === "\\" && i + 1 < last) {
           const next = value[i + 1]!;
-          if (next === '"' || next === "\\" || next === "n") {
-            out += next === "n" ? "\n" : next;
+          if (next === '"' || next === "\\" || next === "n" || next === "r") {
+            out += next === "n" ? "\n" : next === "r" ? "\r" : next;
             i += 1;
             continue;
           }
@@ -78,7 +78,7 @@ export function yamlFrontmatterValue(value: string): string {
     !value.endsWith(":") &&
     !value.includes(" #") &&
     !/["']$/.test(value);
-  return plain ? value : `"${value.replace(/(["\\\n])/g, (c) => (c === "\n" ? "\\n" : `\\${c}`))}"`;
+  return plain ? value : `"${value.replace(/(["\\\n])/g, (c) => (c === "\n" ? "\\n" : `\\${c}`)).replace(/\r/g, "\\r")}"`;
 }
 
 /** Minimal frontmatter reader for the two required keys plus the two we

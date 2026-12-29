@@ -1,5 +1,6 @@
 // Ported from upstream's provider contracts with Promises for Effect and listeners for Stream; shapes and names are kept.
 
+import type { CompatToolProbe } from "../shared/compat-tool-probe.ts";
 import type { ApprovalMode } from "../shared/approval-mode.ts";
 import type { ToolIdentity, ToolScope } from "../shared/tool-scope.ts";
 import type { EffortLevel } from "../shared/wire.ts";
@@ -588,6 +589,8 @@ export interface ProviderInstance {
   readonly modelsUnconfirmed?: boolean;
   /** False while the sign-in can refuse a model its catalog lists (Codex on a ChatGPT account): a short message and background text then stay on the bot's own model. */
   readonly quickModelsUsable?: () => boolean;
+  /** Test the saved connection with a single sample tool declaration and no tool execution. */
+  probeTool?(model: string): Promise<CompatToolProbe>;
   /** Refresh a live catalog without recreating the provider instance. */
   readonly refreshModels?: () => Promise<void>;
   /** Set while the last run's catalog is still refreshing; a turn awaits it, listen does not. */

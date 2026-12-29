@@ -3,8 +3,9 @@ import type { CoordinateBotsCall, HandoffView } from "./coordinator.ts";
 import { Store, toWireTask } from "./store.ts";
 import { createTemporaryToolGrants } from "./temporary-tool-grant.ts";
 import { checkChild, computerAllowed, serviceTargets, turnAccess, type TurnAccess } from "./host/turn-access.ts";
-import { grantSchema } from "./temporary-tool-policy.ts";
-import { inspectTools } from "./temporary-tool-proxy.ts";
+import { freezeCatalog, grantSchema } from "./temporary-tool-policy.ts";
+import { McpHttpError, McpRpcError } from "./mcp-http.ts";
+import { inspectTools, TemporaryProxy } from "./temporary-tool-proxy.ts";
 import { noteGrantInput, takeGrantInput } from "./typed-sends.ts";
 import { trustedGrantOwner, type RequestAuth } from "./request-auth.ts";
 
@@ -14,7 +15,7 @@ const tool = (name = "host_info") => ({ name, inputSchema: { type: "object", pro
 const invoke = (alias: unknown, extra = {}) => ({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "host_info", arguments: { alias, ...extra } } });
 const list = { jsonrpc: "2.0", id: 1, method: "tools/list" };
 const selection = () => ({ instanceId: "test", model: "fixture" });
-afterEach(() => vi.useRealTimers());
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
 function fixture() {
   const store = new Store(selection);
@@ -326,6 +327,105 @@ it("invalidates persisted grants on boot and ignores late cursors without affect
   store.setResumeCursor(f.bot.id, "engine", "static", f.bot.threadId);
   expect(store.taskByThread(f.bot.id, f.bot.threadId)?.resumeCursors.engine).toBe("static");
   f.manager.revoke(f.threadId, "manual");
+});
+
+function commandFixture() {
+  const f = fixture();
+  const command = tool("run_command");
+  Object.assign(command.inputSchema.properties, { timeout_seconds: { type: "number" }, timeout_ms: { type: "number" }, timeout: { type: "number" } });
+  f.tools[0] = command;
+  f.call.temporary_tool_grant!.allow = ["mcp:vps:run_command"];
+  return { ...f, command: (args = {}) => ({ ...invoke(target), params: { name: command.name, arguments: { alias: target, ...args } } }) };
+}
+
+it.each([
+  [{ timeout_seconds: 600 }, 630_000],
+  [{ timeout_ms: 300_000 }, 330_000],
+  [{ timeout: 240 }, 270_000],
+  [{}, 120_000],
+  [{ timeout_seconds: -1 }, 120_000],
+  [{ timeout_ms: 1e15 }, 8 * 3600_000],
+] as const)("applies the declared temporary tool timeout for %j without rewriting arguments", async (args, budget) => {
+  const f = commandFixture();
+  await f.activate();
+  const { rpc } = f.mount();
+  const timer = vi.spyOn(AbortSignal, "timeout");
+  try {
+    const frame = f.command(args);
+    expect(await rpc(frame)).toHaveProperty("result");
+    expect(timer).toHaveBeenCalledWith(budget);
+    expect(f.request).toHaveBeenCalledWith("tools/call", frame.params, expect.any(AbortSignal));
+  } finally {
+    timer.mockRestore();
+    f.manager.revoke(f.threadId, "manual");
+  }
+});
+
+it("reports a temporary tool timeout without retiring the token or interrupting the turn", async () => {
+  const f = commandFixture();
+  await f.activate();
+  const { rpc } = f.mount();
+  const deadline = new AbortController();
+  vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+  f.request.mockResolvedValueOnce({ tools: f.tools }).mockImplementationOnce(async () => {
+    deadline.abort();
+    throw new McpHttpError("network", "aborted");
+  });
+  const answer = await rpc(f.command({ timeout_seconds: 600 }));
+  expect(answer).toMatchObject({ id: 2, result: { isError: true, content: [{ text: expect.stringContaining("Tool call timeout") }] } });
+  expect(f.task.temporaryToolGrant?.revokedAt).toBeUndefined();
+  expect(f.reset).not.toHaveBeenCalled();
+  expect(f.retire).not.toHaveBeenCalled();
+  expect(f.close).toHaveBeenCalledTimes(1);
+  expect(await rpc(f.command())).toHaveProperty("result");
+  f.manager.revoke(f.threadId, "manual");
+});
+
+it("keeps upstream timeouts local to the call, but retires an unavailable service", async () => {
+  const f = commandFixture();
+  await f.activate();
+  const { rpc } = f.mount();
+  for (const error of [new McpRpcError(-32001, "Request timed out"), new McpHttpError("status", "HTTP 504", 504)]) {
+    f.request.mockResolvedValueOnce({ tools: f.tools }).mockRejectedValueOnce(error);
+    expect(await rpc(f.command())).toMatchObject({ result: { isError: true, content: [{ text: expect.stringContaining("Tool call timeout") }] } });
+    expect(f.reset).not.toHaveBeenCalled();
+  }
+  f.request.mockRejectedValueOnce(new McpHttpError("network", "the server stopped"));
+  expect(await rpc(f.command())).toMatchObject({ error: { code: -32001 } });
+  expect(f.task.temporaryToolGrant?.endReason).toBe("unavailable");
+  expect(f.reset).toHaveBeenCalledWith(f.bot.id, f.threadId, true);
+});
+
+it("drops a timed out connection attempt without ending concurrent calls or caching its rejection", async () => {
+  const frozen = freezeCatalog("vps", ["mcp:vps:host_info"], [target], [tool()]);
+  const open = vi.fn().mockImplementationOnce((_spec, signal: AbortSignal) => new Promise((_, reject) => {
+    signal.addEventListener("abort", () => reject(new McpHttpError("network", "aborted")), { once: true });
+  })).mockResolvedValue({ request: async () => ({ tools: [tool()] }), close: async () => {} });
+  const proxy = new TemporaryProxy(open, frozen);
+  const deadline = new AbortController();
+  vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+  const rpc = () => proxy.respond("vps", invoke(target), () => spec);
+  const pair = [rpc(), rpc()];
+  deadline.abort(new DOMException("Timed out", "TimeoutError"));
+  for (const answer of await Promise.all(pair)) expect(answer).toMatchObject({ result: { isError: true } });
+  expect(await rpc()).toMatchObject({ result: { tools: [tool()] } });
+  expect(open).toHaveBeenCalledTimes(2);
+  proxy.close();
+});
+
+it("expires the grant during a longer call and rejects the late result", async () => {
+  vi.useFakeTimers();
+  const f = commandFixture();
+  f.call.temporary_tool_grant!.ttl_minutes = 1;
+  await f.activate();
+  const { rpc } = f.mount();
+  f.request.mockResolvedValueOnce({ tools: f.tools }).mockImplementationOnce(async () => {
+    vi.advanceTimersByTime(60_000);
+    return { content: [] };
+  });
+  expect(await rpc(f.command({ timeout_seconds: 600 }))).toMatchObject({ error: { code: -32001 } });
+  expect(f.task.temporaryToolGrant?.endReason).toBe("expired");
+  expect(f.reset).toHaveBeenCalledWith(f.bot.id, f.threadId, true);
 });
 
 it("closes on a hidden catalog, changed schema or unavailable proxy without retrying a direct transport", async () => {

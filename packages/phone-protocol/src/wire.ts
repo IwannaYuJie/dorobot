@@ -933,7 +933,7 @@ export interface RoomHeldMessage {
 export type SteerQueueReason = "capacity" | "group-turn";
 
 /** Pending steer-queue chips, as `queuedSteerSnapshot` emits them and the `bot.queued` frame carries them: threadId → queued items. */
-export type BotQueuedMessages = Record<string, Array<{ queueId: string; text: string; replyToId?: string; reason?: SteerQueueReason; /** The reason in plain words, shown as it is. */ why?: string;
+export type BotQueuedMessages = Record<string, Array<{ queueId: string; text: string; replyToId?: string; reason?: SteerQueueReason; blockedBy?: "images" | "busy"; /** The reason in plain words, shown as it is. */ why?: string;
   /** Team Cloud, where several people write: whose line waits; only they remove it, and it runs after as their own turn. */ sender?: ResolvedSender }>>;
 
 /** Skills library browse surface: one row per library entry, with the bots

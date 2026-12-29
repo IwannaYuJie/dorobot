@@ -24,6 +24,7 @@ import {
   syncMemoryIndex,
   workspaceDir,
   workspaceLocationsPrompt,
+  workspacePromptAccess,
   writeMemoryTopic,
   writeMemoryFile,
   updateMemory,
@@ -671,6 +672,40 @@ describe("workspace", () => {
       expect(prompt).toContain(`pointers to files in ${JSON.stringify(join(workspaceDir(BOT), "memory"))}`);
       expect(prompt).not.toContain("<topicDir>");
     }
+  });
+
+  it("scoped prompt keeps supplied facts without suggesting inaccessible notes or search", () => {
+    writeMemoryTopic(BOT, "regulars.md", "- Topic only");
+    writeMemoryFile(BOT, "- Supplied fact");
+    const prompt = memorySystemPrompt(BOT, { fileTools: false, managedWrites: false });
+    expect(prompt).toContain("Supplied fact");
+    expect(prompt).not.toMatch(/regulars.md|file tools|session_search/);
+  });
+
+  it("scoped prompt distinguishes an agents mount from memory permissions", () => {
+    writeMemoryTopic(BOT, "regulars.md", "- Topic only");
+    const tools = (allow: string[]) => workspacePromptAccess(true, [], { allow }, true);
+    const onlyPeers = tools(["mcp:agents:list_bots"]);
+    expect(onlyPeers).toMatchObject({ fileTools: false, shell: false, sessionSearch: false, managedWrites: false });
+    expect(memorySystemPrompt(BOT, onlyPeers)).not.toMatch(/regulars.md|session_search|memory_update/);
+    expect(memorySystemPrompt(BOT, tools(["mcp:agents:session_search"]))).toContain("look it up with session_search");
+    expect(memorySystemPrompt(BOT, tools(["mcp:agents:memory_update"]))).not.toMatch(/session_search|regulars.md/);
+  });
+
+  it("scoped prompt keeps reads, edits and shell independent and leaves ordinary turns intact", () => {
+    writeMemoryTopic(BOT, "regulars.md", "- Topic only");
+    const read = workspacePromptAccess(true, ["native:read"], { allow: ["native:read"] }, false);
+    expect(read.shell).toBe(false);
+    const prompt = memorySystemPrompt(BOT, read);
+    expect(prompt).toContain("read that file with your file tools");
+    expect(prompt).not.toContain("update it with your file tools");
+    expect(workspaceLocationsPrompt(BOT, "/task", undefined, { readOnly: true })).not.toContain("Save a file");
+    const run = workspacePromptAccess(true, ["native:command"], { allow: ["native:command"] }, false);
+    expect(run).toMatchObject({ fileTools: false, shell: true });
+    expect(memorySystemPrompt(BOT, run)).not.toContain("file tools");
+    expect(workspacePromptAccess(true, undefined, undefined, true)).toMatchObject({
+      fileTools: true, fileWrites: true, shell: true, managedWrites: true, sessionSearch: true,
+    });
   });
 
   it("API drivers retain supplied memory without inventing filesystem tools", () => {

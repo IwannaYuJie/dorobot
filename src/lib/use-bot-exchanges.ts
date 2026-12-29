@@ -14,9 +14,13 @@ export interface BotExchanges {
   exchanges: BotExchangeEntry[];
   /** Stops one hand-off (`POST /api/threads/:threadId/job/:assignmentId/stop`); an `ApiError` carries a refusal. */
   stop(id: string): Promise<void>;
+  /** Server clock minus local clock from the latest job read (`0` when the response omits `now`). */
+  clockOffset?: number;
+  /** Re-reads the job immediately (e.g. when a mirrored question settles on its origin thread). */
+  refresh?: () => void;
 }
 
-export const BotExchangesContext = createContext<BotExchanges>({ exchanges: [], stop: async () => {} });
+export const BotExchangesContext = createContext<BotExchanges>({ exchanges: [], stop: async () => {}, clockOffset: 0, refresh: () => {} });
 
 /** When the person last wrote in this conversation: the job read starts there. */
 export function latestPersonTurn(messages: readonly Message[]): number | undefined {
@@ -25,10 +29,11 @@ export function latestPersonTurn(messages: readonly Message[]): number | undefin
 
 export function useBotExchanges(threadId: string | undefined, since: number | undefined, working: boolean): BotExchanges {
   const key = threadId ? `${threadId}:${since ?? ""}` : "";
-  const [read, setRead] = useState<{ key: string; job: JobRead } | null>(null);
+  const [read, setRead] = useState<{ key: string; job: JobRead; clockOffset: number } | null>(null);
   const latest = useRef(read);
   latest.current = read;
   const [asked, setAsked] = useState(0);
+  const refresh = useCallback(() => setAsked((count) => count + 1), []);
   const stop = useCallback(async (id: string) => {
     if (!threadId) return;
     try {
@@ -55,8 +60,12 @@ export function useBotExchanges(threadId: string | undefined, since: number | un
           const job = await api<JobRead>(path, { signal: abort.signal, background: true, timeoutMs: HOLD_MS + 10_000 });
           if (abort.signal.aborted) return;
           failures = 0;
-          if (Array.isArray(job?.nodes)) setRead({ key, job });
-          latest.current = Array.isArray(job?.nodes) ? { key, job } : latest.current;
+          if (Array.isArray(job?.nodes)) {
+            const clockOffset = typeof job.now === "number" ? job.now - Date.now() : 0;
+            const next = { key, job, clockOffset };
+            setRead(next);
+            latest.current = next;
+          }
         } catch {
           if (abort.signal.aborted || failures >= RETRY_MS.length) return;
           await pause(RETRY_MS[failures++]!, abort.signal);
@@ -67,9 +76,11 @@ export function useBotExchanges(threadId: string | undefined, since: number | un
   }, [key, working, asked]);
 
   const teammate = t("chat.botExchange.teammate");
-  const job = read?.key === key ? read.job : null;
+  const current = read?.key === key ? read : null;
+  const job = current?.job ?? null;
+  const clockOffset = current?.clockOffset ?? 0;
   const exchanges = useMemo(() => job ? exchangesOf(job, teammate) : [], [job, teammate]);
-  return useMemo(() => ({ exchanges, stop }), [exchanges, stop]);
+  return useMemo(() => ({ exchanges, stop, clockOffset, refresh }), [exchanges, stop, clockOffset, refresh]);
 }
 
 /** An exchange opened from an earlier request, which the read from the person's latest message no longer covers. The

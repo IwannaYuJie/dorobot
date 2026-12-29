@@ -67,6 +67,7 @@ describe("recentWorkLines + recentWorkPrompt", () => {
     expect(text).toContain('- today 09:05 · 1:1 with Milind · "Invoice reconciliation" · you said: "Sent the three flagged invoices to finance; two are still missing a PO."');
     expect(text).toContain('- yesterday 17:40 · room "Ops" · you said: "I\'ll take the deploy tomorrow morning."');
     expect(text).toContain("session_search with since");
+    expect(recentWorkPrompt(lines, now, false)).not.toContain("session_search");
     expect(recentWorkPrompt([], now)).toBe("");
   });
 

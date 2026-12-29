@@ -5,6 +5,7 @@ import type { Message } from "./store.ts";
 
 import type { DigestFiles, DigestTool, HookCoverage, TurnDigest } from "../shared/digest.ts";
 import { redactSecretsInText } from "../shared/redact.ts";
+import { stripLeakedSystemHarnessMessages } from "../shared/system-message-guard.ts";
 import { stripStickerTags } from "../shared/stickers.ts";
 import { toolIdentity } from "../shared/tool-name.ts";
 export type { DigestFiles, DigestTool, HookCoverage, TurnDigest } from "../shared/digest.ts";
@@ -74,7 +75,7 @@ export function buildTurnDigest(input: DigestInput): TurnDigest {
     memory,
     ...(input.memory.length > memory.length ? { memoryDropped: input.memory.length - memory.length } : {}),
     // The digest's copy of the reply is stored and replayed like the reply itself, so it is scrubbed the same way.
-    reply: firstSentence(redactSecretsInText(stripStickerTags(input.reply))),
+    reply: firstSentence(redactSecretsInText(stripStickerTags(stripLeakedSystemHarnessMessages(input.reply)))),
     ...(input.usage ? { usage: input.usage } : {}),
     hookCoverage: input.hookCoverage,
   };

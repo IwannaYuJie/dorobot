@@ -162,6 +162,8 @@ export interface Assignment {
   /** While a node continues in place, for the loop guard: `stale` counts consecutive continuations
    * with no successful tool call; `errors` holds the last three tool error texts. */
   guard?: { stale: number; errors: string[] };
+  /** Unclipped requester question and its consecutive count across default answers. */
+  asks?: { question: string; count: number };
   /** While a turn runs: the awaited children whose questions or results its input carries. A restart that cuts the turn
    * reruns it with them once more; no other turn carries them again. */
   carrying?: string[];

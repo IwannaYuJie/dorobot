@@ -90,7 +90,7 @@ function setup(overrides: Partial<WarmSummaryHostDeps> = {}, options: {
     queued: () => false,
     coordinator: { activeDirect: () => false, awaitingTeammateThreads: () => new Set() },
     waits: () => ({ all: () => [] }),
-    routines: () => ({ listRoutines: () => [], listRuns: () => [] }),
+    routines: () => null,
     fold,
     book,
     keepWarmUntil: () => undefined,
@@ -200,10 +200,11 @@ describe("warm summaries for a Claude conversation", () => {
 
   it("waits for a routine due soon, a busy bot or short memory, then summarizes", async () => {
     let due = true;
-    const routine = { id: "r", botId: "b1", enabled: true, nextRunAt: 0 } as never;
-    const f = setup({ routines: () => ({ listRoutines: () => (due ? [{ ...(routine as object), nextRunAt: f.now() + 60_000 }] : []) as never, listRuns: () => [] }) });
+    const holdsSummary = vi.fn(() => due);
+    const f = setup({ routines: () => ({ holdsSummary }) });
     f.finishTurn();
     await f.advance(WARM_SUMMARY_IDLE_MS);
+    expect(holdsSummary).toHaveBeenCalledWith("b1", expect.any(Number), WARM_SUMMARY_RETRY_MS);
     expect(f.compactCalls).toEqual([]);
     due = false;
     await f.advance(WARM_SUMMARY_RETRY_MS);

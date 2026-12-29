@@ -37,6 +37,7 @@ import { requestTooLargeMessage } from "../../shared/request-too-large.ts";
 import { toolSchemaProfileFor } from "../tool-schema-profile.ts";
 import { classifyContinuable, writeTurnHandoff } from "../turn-continuation.ts";
 import { KEY_REJECTED_REASON, keyRejected, noteKeyAccepted, noteKeyRejected, rejectsKey } from "../key-rejections.ts";
+import { probeCompatTool } from "./compat-tool-probe.ts";
 import { FETCH_LIMIT_MS, fetchPastLimit } from "./openai-chat-fetch.ts";
 import { announcesAction } from "./chat-announcement.ts";
 export interface OpenAIChatMessage {
@@ -968,6 +969,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     get models() {
       return options.models();
     },
+    ...(options.driverKind === "openai-compat" ? { probeTool: (model: string) => probeCompatTool(options, model) } : {}),
     ...(options.refreshModels ? { refreshModels: options.refreshModels } : {}),
     snapshot: async () => {
       const down = await options.serverUnavailable?.();

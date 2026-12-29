@@ -251,6 +251,7 @@ describe("surfacePrompt", () => {
     // The browser is only the screen: a coding engine's own shell and file tools still work.
     expect(text).not.toMatch(/file or shell computer/);
     expect(text).toContain("your own shell and file tools still work for ordinary code and file tasks");
+    expect(surfacePrompt({ computer: null, browser: true }, { localTools: false })).not.toContain("shell and file tools");
     expect(text).toMatch(/Browser tab of the Screen panel/);
     expect(text).toMatch(/say in one short sentence where you are working/);
     expect(text).not.toMatch(/happens on the self-hosted VPS/);

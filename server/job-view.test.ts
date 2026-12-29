@@ -97,6 +97,31 @@ describe("the job of a conversation", () => {
     expect(view([root({ status: "resume" })], { scope: "turn" })).toMatchObject({ state: "running" });
   });
 
+  it("keeps a stable clock-independent version and updates on holds and return links", () => {
+    const queued = child("a1", "priya", { brief: "Ship the export", lastActivityAt: 2_000 });
+    const rows = [root({ status: "waiting" }), queued];
+    const job = view(rows, { holds: new Map([["a1", "thread busy"]]) });
+    expect(job.nodes[1]).toMatchObject({ brief: queued.brief, waitReason: "queue", waitDetail: "thread busy", phaseStartedAt: 2_000, elapsedMs: 7_000 });
+    expect(view(rows, { holds: new Map([["a1", "waiting for a slot"]]) }).version).not.toBe(job.version);
+    const returned = { ...queued, startedAt: 3_000, finishedAt: 8_000, status: "completed" as const };
+    const done = view([rows[0]!, { ...returned, reportedAt: 8_001 }]);
+    expect(done.nodes[1]).toMatchObject({ elapsedMs: 6_000, requestRef: { id: "a1", phase: "request", threadId: "priya-work" },
+      resultRef: { id: "a1", phase: "result", threadId: "lead-chat" } });
+    expect(view([rows[0]!, returned]).version).not.toBe(done.version);
+    expect(view([rows[0]!, { ...returned, reportedAt: 8_001 }], { visible: id => id !== "lead-chat" }).nodes[0]?.resultRef).toBeUndefined();
+  });
+
+  it("distinguishes requester defaults and live computer waits from personal questions", () => {
+    const row = child("a", "priya", { status: "needs_input", question: "Which?", decide: {} });
+    const job = view([root({ status: "waiting" }), row], { questionsOf: () => { throw Error("default"); } });
+    expect(job.needsInput).toEqual([]);
+    expect(job.nodes[1]?.waitReason).toBe("requester");
+    const live = [{ ...row, status: "running" as const }];
+    const computer = view(live, { activityOf: () => "parked.computer" });
+    expect(computer.nodes[0]?.waitReason).toBe("computer");
+    expect(computer.version).not.toBe(view(live).version);
+  });
+
   it("changes its version exactly when something a waiter reports changes", () => {
     const rows = [root({ status: "waiting" }), child("a1", "priya", { status: "running" })];
     const before = view(rows).version;

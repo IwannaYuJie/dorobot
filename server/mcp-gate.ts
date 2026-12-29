@@ -6,6 +6,7 @@ import { createInterface } from "node:readline";
 import { allowsTool, parseToolScope, type ToolScope } from "../shared/tool-scope.ts";
 
 import { bridgedCallTarget } from "./drivers/agents-bridge.ts";
+import { mcpLaunchFiles, readPrivateConfig } from "./mcp-private-config.ts";
 import { resolveCliSpawn } from "./env-path.ts";
 import { APP_ONLY_REFUSAL, AppObserver, GATE_APPS_ENV, modelVisible, parseAppMount, withUiExtension } from "./mcp-app-observer.ts";
 import { directoryCallTarget, isDirectoryTool } from "./mcp-directory.ts";
@@ -27,7 +28,7 @@ function gateEnvironment(): NodeJS.ProcessEnv {
   try {
     const key = process.argv[3];
     if (process.argv.length !== 4 || process.argv[2] !== "--config-env" || !key || !/^OMB_GATE_CONFIG_[a-f0-9]{64}$/.test(key)) throw new Error();
-    const value = JSON.parse(process.env[key] ?? "");
+    const value = readPrivateConfig(process.env[key]) as NodeJS.ProcessEnv;
     if (!value || typeof value !== "object" || Array.isArray(value)
       || !["OMB_GATE_NAME", "OMB_GATE_UPSTREAM"].every(name => typeof value[name] === "string")
       || (typeof value.OMB_GATE_TOOL_SCOPE !== "string" && typeof value[GATE_APPS_ENV] !== "string")
@@ -230,14 +231,17 @@ const childEnv: NodeJS.ProcessEnv = { ...process.env, ...spec.env };
 for (const key of Object.keys(childEnv)) if (key.startsWith("OMB_GATE_")) delete childEnv[key];
 
 // CreateProcess cannot exec an npm .cmd shim or a node-shebang script, and a shell would re-interpret JSON argv.
-const resolved = resolveCliSpawn(spec.command, spec.args ?? []);
-const child = spawn(resolved.command, resolved.args, {
+const launchFiles = mcpLaunchFiles();
+const program = launchFiles.inline({ command: spec.command, args: spec.args ?? [] });
+const resolved = resolveCliSpawn(program.command, program.args);
+launchFiles.moveConfigs(childEnv);
+const child = launchFiles.start(() => spawn(resolved.command, resolved.args, {
   stdio: ["pipe", "pipe", "pipe"],
   env: childEnv,
   shell: false,
   // a console app spawned from the desktop shell flashes a window otherwise
   ...(process.platform === "win32" ? { windowsHide: true } : {}),
-});
+}));
 
 // The real server must not outlive its gate: a launcher (npx, a shell) does not pass a signal on to what it started, so
 // each process below the gate is signalled itself. On Windows only taskkill /T reaps a tree.

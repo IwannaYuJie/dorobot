@@ -1,9 +1,16 @@
-import { useState } from "react";
-import { Pencil, RotateCw, Trash2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Check, Loader2, MessageSquare, Pencil, RotateCw, Trash2, TriangleAlert, Wrench } from "lucide-react";
+import type { CompatToolProbe } from "../../shared/compat-tool-probe";
 import { api, useStore, type InstanceInfo } from "@/state/store";
 import { t } from "@/lib/i18n";
 import { keySaved } from "@/lib/product-events";
 import { addedServers } from "@/lib/openai-compat-endpoints";
+import {
+  compatProbeModels,
+  compatToolProbeErrorText,
+  describeCompatToolProbe,
+  isCompatToolProbeResponse,
+} from "@/lib/compat-tool-probe";
 import { cn } from "@/lib/cn";
 import { KEY_FIELD } from "./keys/KeyRow";
 import { Select } from "./Select";
@@ -45,6 +52,154 @@ function ReplyWaitSelect({ server, disabled, onPick }: { server: InstanceInfo; d
   );
 }
 
+type CompatProbeState =
+  | { targetKey: string; reqId: number; status: "running" }
+  | { targetKey: string; reqId: number; status: "done"; result: CompatToolProbe }
+  | { targetKey: string; reqId: number; status: "error"; error: string };
+
+/** Manual single-shot tool-calling test on a saved OpenAI-compatible instance. Never auto-runs or changes settings. */
+export function CompatToolProbeControl({ server, className }: { server: InstanceInfo; className?: string }) {
+  const candidates = useMemo(() => compatProbeModels(server), [server]);
+  const [selectedModel, setSelectedModel] = useState<string>(() => candidates[0] ?? "");
+  const [seenInstanceId, setSeenInstanceId] = useState(server.instanceId);
+  const [seenKey, setSeenKey] = useState(() => `${server.instanceId}\0${candidates.join("\0")}`);
+  const [probe, setProbe] = useState<CompatProbeState | null>(null);
+  const runIdRef = useRef(0);
+
+  const currentKey = `${server.instanceId}\0${candidates.join("\0")}`;
+  if (seenInstanceId !== server.instanceId) {
+    setSeenInstanceId(server.instanceId);
+    setSeenKey(currentKey);
+    setSelectedModel(candidates[0] ?? "");
+    setProbe(null);
+  } else if (seenKey !== currentKey) {
+    setSeenKey(currentKey);
+    if (!candidates.length || !candidates.includes(selectedModel)) {
+      setSelectedModel(candidates[0] ?? "");
+      setProbe(null);
+    }
+  }
+
+  const model = selectedModel.trim();
+  const targetKey = `${server.instanceId}\0${model}`;
+
+  useEffect(() => () => { runIdRef.current += 1; }, [targetKey]);
+
+  if (server.driverKind !== "openai-compat" || server.readOnly) return null;
+
+  const activeProbe = probe && probe.targetKey === targetKey ? probe : null;
+  const running = activeProbe?.status === "running";
+  const result = activeProbe?.status === "done" ? activeProbe.result : null;
+  const error = activeProbe?.status === "error" ? activeProbe.error : null;
+  const summary = result ? describeCompatToolProbe(result) : null;
+
+  const runProbe = () => {
+    if (running || !model) return;
+    const reqId = ++runIdRef.current;
+    const reqTargetKey = targetKey;
+    setProbe({ targetKey: reqTargetKey, reqId, status: "running" });
+    void api<unknown>(`/api/instances/${encodeURIComponent(server.instanceId)}/test-tools`, {
+      method: "POST",
+      body: JSON.stringify({ model }),
+    })
+      .then((payload) => {
+        if (runIdRef.current !== reqId) return;
+        setProbe((prev) => {
+          if (!prev || prev.reqId !== reqId || prev.targetKey !== reqTargetKey) return prev;
+          return isCompatToolProbeResponse(payload)
+            ? { targetKey: reqTargetKey, reqId, status: "done", result: payload }
+            : { targetKey: reqTargetKey, reqId, status: "error", error: t("apiInstances.toolTest.requestFailed") };
+        });
+      })
+      .catch((cause: unknown) => {
+        if (runIdRef.current !== reqId) return;
+        const message = compatToolProbeErrorText(cause);
+        setProbe((prev) =>
+          prev && prev.reqId === reqId && prev.targetKey === reqTargetKey
+            ? { targetKey: reqTargetKey, reqId, status: "error", error: message }
+            : prev,
+        );
+      });
+  };
+
+  return (
+    <div data-compat-tool-probe={server.instanceId} className={cn("flex flex-col gap-1.5 rounded-xl bg-ink/[0.04] p-3", className)}>
+      <div className="flex flex-wrap items-center gap-2">
+        {candidates.length > 0 ? (
+          <Select
+            size="sm"
+            className="min-w-0 flex-1"
+            value={selectedModel}
+            onChange={(event) => {
+              setSelectedModel(event.target.value);
+              setProbe(null);
+            }}
+            disabled={running}
+            aria-label={t("apiInstances.toolTest.modelFor", { name: server.displayName })}
+          >
+            {candidates.map((id) => (
+              <option key={id} value={id}>{id}</option>
+            ))}
+          </Select>
+        ) : (
+          <input
+            type="text"
+            value={selectedModel}
+            onChange={(event) => {
+              setSelectedModel(event.target.value);
+              setProbe(null);
+            }}
+            placeholder={t("apiInstances.toolTest.modelPlaceholder")}
+            aria-label={t("apiInstances.toolTest.modelFor", { name: server.displayName })}
+            spellCheck={false}
+            disabled={running}
+            className={cn(INPUT, "min-w-0 flex-1")}
+          />
+        )}
+        <button
+          type="button"
+          data-compat-tool-test={server.instanceId}
+          onClick={runProbe}
+          disabled={running || !model}
+          className="ui-button shrink-0"
+        >
+          {running
+            ? <Loader2 size={13} aria-hidden="true" className="animate-spin motion-reduce:animate-none" />
+            : <Wrench size={13} aria-hidden="true" />}
+          {running ? t("apiInstances.toolTest.running") : t("apiInstances.toolTest.run")}
+        </button>
+      </div>
+      <p className="text-[12px] leading-4 text-ink-secondary">{t("apiInstances.toolTest.costHint")}</p>
+      {summary && (
+        <div
+          role={summary.status === "failed" ? "alert" : "status"}
+          data-compat-tool-test-result={summary.status}
+          data-compat-tool-test-reason={summary.reason}
+          className="flex items-start gap-1.5 text-[12px] leading-4"
+        >
+          {summary.tone === "success" ? (
+            <Check size={13} aria-hidden="true" className="mt-0.5 shrink-0 text-success" />
+          ) : summary.tone === "warning" ? (
+            <MessageSquare size={13} aria-hidden="true" className="mt-0.5 shrink-0 text-warning" />
+          ) : (
+            <TriangleAlert size={13} aria-hidden="true" className="mt-0.5 shrink-0 text-danger" />
+          )}
+          <div className="min-w-0 flex-1">
+            <span className={cn(
+              "font-medium",
+              summary.tone === "success" ? "text-success" : summary.tone === "warning" ? "text-warning" : "text-danger",
+            )}>
+              {summary.title}
+            </span>
+            <span className="text-ink-secondary"> · {summary.detail}</span>
+          </div>
+        </div>
+      )}
+      {error && <div role="alert" className="text-[12px] leading-4 text-danger">{error}</div>}
+    </div>
+  );
+}
+
 /** The built-in server whose base URL is set above, often a local Ollama: the same wait as an added server. */
 export function BuiltInReplyWait() {
   const { state, dispatch, refreshInstances } = useStore();
@@ -65,10 +220,13 @@ export function BuiltInReplyWait() {
       .finally(() => setBusy(false));
   };
   return (
-    <div className="flex flex-col gap-1">
-      <ReplyWaitSelect server={server} disabled={busy} onPick={pick} />
-      <p className="text-[12px] leading-4 text-ink-secondary">{t("apiInstances.replyWaitHint")}</p>
-      {error && <div role="alert" className="text-[12px] leading-4 text-danger">{error}</div>}
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-col gap-1">
+        <ReplyWaitSelect server={server} disabled={busy} onPick={pick} />
+        <p className="text-[12px] leading-4 text-ink-secondary">{t("apiInstances.replyWaitHint")}</p>
+        {error && <div role="alert" className="text-[12px] leading-4 text-danger">{error}</div>}
+      </div>
+      <CompatToolProbeControl server={server} />
     </div>
   );
 }
@@ -90,6 +248,8 @@ function AddedServers({ servers }: { servers: ReturnType<typeof addedServers> })
   /** The server whose model IDs are open for editing, and the text being edited. */
   const [editing, setEditing] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
+  /** The saved server whose manual tool-calling test panel is open. */
+  const [testing, setTesting] = useState<string | null>(null);
   const ready = Boolean(name.trim() && url.trim() && key.trim());
 
   const run = (kind: "add" | "other", request: () => Promise<{ instances?: unknown }>, onDone?: () => void, at?: string) => {
@@ -135,6 +295,20 @@ function AddedServers({ servers }: { servers: ReturnType<typeof addedServers> })
               disabled={busy !== null}
               onPick={(minutes) => run("other", () => saveSettings(server.instanceId, { replyWaitMinutes: minutes }))}
             />
+            {!server.readOnly && (
+              <button
+                type="button"
+                data-compat-tool-test-toggle={server.instanceId}
+                onClick={() => setTesting(testing === server.instanceId ? null : server.instanceId)}
+                disabled={busy !== null}
+                aria-label={t("apiInstances.toolTest.toggleFor", { name: server.displayName })}
+                aria-expanded={testing === server.instanceId}
+                title={t("apiInstances.toolTest.toggleFor", { name: server.displayName })}
+                className={ICON_BUTTON}
+              >
+                <Wrench size={13} aria-hidden="true" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -171,6 +345,9 @@ function AddedServers({ servers }: { servers: ReturnType<typeof addedServers> })
               <Trash2 size={13} aria-hidden="true" />
             </button>
           </div>
+          {testing === server.instanceId && (
+            <CompatToolProbeControl server={server} className="mt-1.5" />
+          )}
           {editing === server.instanceId && (
             <div className="mt-1.5 flex flex-col gap-1.5">
               <input value={editText} onChange={(e) => setEditText(e.target.value)} placeholder={t("apiInstances.models")}

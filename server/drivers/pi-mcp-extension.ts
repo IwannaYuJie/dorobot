@@ -17,6 +17,7 @@ interface McpServerDef {
   /** "local-computer" marks the user's real desktop: every tool on it is gated behind a permission card. */
   scope?: string;
   directory?: boolean;
+  callTimeoutMs?: number;
 }
 
 interface McpConfig {
@@ -95,10 +96,12 @@ export class StdioMcp {
   private disposed = false;
   private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   private readonly remote: boolean;
+  private readonly callTimeoutMs: number;
   private listDeadline: number | undefined;
 
   constructor(def: McpServerDef) {
     this.remote = def.directory === true;
+    this.callTimeoutMs = def.callTimeoutMs ?? MCP_TOOL_TIMEOUT_MS;
     this.child = spawn(def.command, def.args ?? [], {
       stdio: ["pipe", "pipe", "pipe"],
       env: { ...process.env, ...def.env },
@@ -261,7 +264,7 @@ export class StdioMcp {
     const res = (await this.call(
       "tools/call",
       { name, arguments: args ?? {} },
-      MCP_TOOL_TIMEOUT_MS,
+      this.callTimeoutMs,
       signal,
     )) as { content?: unknown; isError?: boolean } | undefined;
     const rawContent = Array.isArray(res?.content) ? res.content : [];

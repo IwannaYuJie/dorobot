@@ -111,6 +111,39 @@ describe("Runtime: one tree, one lane", () => {
     invariants(w);
   });
 
+  it.each([false, true])("rolls back both report writes and retries only the saved result (reopen=%s)", async reopen => {
+    const w = world();
+    const root = w.runtime.begin(beginReq());
+    const child = ok(w.runtime.enqueue(toBot("builder", root.id)));
+    w.runtime.end(root.id, { ok: true, text: "Handed out" });
+    const insert = w.store.addInbox;
+    const transaction = w.store.transaction;
+    if (reopen) {
+      w.store.transaction = fn => transaction(() => {
+        const value = fn();
+        if (w.store.get(child.id)?.reportedAt !== undefined) throw new Error("cut before commit");
+        return value;
+      });
+    } else w.store.addInbox = item => { insert(item); throw new Error("cut on inbox write"); };
+    w.runtime.tick(); await flush();
+    expect(w.store.get(child.id)).toMatchObject({ status: "completed", result: "builder done" });
+    expect(w.store.get(child.id)?.reportedAt).toBeUndefined();
+    expect(w.store.inbox({ threadId: "chief-chat" })).toEqual([]);
+    expect(w.store.events(child.id).some(e => e.kind === "reported" || e.kind === "woken")).toBe(false);
+    expect(w.runner.changes.flat().some(row => row.id === child.id && row.reportedAt !== undefined)).toBe(false);
+    w.store.transaction = transaction;
+    w.store.addInbox = insert;
+    const back = reopen ? world(undefined, {}, w.store) : w;
+    back.runtime.tick(); await flush();
+    back.runtime.tick(); await flush();
+    expect(w.store.get(child.id)?.reportedAt).toBeDefined();
+    expect(w.store.inbox({ threadId: "chief-chat" })).toHaveLength(1);
+    expect(w.store.events(child.id).filter(e => e.kind === "started")).toHaveLength(1);
+    expect(w.store.events(child.id).filter(e => e.kind === "reported")).toHaveLength(1);
+    expect(back.runner.reports.at(-1)?.a.result).toBe("builder done");
+    expect(back.runner.runs.filter(r => r.a.id === root.id)).toHaveLength(1);
+  });
+
   it("runs a child, reports it once, then wakes the root with the settled children in one resume turn", async () => {
     const w = world();
     const root = w.runtime.begin(beginReq());
@@ -1256,6 +1289,36 @@ describe("Runtime: at Full access a question is its requester's to answer, and o
     toBot(botId, parentId, `Build it, ${botId}`, { levels: { own: "full" }, ...patch });
   const decides: Script = (a, input) => a.assignee.botId === "builder" && input.answer === undefined
     ? { kind: "needs_input", question: "CSV or Excel?\nDefault: CSV", decide: { default: "CSV" } } : undefined;
+
+  it("stops the third matching question after two defaults, with one explicit stalled report", async () => {
+    const w = world(a => a.assignee.botId === "builder"
+      ? { kind: "needs_input", question: a.executions === 2 ? "  CSV or excel! \nDefault: CSV" : "CSV or Excel?", decide: { default: "CSV" } } : undefined);
+    const root = w.runtime.begin(beginReq());
+    const child = ok(w.runtime.enqueue(full("builder", root.id)));
+    w.runtime.end(root.id, { ok: true, text: "Handed out" });
+    for (let i = 0; i < 6; i++) { w.runtime.tick(); await flush(); }
+    expect(w.store.get(child.id)).toMatchObject({ status: "failed", outcome: "stalled", executions: 3, result: expect.stringContaining("CSV or Excel?") });
+    expect(w.runner.parks).toHaveLength(2);
+    expect(w.store.events(child.id).filter(e => e.kind === "stalled")).toHaveLength(1);
+    expect(w.runner.reports.filter(r => r.a.id === child.id)).toHaveLength(1);
+    expect(runsOf(w, root.id).at(-1)?.input.settled?.[0]?.outcomeDetail).toContain("same question 3 times");
+  });
+
+  it.each(["different", "human", "card"])("breaks a default streak on %s", async reason => {
+    const prefix = "X".repeat(12010);
+    const w = world(a => a.assignee.botId === "builder" ? { kind: "needs_input",
+      question: prefix + (reason === "different" && a.executions === 3 ? " 50%" : " 5%"),
+      ...(reason === "card" && a.executions === 3 ? { cards: ["card"] } : { decide: {} }) } : undefined);
+    const root = w.runtime.begin(beginReq());
+    const child = ok(w.runtime.enqueue(full("builder", root.id)));
+    w.runtime.end(root.id, { ok: true, text: "Handed out" });
+    for (let i = 0; i < 3; i++) { w.runtime.tick(); await flush(); }
+    if (reason === "human") expect(w.runtime.answer(child.id, "5%")).toBe(true);
+    else { w.runtime.tick(); await flush(); }
+    w.runtime.tick(); await flush();
+    expect(w.store.get(child.id)).toMatchObject({ status: "needs_input", executions: 3 });
+    expect(w.store.get(child.id)?.asks?.count).toBe(reason === "card" ? undefined : 1);
+  });
 
   it("resumes the requester with the question; unanswered when that turn ends, the asker goes on with its default", async () => {
     const w = world(decides);

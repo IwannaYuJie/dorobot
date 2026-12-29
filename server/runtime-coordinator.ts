@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import type { BeginTurnRequest, Coordinator, CoordinatorHost, CoordinatorOptions, HandoffLimit, HandoffOptions, HandoffView, HostTurnResult, InterruptHandoffOptions, LiveHandoffEdge, RoomAddress } from "./coordinator.ts";
 import type { WorkOrigin } from "./peer-provenance.ts";
-import { composeEnvelope, composeQuestion, composeReport, composeResume, composeRootTurn, continuationLine, envelopeNote } from "./runtime/envelope.ts";
+import { composeEnvelope, composeQuestion, composeReports, composeResume, composeRootTurn, continuationLine, envelopeNote } from "./runtime/envelope.ts";
 import { Runtime } from "./runtime/runtime.ts";
 import { importLegacyDelegations, importLegacyHandoffs, type LegacyThreadResolver } from "./runtime/import-legacy.ts";
 import { openRuntimeStore, type RuntimeStore } from "./runtime/store.ts";
@@ -344,7 +344,7 @@ export class RuntimeCoordinator implements Coordinator {
     return this.runtime.status(id);
   }
 
-  job(threadId: string, since: number, botId?: string): { scopes: string[]; rows: Assignment[] } {
+  job(threadId: string, since: number, botId?: string): { scopes: string[]; rows: Assignment[]; holds?: ReadonlyMap<string, string> } {
     this.ready();
     const given = new Map<string, Assignment>();
     for (const a of this.store.snapshot({ ownerThreadId: threadId, roots: true, openSince: since })) {
@@ -359,7 +359,13 @@ export class RuntimeCoordinator implements Coordinator {
       const subtree = start.parentId ? this.subtree(start) : this.store.all({ rootId: start.id });
       for (const a of subtree) rows.set(a.id, a);
     }
-    return { scopes, rows: [...rows.values()].sort((a, b) => a.createdAt - b.createdAt) };
+    const holds = new Map<string, string>();
+    for (const row of rows.values()) {
+      if (row.status !== "queued" && row.status !== "resume") continue;
+      const reason = this.runtime.queueHold(row.id);
+      if (reason) holds.set(row.id, reason);
+    }
+    return { scopes, rows: [...rows.values()].sort((a, b) => a.createdAt - b.createdAt), ...(holds.size ? { holds } : {}) };
   }
 
   private subtree(start: Assignment): Assignment[] {
@@ -738,7 +744,7 @@ export class RuntimeCoordinator implements Coordinator {
     const root = a.parentId === undefined;
     const reports = resumed || settled.length || asked.length
       ? composeResume(a, this.host.names(node, parent && this.project(parent)),
-        settled.map(child => composeReport(this.readable(child, a, node), this.host.names(view(child, a), node))),
+        composeReports(settled.map(child => ({ assignment: this.readable(child, a, node), names: this.host.names(view(child, a), node) }))),
         asked.map(child => composeQuestion(this.readable(child, a, node), this.host.names(view(child, a), node))),
         (input.pending ?? []).map(child => ({ id: child.id, status: child.status, name: this.host.names(view(child, a), node).assignee })))
       : "";
