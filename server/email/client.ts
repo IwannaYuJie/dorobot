@@ -1,5 +1,5 @@
-// The mail itself: IMAP through ImapFlow, parsing through mailparser, sending through Nodemailer, all in the server
-// process. The password never crosses into a bot's box: a bot asks for a message and gets its text. One connection per
+// The mail itself: IMAP through ImapFlow, parsing through mailparser, submission through the mail executor.
+// The password never crosses into a bot's box: a bot asks for a message and gets its text. One connection per
 // call, closed after it, so nothing stays signed in between turns.
 // Security: only over TLS with a certificate valid for the host, so a wrong guess at a host never gets the password; on
 // a Cloud home only to public addresses, and to the address the check saw, the same rule as the box's way out.
@@ -222,13 +222,6 @@ export async function testSending(login: { username: string; password: string } 
 export const sendingLogin = (account: Pick<EmailAccount, "username" | "password" | "smtpUsername" | "smtpPassword">) =>
   ({ username: account.smtpUsername ?? account.username, password: account.smtpPassword ?? account.password });
 
-async function smtpTransport(account: Pick<EmailAccount, "username" | "password" | "smtpUsername" | "smtpPassword">, server: EmailServer, guard: EmailGuard) {
-  const { createTransport } = await import("nodemailer");
-  const at = await guard(server);
-  const login = sendingLogin(account);
-  return createTransport({ ...smtpOptions(server, at), auth: { user: login.username, pass: login.password } });
-}
-
 export async function listMailboxes(account: EmailAccount, guard: EmailGuard): Promise<Array<{ path: string; role?: string }>> {
   return imapSession(account, guard, async (client) => (await client.list()).map((box) => ({ path: box.path, ...(box.specialUse ? { role: box.specialUse.replace(/^\\/u, "").toLowerCase() } : {}) })));
 }
@@ -411,8 +404,27 @@ export function inlineAttachments(images: InlineImage[] = []) {
 
 export interface SendInput { to: string[]; cc?: string[]; bcc?: string[]; subject: string; text: string; html?: string; inline_images?: InlineImage[]; inReplyTo?: string; references?: string }
 
+export type MailSubmission = {
+  messageId: string;
+  options: ReturnType<typeof smtpOptions> & { auth: { user: string; pass: string } };
+  envelope: { from: string | false; to: string[] };
+  raw: string;
+};
+
+export type MailReply =
+  | { outcome: "success"; accepted: string[]; rejected: string[] }
+  | { outcome: "unsent"; error: { code?: string; originalCode?: string; responseCode?: number; message?: string } }
+  | { outcome: "unknown" };
+
+export type MailDelivery = (input: MailSubmission) => Promise<MailReply>;
+
+const standalone: MailDelivery = async input => {
+  const source = new URL("../../extensions/mail/index.ts", import.meta.url);
+  return (await import(source.href)).invoke("send", input);
+};
+
 /** Sends as the mailbox's own address and files a copy in its Sent folder when it has one. */
-export async function sendMessage(account: EmailAccount, guard: EmailGuard, input: SendInput): Promise<{ messageId: string; accepted: string[]; rejected: string[]; filed: boolean }> {
+export async function sendMessage(account: EmailAccount, guard: EmailGuard, input: SendInput, deliver: MailDelivery = standalone): Promise<{ messageId: string; accepted: string[]; rejected: string[]; filed: boolean }> {
   checkSendBudget({ ...input, inReplyTo: undefined, references: undefined });
   const attachments = inlineAttachments(input.inline_images);
   const server = account.smtp;
@@ -426,13 +438,16 @@ export async function sendMessage(account: EmailAccount, guard: EmailGuard, inpu
   }).compile();
   const envelope = composed.getEnvelope();
   const raw = await composed.build();
-  let sent: { accepted?: unknown[]; rejected?: unknown[]; messageId?: string };
-  let transport: Awaited<ReturnType<typeof smtpTransport>> | undefined;
-  try {
-    transport = await smtpTransport(account, server, guard);
-    sent = await transport.sendMail({ envelope, raw });
-  } catch (error) { throw sendingError(error, server); } finally { transport?.close(); }
-  const text = (list: unknown[] | undefined) => (list ?? []).map((entry) => (typeof entry === "string" ? entry : (entry as Address).address ?? "")).filter(Boolean);
+  const messageId = composed.messageId();
+  let at: Awaited<ReturnType<EmailGuard>>;
+  try { at = await guard(server); } catch (error) { throw sendingError(error, server); }
+  const login = sendingLogin(account);
+  const sent = await deliver({
+    messageId, envelope, raw: raw.toString("base64"),
+    options: { ...smtpOptions(server, at), auth: { user: login.username, pass: login.password } },
+  });
+  if (sent.outcome === "unsent") throw sendingError(sent.error, server);
+  if (sent.outcome === "unknown") throw new EmailError("server", "Email delivery is uncertain. Check the sent message before resending.");
   let filed = false;
   try {
     filed = await imapSession(account, guard, async (client) => {
@@ -442,7 +457,7 @@ export async function sendMessage(account: EmailAccount, guard: EmailGuard, inpu
       return true;
     });
   } catch {}
-  return { messageId: composed.messageId(), accepted: text(sent.accepted), rejected: text(sent.rejected), filed };
+  return { messageId, accepted: sent.accepted, rejected: sent.rejected, filed };
 }
 
 /** An address literal for the connection, keeping the name for the certificate. */

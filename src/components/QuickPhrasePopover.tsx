@@ -106,8 +106,11 @@ export function QuickPhrasePopover({
   isComposing,
   onInsert,
 }: QuickPhrasePopoverProps) {
-  const { phrases, max, loading, saving, error } = useQuickPhrases();
+  const { phrases, max, loading, saving, error, unavailable } = useQuickPhrases();
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (unavailable) setOpen(false);
+  }, [unavailable]);
   const [query, setQuery] = useState("");
   const [editor, setEditor] = useState<EditorMode>({ kind: "closed" });
   const [draftTitle, setDraftTitle] = useState("");
@@ -139,13 +142,17 @@ export function QuickPhrasePopover({
     if (!open) return;
     updatePosition();
     const onResize = () => updatePosition();
+    const root = document.getElementById("root");
+    const resize = singleRow && root ? new ResizeObserver(onResize) : null;
+    if (root) resize?.observe(root);
     window.addEventListener("resize", onResize);
     window.addEventListener("scroll", onResize, true);
     return () => {
+      resize?.disconnect();
       window.removeEventListener("resize", onResize);
       window.removeEventListener("scroll", onResize, true);
     };
-  }, [open, updatePosition]);
+  }, [open, singleRow, updatePosition]);
 
   useEffect(() => {
     if (!open) return;
@@ -256,12 +263,12 @@ export function QuickPhrasePopover({
       <button
         ref={triggerRef}
         type="button"
-        disabled={disabled}
+        disabled={disabled || unavailable}
         onClick={() => setOpen((prev) => !prev)}
         aria-label={t("quickPhrases.buttonAria")}
         aria-expanded={open}
         aria-haspopup="dialog"
-        title={t("quickPhrases.buttonTitle")}
+        title={unavailable && error ? error : t("quickPhrases.buttonTitle")}
         data-testid="quick-phrases-trigger"
         className={cn(
           "flex shrink-0 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-45",
@@ -287,8 +294,9 @@ export function QuickPhrasePopover({
             left: `${position.left}px`,
             bottom: `${position.bottom}px`,
             width: `${position.width}px`,
+            maxHeight: singleRow ? `min(27rem, calc(100dvh - ${position.bottom + 8}px - env(safe-area-inset-top, 0px)))` : undefined,
           }}
-          className="fixed z-[75] flex max-h-[min(27rem,calc(100dvh-5.5rem))] flex-col overflow-hidden rounded-2xl border border-hairline/55 bg-panel shadow-2xl"
+          className="fixed z-[75] flex max-h-[min(27rem,calc(100dvh-5.5rem))] flex-col overflow-hidden rounded-2xl border border-hairline/55 bg-panel shadow-2xl max-md:overflow-y-auto max-md:[&_input]:text-base max-md:[&_textarea]:text-base"
         >
           <header className="flex shrink-0 items-center justify-between gap-2 border-b border-hairline/35 px-3.5 py-2.5">
             <div className="flex min-w-0 items-center gap-2">

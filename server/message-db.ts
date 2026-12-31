@@ -5,6 +5,7 @@ import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, re
 import { join } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 
+import { DELIVERY_APPEND, ensureDeliveryTable, recordMessageDelivery } from "./host/delivery.ts";
 import { freezeJson } from "./freeze-json.ts";
 import { DATA_DIR } from "./config.ts";
 import { peerProvenanceAuthor, type WorkOrigin } from "./peer-provenance.ts";
@@ -168,6 +169,7 @@ function open(): DatabaseSync {
   ensureMemoryIndex(db);
   ensureBookmarksTable(db);
   ensureTaskBoardTable(db);
+  ensureDeliveryTable(db);
   ensureStickersTable(db);
   return db;
 }
@@ -306,8 +308,7 @@ export interface StoredCommandReceipt {
 }
 
 export function readCommandReceipt(kind: string, key: string): StoredCommandReceipt | null {
-  const row = db()
-    .prepare("SELECT kind, key, at, result FROM command_receipts WHERE kind = ? AND key = ?")
+  const row = db().prepare("SELECT kind, key, at, result FROM command_receipts WHERE kind = ? AND key = ?")
     .get(kind, key) as StoredCommandReceipt | undefined;
   return row ?? null;
 }
@@ -320,13 +321,12 @@ export function withCommandReceipt(
   at: number,
 ): { result: string; replayed: boolean } {
   return transaction((database) => {
-    const existing = database
-      .prepare("SELECT result FROM command_receipts WHERE kind = ? AND key = ?")
+    const existing = database.prepare("SELECT result FROM command_receipts WHERE kind = ? AND key = ?")
       .get(kind, key) as { result: string } | undefined;
     if (existing) return { result: existing.result, replayed: true };
     const result = apply();
-    database
-      .prepare("INSERT INTO command_receipts(kind, key, at, result) VALUES (?, ?, ?, ?)")
+    if (kind === DELIVERY_APPEND) recordMessageDelivery(database, key, result);
+    database.prepare("INSERT INTO command_receipts(kind, key, at, result) VALUES (?, ?, ?, ?)")
       .run(kind, key, at, result);
     return { result, replayed: false };
   });

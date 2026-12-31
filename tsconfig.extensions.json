@@ -1,0 +1,26 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "resolveJsonModule": true,
+    "allowImportingTsExtensions": true,
+    "types": [],
+    "noEmit": true
+  },
+  "include": [
+    "shared/plugin-api/ui.ts",
+    "shared/plugin-api/web.ts",
+    "extensions/chat-head/**/*.ts",
+    "extensions/navigation/**/*.ts",
+    "extensions/activity/**/*.ts",
+    "extensions/chat-body/**/*.ts"
+  ]
+}

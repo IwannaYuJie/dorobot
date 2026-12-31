@@ -15,15 +15,16 @@ export function useSkinChoice(): SkinChoice {
   return useSyncExternalStore(subscribeSkin, readSkinChoice, readSkinChoice);
 }
 
-export function ThemeRow({ simple = false }: { simple?: boolean }) {
+export function ThemeRow({ simple = false, title }: { simple?: boolean; title?: string }) {
   const choice = useSkinChoice();
   const look = THEMES.some((theme) => theme.choice === choice) ? undefined : SKINS.find((skin) => skin.id === choice)?.name;
+  const resolvedTitle = title ?? t(simple ? "settings.theme.lightOrDark" : "settings.theme.title");
   return (
     <SettingRow
-      title={t(simple ? "settings.theme.lightOrDark" : "settings.theme.title")}
+      title={resolvedTitle}
       subtitle={look ? t("settings.theme.look", { name: look }) : simple ? undefined : t("settings.theme.subtitle")}
     >
-      <div role="radiogroup" aria-label={t(simple ? "settings.theme.lightOrDark" : "settings.theme.title")} className={simple ? "inline-flex h-7 rounded-full bg-ink/[0.06] p-0.5" : "inline-flex rounded-full bg-inset p-0.5"}>
+      <div role="radiogroup" aria-label={resolvedTitle} className={simple ? "inline-flex h-7 rounded-full bg-ink/[0.06] p-0.5" : "inline-flex rounded-full bg-inset p-0.5"}>
         {THEMES.map((theme) => (
           <button
             key={theme.choice}

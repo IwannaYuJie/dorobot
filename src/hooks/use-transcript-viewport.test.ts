@@ -101,6 +101,7 @@ class Scroller {
   clientHeight = 400;
   clientWidth = 400;
   calls: ScrollToOptions[] = [];
+  querySelector = vi.fn<(selector: string) => { scrollIntoView: () => void } | null>(() => null);
   get scrollHeight() {
     return (this.content ?? this.rows * ROW) + this.extra;
   }
@@ -222,6 +223,18 @@ const press = (key: string, target: unknown = {}) => {
 };
 
 describe("transcript viewport", () => {
+  it("keeps a focused history editor in view when its height changes above the last reply", () => {
+    const view = mount();
+    const scrollIntoView = vi.fn(() => { scroller.scrollTop = 10; });
+    scroller.querySelector.mockImplementation((selector) => selector === "[data-message-inline-editor]:focus-within" ? { scrollIntoView } : null);
+    view.act(() => {
+      scroller.extra = 120;
+      for (const callback of resized) callback();
+    });
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+    expect(scroller.scrollTop).toBe(10);
+  });
+
   it("follows new rows to the bottom until the reader scrolls up", () => {
     const view = mount({ messages: rows(10) });
     expect(view.current.following).toBe(true);

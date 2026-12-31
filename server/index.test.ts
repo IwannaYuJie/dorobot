@@ -1555,9 +1555,9 @@ describe("harness HTTP API", () => {
     expect(await spa.text()).toContain("Packaged DoroBot");
 
     const missingChunk = await fetch(`${BASE}/assets/missing-abc123.js`);
-    expect(missingChunk.status).toBe(200);
-    expect(missingChunk.headers.get("content-type")).toBe("text/html");
-    expect(missingChunk.headers.get("cache-control")).toBe("no-store, no-cache, must-revalidate");
+    expect(missingChunk.status).toBe(404);
+    expect(missingChunk.headers.get("content-type")).toBe("text/javascript");
+    expect(missingChunk.headers.get("cache-control")).toContain("no-store");
     await missingChunk.arrayBuffer();
 
     const unknownApi = await api("GET", "/api/not-a-real-route");

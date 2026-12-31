@@ -1,12 +1,20 @@
 // Bundles each harness-server entry point into a self-contained ESM file: the
 // packaged app ships no node_modules. Entry points keep their exact relative
 // paths under dist-server, where the server locates each proxy by path.
-import { build } from "esbuild";
+import { build as esbuild } from "esbuild";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { serverLocalePlugin } from "./server-locale-plugin.mjs";
 import { debrandBundleFiles } from "./doro-debrand-helpers.mjs";
+
+const metaPath = process.env.DORO_META;
+const meta = metaPath && { inputs: {}, outputs: {} };
+const build = !meta ? esbuild : async (options) => {
+  const { metafile } = await esbuild({ ...options, metafile: true });
+  Object.assign(meta.inputs, metafile.inputs);
+  Object.assign(meta.outputs, metafile.outputs);
+};
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const server = join(root, "server");
@@ -200,3 +208,5 @@ const DEBRAND_PROXY_RULES = [
 ];
 // Fail fast if any expected proxy bundle is missing, and also debrand any relative chunks they reference.
 debrandBundleFiles(join(root, "dist-server"), DEBRAND_PROXY_BUNDLES, DEBRAND_PROXY_RULES);
+
+if (meta) writeFileSync(metaPath, JSON.stringify(meta) + "\n");

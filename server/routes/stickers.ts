@@ -3,35 +3,14 @@ import { join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
 import type { AppConfig } from "../config.ts";
-import { importPresetStickerPack } from "../preset-stickers.ts";
+import { createStickerData } from "../host/tool-data.ts";
 import { filenameToStickerKeywords } from "../../shared/stickers.ts";
 import {
-  autoTagStickersBatch,
   fetchSafeImageBuffer,
-  importStickersFromZipBuffer,
   runWithConcurrency,
 } from "../sticker-import.ts";
-import {
-  createStickerFromBuffer,
-  createStickerPack,
-  deleteSticker,
-  deleteStickerPack,
-  getSticker,
-  getStickerPack,
-  listStickerPacks,
-  listStickers,
-  readStickerBuffer,
-  stickerFilePath,
-  MAX_STICKER_BYTES,
-  normalizeStickerMeta,
-  recordStickerUsage,
-  rememberStickerSha256,
-  setStickerFavorite,
-  updateSticker,
-  updateStickerPack,
-} from "../stickers-db.ts";
+import { MAX_STICKER_BYTES, normalizeStickerMeta } from "../stickers-db.ts";
 import type { RequestAuth } from "../request-auth.ts";
-import { queueStickerEmbeddingIndex } from "../sticker-search.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 export interface StickerRouteDeps {
@@ -39,6 +18,7 @@ export interface StickerRouteDeps {
   attachmentsDir: string;
   config: () => AppConfig;
   db: () => DatabaseSync;
+  toolData?: ReturnType<typeof createStickerData>;
   refusal?: (auth: RequestAuth) => string | null;
   broadcast: (event: Record<string, unknown>) => void;
 }
@@ -101,10 +81,11 @@ function resolveChatAttachmentFile(
 }
 
 export function createStickerRoutes(deps: StickerRouteDeps): RouteHandler {
-  const { dataDir, attachmentsDir, config, db, broadcast } = deps;
+  const { attachmentsDir, config, broadcast } = deps;
+  const storage = deps.toolData ?? createStickerData(deps.db, deps.dataDir);
 
   function changed() {
-    queueStickerEmbeddingIndex(db());
+    storage.queueIndex();
     broadcast({ kind: "stickers.updated", at: Date.now() });
   }
 
@@ -117,7 +98,7 @@ export function createStickerRoutes(deps: StickerRouteDeps): RouteHandler {
     let m = path.match(/^\/api\/stickers\/(files|thumbs)\/([\w-]+)\/([a-zA-Z0-9_.-]+)$/);
     if (m && method === "GET") {
       try {
-        const hit = readStickerBuffer(dataDir, m[2]!, m[3]!, m[1] === "thumbs");
+        const hit = storage.readFile(m[2]!, m[3]!, m[1] === "thumbs");
         if (!hit) return json(res, 404, { error: "Sticker file not found" });
         res.writeHead(200, {
           "content-type": hit.mime,
@@ -134,9 +115,9 @@ export function createStickerRoutes(deps: StickerRouteDeps): RouteHandler {
 
     // 2. List all packs + stickers: GET /api/stickers
     if (path === "/api/stickers" && method === "GET") {
-      const database = db();
-      const packs = listStickerPacks(database);
-      const stickers = listStickers(database, { includeArchived: true });
+      const data = storage.open();
+      const packs = data.packs();
+      const stickers = data.list({ includeArchived: true });
       return json(res, 200, {
         ok: true,
         enabled: config().stickersEnabled !== false,
@@ -153,7 +134,7 @@ export function createStickerRoutes(deps: StickerRouteDeps): RouteHandler {
       const name = typeof body.name === "string" ? body.name.trim() : "";
       if (!name) return json(res, 400, { error: "name is required" });
       try {
-        const pack = createStickerPack(db(), {
+        const pack = storage.open().createPack({
           id: typeof body.id === "string" && body.id.trim() ? body.id.trim() : undefined,
           name,
           description: typeof body.description === "string" ? body.description : "",
@@ -170,7 +151,7 @@ export function createStickerRoutes(deps: StickerRouteDeps): RouteHandler {
     if (m && (method === "PATCH" || method === "DELETE")) {
       const packId = m[1]!;
       if (method === "DELETE") {
-        const ok = deleteStickerPack(db(), dataDir, packId);
+        const ok = storage.open().deletePack(packId);
         if (!ok) return json(res, 404, { error: "Sticker pack not found" });
         changed();
         return json(res, 200, { ok: true, id: packId });
@@ -178,7 +159,7 @@ export function createStickerRoutes(deps: StickerRouteDeps): RouteHandler {
       const parsedBody = await readJsonBodySafe(req, readBody);
       if (!parsedBody.ok) return json(res, parsedBody.status, { error: parsedBody.error });
       const body = parsedBody.body;
-      const pack = updateStickerPack(db(), packId, {
+      const pack = storage.open().updatePack(packId, {
         ...(typeof body.name === "string" ? { name: body.name } : {}),
         ...(typeof body.description === "string" ? { description: body.description } : {}),
       });
@@ -193,8 +174,8 @@ export function createStickerRoutes(deps: StickerRouteDeps): RouteHandler {
       if (!parsedBody.ok) return json(res, parsedBody.status, { error: parsedBody.error });
       const body = parsedBody.body;
       const packId = typeof body.packId === "string" ? body.packId.trim() : "";
-      const database = db();
-      if (!packId || !getStickerPack(database, packId)) {
+      const data = storage.open();
+      if (!packId || !data.pack(packId)) {
         return json(res, 404, { error: "Target sticker pack not found" });
       }
       const files = Array.isArray(body.files) ? body.files : [body];
@@ -217,7 +198,7 @@ export function createStickerRoutes(deps: StickerRouteDeps): RouteHandler {
         }
         try {
           const buf = parseBase64Payload(dataStr);
-          const result = createStickerFromBuffer(database, dataDir, {
+          const result = data.create({
             packId,
             filename,
             buffer: buf,
@@ -240,15 +221,15 @@ export function createStickerRoutes(deps: StickerRouteDeps): RouteHandler {
       if (!parsedBody.ok) return json(res, parsedBody.status, { error: parsedBody.error });
       const body = parsedBody.body;
       const packId = typeof body.packId === "string" ? body.packId.trim() : "";
-      const database = db();
-      if (!packId || !getStickerPack(database, packId)) {
+      const data = storage.open();
+      if (!packId || !data.pack(packId)) {
         return json(res, 404, { error: "Target sticker pack not found" });
       }
       const dataStr = typeof body.dataBase64 === "string" ? body.dataBase64 : "";
       if (!dataStr) return json(res, 400, { error: "dataBase64 is required" });
       try {
         const zipBuffer = parseBase64Payload(dataStr);
-        const result = await importStickersFromZipBuffer(database, dataDir, packId, zipBuffer);
+        const result = await data.importZip(packId, zipBuffer);
         changed();
         return json(res, 200, { ok: true, ...result });
       } catch (error) {
@@ -262,8 +243,8 @@ export function createStickerRoutes(deps: StickerRouteDeps): RouteHandler {
       if (!parsedBody.ok) return json(res, parsedBody.status, { error: parsedBody.error });
       const body = parsedBody.body;
       const packId = typeof body.packId === "string" ? body.packId.trim() : "";
-      const database = db();
-      if (!packId || !getStickerPack(database, packId)) {
+      const data = storage.open();
+      if (!packId || !data.pack(packId)) {
         return json(res, 404, { error: "Target sticker pack not found" });
       }
       const urls = Array.isArray(body.urls)
@@ -278,7 +259,7 @@ export function createStickerRoutes(deps: StickerRouteDeps): RouteHandler {
       await runWithConcurrency(urls, 4, async (rawUrl) => {
         try {
           const { buffer, filename } = await fetchSafeImageBuffer(rawUrl.trim());
-          const result = createStickerFromBuffer(database, dataDir, {
+          const result = data.create({
             packId,
             filename,
             buffer,
@@ -297,7 +278,7 @@ export function createStickerRoutes(deps: StickerRouteDeps): RouteHandler {
 
     // 8. Import built-in starter preset pack: POST /api/stickers/import-preset
     if (path === "/api/stickers/import-preset" && method === "POST") {
-      const result = importPresetStickerPack(db(), dataDir);
+      const result = storage.open().importPreset();
       changed();
       return json(res, 200, { ok: true, ...result });
     }
@@ -307,9 +288,9 @@ export function createStickerRoutes(deps: StickerRouteDeps): RouteHandler {
       const parsedBody = await readJsonBodySafe(req, readBody);
       if (!parsedBody.ok) return json(res, parsedBody.status, { error: parsedBody.error });
       const body = parsedBody.body;
-      const database = db();
+      const data = storage.open();
       if (typeof body.stickerId === "string" && body.stickerId) {
-        const sticker = setStickerFavorite(database, body.stickerId, true);
+        const sticker = data.favorite(body.stickerId, true);
         if (!sticker) return json(res, 404, { error: "Sticker not found" });
         changed();
         return json(res, 200, { ok: true, sticker, duplicate: true });
@@ -318,9 +299,9 @@ export function createStickerRoutes(deps: StickerRouteDeps): RouteHandler {
       if (!sourceUrl) return json(res, 400, { error: "url or stickerId is required" });
       let packId = typeof body.packId === "string" ? body.packId.trim() : "";
       if (!packId) {
-        packId = getStickerPack(database, CHAT_FAVORITES_PACK_ID)?.id
-          ?? createStickerPack(database, { id: CHAT_FAVORITES_PACK_ID, name: "Chat Favorites", description: "Collected from chat" }).id;
-      } else if (!getStickerPack(database, packId)) {
+        packId = data.pack(CHAT_FAVORITES_PACK_ID)?.id
+          ?? data.createPack({ id: CHAT_FAVORITES_PACK_ID, name: "Chat Favorites", description: "Collected from chat" }).id;
+      } else if (!data.pack(packId)) {
         return json(res, 404, { error: "Target sticker pack not found" });
       }
       const nameHint = typeof body.filename === "string" ? body.filename.trim() : "";
@@ -342,15 +323,15 @@ export function createStickerRoutes(deps: StickerRouteDeps): RouteHandler {
         } else {
           return json(res, 400, { error: "Unsupported chat image reference" });
         }
-        const created = createStickerFromBuffer(database, dataDir, {
+        const created = data.create({
           packId,
           filename,
           buffer,
           keywords,
           meta: { v: 1, source: "chat" },
         });
-        const sticker = setStickerFavorite(database, created.sticker.id, true)!;
-        rememberStickerSha256(database, sticker.sha256, { ...sticker.meta, v: 1,
+        const sticker = data.favorite(created.sticker.id, true)!;
+        data.remember(sticker.sha256, { ...sticker.meta, v: 1,
           label: sticker.meta?.label ?? sticker.keywords ?? sticker.filename });
         changed();
         return json(res, 200, { ok: true, sticker, duplicate: created.duplicate });
@@ -364,14 +345,14 @@ export function createStickerRoutes(deps: StickerRouteDeps): RouteHandler {
       const parsedBody = await readJsonBodySafe(req, readBody);
       if (!parsedBody.ok) return json(res, parsedBody.status, { error: parsedBody.error });
       const body = parsedBody.body;
-      const database = db();
+      const data = storage.open();
       const ids = Array.isArray(body.ids)
         ? body.ids.filter((id): id is string => typeof id === "string")
         : [];
       const packId = typeof body.packId === "string" ? body.packId.trim() : undefined;
       const rawTargets = ids.length > 0
-        ? ids.map((id) => getSticker(database, id)).filter((s): s is NonNullable<typeof s> => s !== null)
-        : listStickers(database, packId ? { packId } : {});
+        ? ids.map((id) => data.get(id)).filter((s): s is NonNullable<typeof s> => s !== null)
+        : data.list(packId ? { packId } : {});
       if (rawTargets.length === 0) return json(res, 404, { error: "No matching stickers found" });
 
       const needsTag = (s: { keywords: string; filename: string }) => {
@@ -384,10 +365,7 @@ export function createStickerRoutes(deps: StickerRouteDeps): RouteHandler {
       const batch = prioritized.slice(0, 20);
       const untaggedBefore = rawTargets.filter(needsTag).length;
 
-      const result = await autoTagStickersBatch(database, dataDir, config(), batch, (s) => {
-        const file = stickerFilePath(dataDir, s.packId, s.id, s.ext);
-        return existsSync(file) ? readFileSync(file) : null;
-      });
+      const result = await data.autoTag(config(), batch);
       const updatedIds = new Set(result.updated.map((s) => s.id));
       const untaggedCompleted = batch.filter((s) => needsTag(s) && updatedIds.has(s.id)).length;
       const remaining = Math.max(0, untaggedBefore - untaggedCompleted);
@@ -398,12 +376,12 @@ export function createStickerRoutes(deps: StickerRouteDeps): RouteHandler {
     m = path.match(/^\/api\/stickers\/([\w-]+)\/(favorite|use)$/);
     if (m && method === "POST") {
       const id = m[1]!;
-      const database = db();
-      if (!getSticker(database, id)) return json(res, 404, { error: "Sticker not found" });
+      const data = storage.open();
+      if (!data.get(id)) return json(res, 404, { error: "Sticker not found" });
       let sticker;
       if (m[2] === "use") {
-        recordStickerUsage(database, [id]);
-        sticker = getSticker(database, id);
+        data.recordUsage([id]);
+        sticker = data.get(id);
       } else {
         const parsed = await readJsonBodySafe(req, readBody);
         if (!parsed.ok) return json(res, parsed.status, { error: parsed.error });
@@ -411,7 +389,7 @@ export function createStickerRoutes(deps: StickerRouteDeps): RouteHandler {
         if (favorite !== undefined && typeof favorite !== "boolean") {
           return json(res, 400, { error: "favorite must be a boolean" });
         }
-        sticker = setStickerFavorite(database, id, favorite);
+        sticker = data.favorite(id, favorite);
       }
       changed();
       return json(res, 200, { ok: true, sticker });
@@ -421,9 +399,9 @@ export function createStickerRoutes(deps: StickerRouteDeps): RouteHandler {
     m = path.match(/^\/api\/stickers\/([\w-]+)$/);
     if (m && (method === "PATCH" || method === "DELETE")) {
       const id = m[1]!;
-      const database = db();
+      const data = storage.open();
       if (method === "DELETE") {
-        const ok = deleteSticker(database, dataDir, id);
+        const ok = data.delete(id);
         if (!ok) return json(res, 404, { error: "Sticker not found" });
         changed();
         return json(res, 200, { ok: true, id });
@@ -439,7 +417,7 @@ export function createStickerRoutes(deps: StickerRouteDeps): RouteHandler {
         return json(res, 400, { error: "Invalid sticker patch" });
       }
       try {
-        const sticker = updateSticker(database, dataDir, id, {
+        const sticker = data.update(id, {
           keywords, favorite, packId, meta: meta === undefined ? undefined : normalizeStickerMeta(meta),
         });
         if (!sticker) return json(res, 404, { error: "Sticker not found" });

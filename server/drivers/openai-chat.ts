@@ -1,3 +1,4 @@
+import type { FloorBlock, floorBlockForToolCall } from "../safety-floor-gate.ts";
 import { RuntimeNoticeError, runtimeErrorText } from "./runtime-notice-error.ts";
 import { createHash } from "node:crypto";
 import type {
@@ -89,8 +90,16 @@ interface NativeLog {
 
 const LIVENESS_MISSES = 3;
 
+export interface ChatHost {
+  native: typeof appendNative;
+  budget: typeof noteToolBudget;
+  key(url: string, accepted: boolean): void;
+  handoff(input: Parameters<typeof writeTurnHandoff>[0]): Promise<string | null>;
+  decision(call: Parameters<typeof floorBlockForToolCall>[0], covered: boolean): Promise<{ full: boolean; floored: FloorBlock | null }>;
+}
+
 interface RuntimeOptions<Config> {
-  input: DriverCreateInput<Config>;
+  input: DriverCreateInput<Config> & { chatHost?: ChatHost };
   driverKind: string;
   apiKey: string;
   apiUrl: string;
@@ -218,6 +227,13 @@ const TEXT_ONLY_SCREENSHOT_NOTE = "[Screenshot not shown: this model cannot see 
 
 export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>): ProviderInstance {
   const { input } = options;
+  const host = input.chatHost;
+  const budget = host?.budget ?? noteToolBudget;
+  const log = host?.native ?? appendNative;
+  const keyStatus = (accepted: boolean) => {
+    (accepted ? noteKeyAccepted : noteKeyRejected)(options.apiUrl, options.apiKey);
+    host?.key(options.apiUrl, accepted);
+  };
   const listeners = new Set<RuntimeEventListener>();
   const active = new Map<string, {
     abort: AbortController;
@@ -319,7 +335,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         const message = `${options.httpErrorLabel} HTTP ${status}${body ? `: ${httpErrorDetail(body)}` : ""}`;
         const refused = tools.length ? routeRefusal(route, status, body) : null;
         if (refused) return new ModelRouteRefused(refused, message);
-        if (rejectsKey(status, body)) noteKeyRejected(options.apiUrl, options.apiKey);
+        if (rejectsKey(status, body)) keyStatus(false);
         if (refusesRequestSize(status, body)) return new RequestTooLargeError(message, Buffer.byteLength(payload));
         if (rejectsToolsParameter(status, body)) return new UnsupportedChatToolsError(message);
         const refusal = refusedToolCall(status, body);
@@ -330,7 +346,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         return new Error(message);
       };
       if (!response.ok) throw failure(response.status, await response.text().catch(() => ""));
-      noteKeyAccepted(options.apiUrl, options.apiKey);
+      keyStatus(true);
       if (route === "responses") {
         const reply = await readResponsesStream(response.body, { reasoning: Boolean(options.reasoning), onBytes: resetIdleTimer, onDelta: (text, kind) => onDelta?.(text, kind), fail: failure });
         activeSignal.throwIfAborted();
@@ -567,7 +583,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     };
     const preview = (value: unknown) => toolDetailPreview(JSON.parse(JSON.stringify(value, (_key, part) =>
       typeof part === "string" ? safeText(part) : part)));
-    const native = (dir: "out" | "in", msg: unknown) => appendNative(turn.threadId, {
+    const native = (dir: "out" | "in", msg: unknown) => log(turn.threadId, {
       dir, source: options.nativeLog.source,
       msg: JSON.parse(JSON.stringify(msg, (_key, part) => typeof part === "string" ? safeText(part) : part)),
     });
@@ -639,7 +655,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         if (toolsOff && turn.temporaryTools) throw new Error("This model does not support temporary tools.");
         tools = await mountChatTools(toolsOff ? undefined : turn.integrations, abort.signal, options.computerUse, scope, turn.mcpCallTimeoutMs,
           toolSchemaProfileFor({ url: options.apiUrl, model }), turn.cwd ?? turn.toolResultFolder, safeText, chatToolLimitFor(options.apiUrl, model));
-        noteToolBudget(turn.botId, tools.budget);
+        budget(turn.botId, tools.budget);
         for (const message of chatToolNotices(tools)) emit({ ...base(turn.threadId, turnId), type: "runtime.notice", message: safeText(message) });
         const questionAllowed = !toolsOff && allowsTool(scope, { kind: "native", name: ASK_USER_TOOL });
         let optionalQuestionOnly = questionAllowed && tools.definitions.length === 0;
@@ -710,7 +726,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
               const refit = streamed || seenCalls.size || abort.signal.aborted ? undefined : await refitChatTools(tools, error, chatToolLimitKey(options.apiUrl, model), [ASK_USER_TOOL_DEFINITION]);
               if (refit) {
                 for (const message of refit) emit({ ...base(turn.threadId, turnId), type: "runtime.notice", message: safeText(message) });
-                noteToolBudget(turn.botId, tools.budget);
+                budget(turn.botId, tools.budget);
                 emit({ ...base(turn.threadId, turnId), type: "turn.retrying", attempt: 1, delayMs: 0, reason: "tool_limit" });
                 continue;
               }
@@ -866,8 +882,11 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
                 const shown = tools.view(call.function.name, args as Record<string, unknown>); title = shown.title;
                 const shownPreview = shown.input === args ? inputPreview : preview(shown.input);
                 // This runtime has no provider reviewer, so Full access is honoured here.
-                const full = (turn.approvalModeNow?.() ?? turn.approvalMode) === "full";
-                const floored = approval.floored({ full, threadId: turn.threadId, botId: turn.botId, shown, summary: shownPreview });
+                const decision = host && shown.ask ? await host.decision({
+                  threadId: turn.threadId, botId: turn.botId, tool: shown.title, input: shown.input, summary: shownPreview,
+                }, approval.covered(shown.grant)) : undefined;
+                const full = decision?.full ?? ((turn.approvalModeNow?.() ?? turn.approvalMode) === "full");
+                const floored = decision ? decision.floored : approval.floored({ full, threadId: turn.threadId, botId: turn.botId, shown, summary: shownPreview });
                 const allowed = !floored && (full || !shown.ask
                   || await approval.ask(shown.title, shownPreview ?? "This tool has no arguments.", shown.grant));
                 abort.signal.throwIfAborted();
@@ -941,7 +960,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         if (!ok && !abort.signal.aborted) {
           const continuable = classifyContinuable(stopReason, failure);
           if (continuable) {
-            const handoffPath = writeTurnHandoff({
+            const handoffPath = await (host?.handoff ?? writeTurnHandoff)({
               threadId: turn.threadId, turnId, model,
               usage, hasUsage, failure, toolCalls: seenCalls.size,
               task: turn.text, updates: deliveredAsides,

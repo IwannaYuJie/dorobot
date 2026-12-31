@@ -19,6 +19,10 @@ export function appVersion(): string {
   return typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "dev";
 }
 
+export function displayVersion(host = appVersion(), web = typeof __WEB_VERSION__ === "string" ? __WEB_VERSION__ : appVersion()): string {
+  return host === web || web === "dev" ? host : `${host} · Web ${web}`;
+}
+
 export function desktopAppVersion(): string {
   return (typeof window !== "undefined" && window.ogb?.app?.version) || appVersion();
 }

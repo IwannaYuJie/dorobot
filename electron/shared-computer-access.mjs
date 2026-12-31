@@ -176,6 +176,21 @@ const hostEnvironment = () => Object.fromEntries(["PATH", "PATHEXT", "HOME", "US
 const driverEnvironment = () => ({ ...hostEnvironment(), ...Object.fromEntries(["LOCALAPPDATA", "APPDATA", "ProgramData", "SystemDrive", "windir"]
   .filter(key => process.env[key]).map(key => [key, process.env[key]])) });
 
+const windowsPowerShellHome = () => path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0");
+function windowsPSModulePath() {
+  const builtIn = path.join(windowsPowerShellHome(), "Modules");
+  const programFiles = process.env.ProgramFiles ? path.join(process.env.ProgramFiles, "WindowsPowerShell", "Modules") : "";
+  const existing = (process.env.PSModulePath || "").split(";").map(entry => entry.trim()).filter(Boolean);
+  const seen = new Set();
+  return [builtIn, ...existing, programFiles].filter(entry => {
+    if (!entry) return false;
+    const key = entry.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).join(";");
+}
+
 export const validCommandSeconds = value => value === undefined || (Number.isInteger(value) && value >= 1 && value <= MAX_COMMAND_SECONDS);
 
 export async function sharedCommand(command, cwd, signal, seconds = COMMAND_SECONDS) {
@@ -186,15 +201,16 @@ export async function sharedCommand(command, cwd, signal, seconds = COMMAND_SECO
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const windows = process.platform === "win32";
-    // PowerShell searches third-party modules before its own cmdlets, so a cold `echo` can exhaust the deadline: prefer built-ins.
-    // A ScriptBlock wrapper would lose native failure status, so a child CLI runs the original text.
-    const script = windows
-      ? `$env:PSModulePath = "$PSHOME\\Modules;$env:PSModulePath"; & "$PSHOME\\powershell.exe" -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand '${Buffer.from(command, "utf16le").toString("base64")}'; exit $LASTEXITCODE`
-      : command;
-    const child = spawn(windows ? "powershell.exe" : "/bin/sh", windows ? ["-NoProfile", "-NonInteractive", "-Command", script] : ["-c", script], {
+    // PowerShell searches third-party modules before its own cmdlets, so a cold `echo` can exhaust the deadline: prefer built-ins via PSModulePath.
+    // Launch a single powershell.exe directly with -EncodedCommand to avoid nested PowerShell failures in console-less Windows GUI apps.
+    const executable = windows ? path.join(windowsPowerShellHome(), "powershell.exe") : "/bin/sh";
+    const args = windows
+      ? ["-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", Buffer.from(command, "utf16le").toString("base64")]
+      : ["-c", command];
+    const child = spawn(executable, args, {
       cwd, detached: !windows, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
       // Without PATHEXT, PowerShell treats even .exe files as documents.
-      env: { ...hostEnvironment(), ...(PATH ? { PATH } : {}) },
+      env: { ...hostEnvironment(), ...(PATH ? { PATH } : {}), ...(windows ? { PSModulePath: windowsPSModulePath() } : {}) },
     });
     const chunks = []; let bytes = 0; let reason; let keepOutput = false; let settled = false;
     const graces = [];

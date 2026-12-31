@@ -428,6 +428,8 @@ export class RuntimeCoordinator implements Coordinator {
 
   endTurn(id: string, result: HostTurnResult): void {
     this.ready();
+    const root = this.store.get(id);
+    if (root?.status === "running" && !root.parentId && !hostFirstTurn(root)) return;
     const cards = result.cards && result.cards.ids.length > 0 ? result.cards : undefined;
     const end: EndResult = { ok: result.ok, text: result.text, ...(result.evidence ? { evidence: result.evidence } : {}),
       ...(cards ? { needsInput: { question: cards.question, cards: cards.ids } } : {}),
@@ -673,8 +675,9 @@ export class RuntimeCoordinator implements Coordinator {
     this.runtime.close();
   }
 
-  progress(threadId: string): void {
+  progress(threadId: string, assignmentId?: string): void {
     this.ready();
+    if (assignmentId) return this.runtime.progress(assignmentId);
     for (const n of this.live()) if (n.status === "running" && n.assignee.destination.threadId === threadId) this.runtime.progress(n.id);
   }
 

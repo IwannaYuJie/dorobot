@@ -234,6 +234,7 @@ function Chip({
   return (
     <div
       title={title}
+      data-chat-body-attachment={label === "PASTED" ? "paste" : label.toLowerCase()}
       className={cn(
         "group relative w-[172px] rounded-xl border border-hairline/40 bg-raised px-2.5 py-2",
         "transition-colors hover:border-hairline",
@@ -248,6 +249,7 @@ function Chip({
       </div>
       {/* Not `hidden`: that would take the only way to remove a chip out of the keyboard's reach. */}
       <button
+        data-remove-attachment=""
         onClick={onRemove}
         aria-label={t(label === "PASTED" ? "composer.chip.removePasted" : "composer.chip.removeFile")}
         className="absolute -right-1.5 -top-1.5 flex size-5 items-center justify-center rounded-full border border-hairline/60 bg-panel text-ink-secondary opacity-0 transition-opacity hover:text-ink focus-visible:opacity-100 group-hover:opacity-100 touch:opacity-100"

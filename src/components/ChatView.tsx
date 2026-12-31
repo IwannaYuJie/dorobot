@@ -4,6 +4,7 @@ import { useQQLayout } from "@/lib/layout-mode";
 import { QQSender, QQSignature, QQTitle, QQTools, QQTranscript } from "./qq2008/Chat";
 import { QQShow, useQQShow } from "./qq2008/Show";
 import { createContext, memo, use, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch } from "react";
+import { createPortal } from "react-dom";
 import { useAdvancedMode } from "@/lib/interface-mode";
 import { PHONE_LAYOUT, useMediaQuery } from "@/lib/use-media-query";
 import { ThreadLinkContext } from "@/components/ThreadLinkMenu";
@@ -156,6 +157,16 @@ import { pendingApprovals } from "./PendingApproval";
 import { TranscriptAnnouncer } from "./TranscriptAnnouncer";
 import { JumpToLatestButton } from "./JumpToLatestButton";
 import { isBotTextRow, joinedCorners, needsStamp, quietRow, simpleRowLayout, SIMPLE_BOT_BUBBLE, SIMPLE_BUBBLE_MAX, SIMPLE_BUBBLE_TEXT, SIMPLE_STACKED, SIMPLE_USER_BUBBLE, type BubbleJoin } from "./chat-bubble";
+import { BasicChatErrorBoundary, BasicChatMessages, type BasicChatMessageView } from "@/shell/basic-chat";
+import {
+  createSlotSnapshotBridge,
+  type ChatBodyMessageItem,
+  type ChatBodyMessageSlotApi,
+  type ChatBodyMessageSnapshot,
+} from "@/shell/chat-api";
+import { readThreadAnchor, resolveThreadAnchor, saveThreadAnchor } from "@/shell/chat-position";
+import { UiSlot, useUiCatalog, useUiSlotEntry } from "@/shell/slots";
+import type { UiExtensionContext } from "../../shared/plugin-api/ui";
 
 const USER_COLLAPSE_CHARS = 600;
 const USER_COLLAPSE_LINES = 8;
@@ -833,6 +844,7 @@ const Bubble = memo(function Bubble({
       {forks.length > 1 && (
         <div className="mt-1 flex items-center gap-0.5 pr-1 text-[12px] text-ink-secondary">
           <button
+            data-branch-prev={message.id}
             onClick={() => switchTo(forks[versionIndex - 1])}
             disabled={versionIndex <= 0 || busy}
             className="rounded p-0.5 hover:bg-raised hover:text-ink disabled:opacity-30 disabled:hover:bg-transparent"
@@ -840,10 +852,11 @@ const Bubble = memo(function Bubble({
           >
             <ChevronLeft size={14} />
           </button>
-          <span className="tabular-nums">
+          <span data-branch-counter={message.id} className="tabular-nums">
             {versionIndex + 1}/{forks.length}
           </span>
           <button
+            data-branch-next={message.id}
             onClick={() => switchTo(forks[versionIndex + 1])}
             disabled={versionIndex >= forks.length - 1 || busy}
             className="rounded p-0.5 hover:bg-raised hover:text-ink disabled:opacity-30 disabled:hover:bg-transparent"
@@ -890,7 +903,8 @@ const ActivityChip = memo(function ActivityChip({ message, place = "auto" }: { m
 
 const RoomHandoffChip = ({ message, comm, bots, dispatch, threadId }: { message: Message; comm: NonNullable<Message["comm"]>; bots: readonly Bot[]; dispatch: Dispatch<Action>; threadId: string }) => { const store = useStoreRef(); return <HandoffChip message={message} bots={bots} threadId={threadId} title={t("chat.openConversationWith", { name: comm.withName })} onClick={() => openRoomThread(dispatch, comm, store.state().groups)} />; };
 const MessagesList = memo(function MessagesList({
-  messages: saved,
+  messages,
+  richHosts,
   transcript,
   lookups,
   place,
@@ -910,6 +924,7 @@ const MessagesList = memo(function MessagesList({
   onReply,
 }: {
   messages: Message[];
+  richHosts?: ReadonlyMap<string, HTMLElement>;
   transcript: Message[];
   lookups: TranscriptLookups;
   place: EffectivePlace;
@@ -929,7 +944,6 @@ const MessagesList = memo(function MessagesList({
   onReply: (message: Message) => void;
 }) {
   const { botId, threadId, botName, botColor, bots, hasMore, focus, showToolCalls, locale, simple = false } = useChatRows(), busy = use(ChatBusyContext);
-  const messages = useLiveTranscript(threadId, saved, transcript);
   // A finished turn keeps the bot's progress lines and folds only its tool steps under "Worked for", in both modes.
   const items = useMemo(() => groupTranscript(messages), [messages, locale]);
   const newestMessageId = messages.at(-1)?.id;
@@ -954,13 +968,18 @@ const MessagesList = memo(function MessagesList({
         const previous = items[i - 1];
         const prev = previous && (previous.kind === "message" ? previous.message : previous.messages.at(-1));
         const first = item.kind === "message" ? item.message : item.messages[0];
+        const placeRow = (content: React.ReactNode) => {
+          if (!richHosts) return content;
+          const target = richHosts.get(first.id);
+          return target?.isConnected ? createPortal(content, target, first.id) : null;
+        };
         const newDay = needsStamp(prev, first, simple);
         const divider = dividerAbove(item.kind === "message" ? [item.message] : item.messages);
         if (item.kind === "turn" || item.kind === "run") {
-          if (!showToolCalls) return divider && <div key={item.id} className="contents">{divider}</div>;
+          if (!showToolCalls) return divider && placeRow(<div key={item.id} className="contents">{divider}</div>);
           const forceOpen = item.messages.some((step) => step.id === focusedId);
           const steps = item.messages.map((step) => <div key={step.id} className="contents" data-mid={step.id}><ActivityChip message={step} place={place} /></div>);
-          return (
+          return placeRow(
             <div key={item.id} className="contents">
               {newDay && <DaySeparator at={first.at} today={today} simple={simple} />}
               {divider}
@@ -1045,9 +1064,9 @@ const MessagesList = memo(function MessagesList({
             }
           }
         })();
-        if (!row) return divider && <div key={m.id} className="contents">{divider}</div>;
-        return (
-          <div key={m.id} className="contents" data-mid={m.id} data-tuck={layout?.tucks[i] ? "" : undefined}>
+        if (!row) return divider && placeRow(<div key={m.id} className="contents">{divider}</div>);
+        return placeRow(
+          <div key={m.id} className="contents" data-mid={richHosts ? undefined : m.id} data-tuck={layout?.tucks[i] ? "" : undefined}>
             {newDay && <DaySeparator at={m.at} today={today} simple={simple} />}
             {divider}
             {m.automation && <AutomationCaption message={m} line={m.automation} botId={botId} />}{m.inbox && <InboxCaption message={m} />}
@@ -1146,6 +1165,7 @@ export const ChatView = memo(function ChatView({ bot: profile, inForkPanel = fal
     olderPending,
     showLater,
     jumpToLatest,
+    syncSlotViewport,
     scrollHandlers,
   } = useTranscriptViewport({
     ownerId: bot.id,
@@ -1286,6 +1306,206 @@ export const ChatView = memo(function ChatView({ bot: profile, inForkPanel = fal
     }
   }, [lastUserMessage, bot.busy, bot.id, bot.threadId, dispatch]);
 
+  const slotContext = useMemo<UiExtensionContext>(
+    () => ({
+      mode: advanced ? "advanced" : "simple",
+      surface: remoteClient ? "paired" : window.ogb ? "desktop" : "web",
+    }),
+    [advanced, remoteClient],
+  );
+  const catalog = useUiCatalog();
+  const messageSlotEntry = useUiSlotEntry("message", slotContext);
+  const messageSlotHasIssue = catalog.issues.some((issue) => issue.slot === "message");
+  const connected = useStoreSelector((s) => messageSlotEntry || messageSlotHasIssue ? s.connected : true);
+  const messageSlotKey = messageSlotEntry
+    ? `${messageSlotEntry.id}@${messageSlotEntry.version}:${messageSlotEntry.entry}`
+    : null;
+  const messageSlotKeyRef = useRef(messageSlotKey);
+  messageSlotKeyRef.current = messageSlotKey;
+  const [messageSlotFaultKey, setMessageSlotFaultKey] = useState<string | null>(null);
+  const messageSlotFaulted = Boolean(messageSlotKey && messageSlotFaultKey === messageSlotKey);
+  const liveWindowedMessages = useLiveTranscript(bot.threadId, windowedMessages, messages);
+  const canRetryLast = !bot.busy && Boolean(lastUserMessage) && sharedRun.mayAct(lastUserMessage?.sender);
+  const activeEngine = state.instances.find((i) => i.instanceId === bot.modelSelection.instanceId);
+  const slotProgressText = waiting
+    ? (now.phrases?.[0] || now.detail || t("sidebar.preview.working"))
+    : teammatesWorking
+      ? t("chat.teammatesWorking")
+      : null;
+
+  const [richHosts, setRichHosts] = useState<ReadonlyMap<string, HTMLElement>>(() => new Map());
+  useLayoutEffect(() => {
+    setRichHosts(new Map());
+  }, [messageSlotKey]);
+
+  const switchBranch = useCallback(
+    (messageId: string) => {
+      if (!bot.busy && !messageId.startsWith("optimistic-")) {
+        dispatch({ type: "switchBranch", botId: bot.id, threadId: bot.threadId, messageId });
+      }
+    },
+    [bot.busy, bot.id, bot.threadId, dispatch],
+  );
+
+  const projectedSlotMessages = useMemo<ChatBodyMessageItem[]>(() => {
+    const items: ChatBodyMessageItem[] = [];
+    for (const m of liveWindowedMessages) {
+      const peer = peerLine(m) ?? peerRequest(m, bot.id);
+      const user = m.role === "user" && !peer;
+      if (!user && isPureLeakedSystemHarnessMessage(m.text) && !m.attachments?.length && !m.inbox && !m.setupOffer && richRowKind(m) === "text") continue;
+      if (richRowKind(m) === "activity" && !m.dataResult && !isStatusActivity(m) && !(m.tool && failedTurnCause(m.tool.name) !== null) && !showToolCalls && !m.comm && !m.threadRef && !m.relay) {
+        continue;
+      }
+      if (richRowKind(m) === "digest" && !showToolCalls) continue;
+      const rawText = peer ? peer.body : botLineText(m);
+      const text = user ? rawText : stripLeakedSystemHarnessMessages(rawText);
+      const reply = lookups.replyTarget(m);
+      const rawVersions = user ? lookups.editVersions(m) : undefined;
+      const versions = rawVersions && rawVersions.length > 1
+        ? rawVersions.map((ver, index) => ({
+            id: ver.id,
+            index,
+            total: rawVersions.length,
+            active: ver.id === m.id,
+          }))
+        : undefined;
+      items.push({
+        id: m.id,
+        role: m.role,
+        kind: m.kind,
+        text: text || (m.card?.title ?? m.tool?.name ?? ""),
+        at: m.at,
+        timeLabel: formatTime(m.at),
+        streaming: isLiveReply(m),
+        richHost: true,
+        ...(reply ? { replyTo: { id: reply.id, preview: (reply.text ?? "").slice(0, 120) } } : {}),
+        ...(versions ? { versions } : {}),
+        canRegenerate: m.id === lastBotTextId && !m.automation && canRetryLast,
+      });
+    }
+    return items;
+  }, [liveWindowedMessages, bot.id, showToolCalls, lookups, lastBotTextId, canRetryLast]);
+
+  const basicMessages = useMemo<BasicChatMessageView[]>(
+    () =>
+      projectedSlotMessages.map((item) => ({
+        id: item.id,
+        role: item.role,
+        text: item.text || `[${item.kind}]`,
+        timeLabel: item.timeLabel,
+        streaming: item.streaming,
+        versions: item.versions,
+      })),
+    [projectedSlotMessages],
+  );
+
+  const messageSnapshot = useMemo<ChatBodyMessageSnapshot>(() => {
+    const zh = locale.startsWith("zh");
+    return {
+      slot: "message",
+      botId: bot.id,
+      botName: bot.name,
+      threadId: bot.threadId,
+      connected,
+      busy,
+      progressText: slotProgressText,
+      hasMore,
+      messages: projectedSlotMessages,
+      anchor: readThreadAnchor(bot.id, bot.threadId),
+      labels: {
+        empty: zh ? "暂无消息" : "No messages yet",
+        offline: zh ? "连接暂时中断，正在恢复…" : "Connection interrupted, reconnecting…",
+        working: t("sidebar.preview.working"),
+        reply: t("chat.reply"),
+        regenerate: t("chat.retry"),
+        prevVersion: t("chat.previousVersion"),
+        nextVersion: t("chat.nextVersion"),
+      },
+    };
+  }, [locale, bot.id, bot.name, bot.threadId, connected, busy, slotProgressText, hasMore, projectedSlotMessages]);
+
+  const messageHandlersRef = useRef({
+    switchBranch,
+    replyTo: (messageId: string) => {
+      const target = liveWindowedMessages.find((m) => m.id === messageId);
+      if (target) selectReply(target);
+    },
+    regenerate,
+    loadOlder: () => dispatch({ type: "loadOlderMessages", threadId: bot.threadId }),
+    focusMessage: (messageId: string) => dispatch({ type: "focusMessage", threadId: bot.threadId, messageId }),
+    saveAnchor: (anchor: Parameters<typeof saveThreadAnchor>[2]) => saveThreadAnchor(bot.id, bot.threadId, anchor),
+    resolveAnchor: () => resolveThreadAnchor(bot.id, bot.threadId, messages),
+  });
+  messageHandlersRef.current = {
+    switchBranch,
+    replyTo: (messageId: string) => {
+      const target = liveWindowedMessages.find((m) => m.id === messageId);
+      if (target) selectReply(target);
+    },
+    regenerate,
+    loadOlder: () => dispatch({ type: "loadOlderMessages", threadId: bot.threadId }),
+    focusMessage: (messageId: string) => dispatch({ type: "focusMessage", threadId: bot.threadId, messageId }),
+    saveAnchor: (anchor) => saveThreadAnchor(bot.id, bot.threadId, anchor),
+    resolveAnchor: () => resolveThreadAnchor(bot.id, bot.threadId, messages),
+  };
+
+  const messageBridgeRef = useRef<{
+    bridge: ReturnType<typeof createSlotSnapshotBridge<ChatBodyMessageSnapshot>>;
+    api: ChatBodyMessageSlotApi;
+  } | null>(null);
+  if (!messageBridgeRef.current) {
+    const bridge = createSlotSnapshotBridge(messageSnapshot);
+    const api: ChatBodyMessageSlotApi = {
+      slot: "message",
+      snapshot: () => bridge.snapshot(),
+      subscribe: (listener) => bridge.subscribe(listener),
+      switchBranch: (messageId) => messageHandlersRef.current.switchBranch(messageId),
+      replyTo: (messageId) => messageHandlersRef.current.replyTo(messageId),
+      regenerate: () => messageHandlersRef.current.regenerate(),
+      loadOlder: () => messageHandlersRef.current.loadOlder(),
+      focusMessage: (messageId) => messageHandlersRef.current.focusMessage(messageId),
+      saveAnchor: (anchor) => messageHandlersRef.current.saveAnchor(anchor),
+      resolveAnchor: () => messageHandlersRef.current.resolveAnchor(),
+      mountRichRow: (messageId, container) => {
+        setRichHosts((prev) => {
+          const next = new Map(prev);
+          next.set(messageId, container);
+          return next;
+        });
+        return () => {
+          setRichHosts((prev) => {
+            if (prev.get(messageId) !== container) return prev;
+            const next = new Map(prev);
+            next.delete(messageId);
+            return next;
+          });
+        };
+      },
+    };
+    messageBridgeRef.current = { bridge, api };
+  }
+  messageBridgeRef.current.bridge.setErrorHandler(() => {
+    setRichHosts(new Map());
+    setMessageSlotFaultKey(messageSlotKeyRef.current);
+  });
+  useLayoutEffect(() => {
+    messageBridgeRef.current?.bridge.update(messageSnapshot);
+    if (messageSlotEntry && !messageSlotFaulted) {
+      syncSlotViewport(false);
+    }
+  }, [messageSnapshot, messageSlotEntry, messageSlotFaulted, syncSlotViewport]);
+
+  const basicMessagesFallback = (
+    <BasicChatMessages
+      botName={bot.name}
+      messages={basicMessages}
+      busy={busy}
+      connected={connected}
+      progressText={slotProgressText}
+      onSwitchBranch={switchBranch}
+    />
+  );
+
   const currentLink = profile.tasks?.find((task) => task.threadId === bot.threadId)?.link;
   const threadLink = useMemo(() => canWrite !== false
     ? { link: currentLink, assign: (link: string | null) => dispatch({ type: "updateTask", botId: bot.id, threadId: bot.threadId, patch: { link } }) }
@@ -1323,6 +1543,7 @@ export const ChatView = memo(function ChatView({ bot: profile, inForkPanel = fal
               bot={bot}
               avatar={{ state: stateForBot({ ...bot, messages }), motion: headerMotion, motionKey: mascotMotion?.nonce ?? 0, animated: headerAnimated }}
               privacy={privateChat ? { kind: "private" } : ownHelper ? { kind: "ownHelper" } : sharedChat && team ? { kind: "shared", team: team.name, onlyPeopleAdded: bot.onlyPeopleAdded, sharedWith: currentTask?.sharedWith?.name } : null}
+              slotContext={{ mode: advanced ? "advanced" : "simple", surface: remoteClient ? "paired" : window.ogb ? "desktop" : "web" }}
               onToggle={() => dispatch({ type: "toggleSettings", open: !state.settingsOpen })}
             />
           ) : advanced ? (
@@ -1540,26 +1761,45 @@ export const ChatView = memo(function ChatView({ bot: profile, inForkPanel = fal
           ) : null}
           {windowedMessages.length === 0 && !bot.busy && <EmptyChat bot={bot} />}
           <ChatRowsContext.Provider value={rows}><LiveToolsContext value={liveTools}><ChatBusyContext value={busy}><PagePaneContext value={pagePane}>
-            <MessagesList
-              messages={windowedMessages}
-              transcript={messages}
-              lookups={lookups}
-              place={place}
-              pinnedMessageId={bot.pinnedMessageId}
-              today={localDay(Date.now())}
-              editingId={editingId}
-              lastBotTextId={lastBotTextId}
-              emergingId={popping}
-              canRetryLast={!bot.busy && Boolean(lastUserMessage) && sharedRun.mayAct(lastUserMessage?.sender)}
-              engine={state.instances.find((i) => i.instanceId === bot.modelSelection.instanceId)}
-              unreadDividerId={unreadDivider.messageId}
-              unreadDividerFading={unreadDivider.fading}
-              onStartEdit={startEdit}
-              onCancelEdit={cancelEdit}
-              onSubmitEdit={submitEdit}
-              onRegenerate={regenerate}
-              onReply={selectReply}
-            />
+            {messageSlotEntry && !messageSlotFaulted ? (
+              <UiSlot
+                slot="message"
+                context={slotContext}
+                api={messageBridgeRef.current.api}
+                fallback={basicMessagesFallback}
+                className="flex w-full flex-col gap-3"
+                onStatusChange={(status) => {
+                  if (status === "mounted") syncSlotViewport(true);
+                }}
+              />
+            ) : null}
+            {(messageSlotHasIssue && !messageSlotEntry) || messageSlotFaulted ? (
+              basicMessagesFallback
+            ) : (
+              <BasicChatErrorBoundary resetKey={bot.threadId} fallback={basicMessagesFallback}>
+                <MessagesList
+                  messages={liveWindowedMessages}
+                  richHosts={messageSlotEntry ? richHosts : undefined}
+                  transcript={messages}
+                  lookups={lookups}
+                  place={place}
+                  pinnedMessageId={bot.pinnedMessageId}
+                  today={localDay(Date.now())}
+                  editingId={editingId}
+                  lastBotTextId={lastBotTextId}
+                  emergingId={popping}
+                  canRetryLast={canRetryLast}
+                  engine={activeEngine}
+                  unreadDividerId={unreadDivider.messageId}
+                  unreadDividerFading={unreadDivider.fading}
+                  onStartEdit={startEdit}
+                  onCancelEdit={cancelEdit}
+                  onSubmitEdit={submitEdit}
+                  onRegenerate={regenerate}
+                  onReply={selectReply}
+                />
+              </BasicChatErrorBoundary>
+            )}
           </PagePaneContext></ChatBusyContext></LiveToolsContext></ChatRowsContext.Provider>
           {stopNoticeDue(messages, stoppedAt, busy) && <CancelledTurnRow name={PERSON_STOPPED_TURN_NAME} />}
           {laterCount > 0 && (

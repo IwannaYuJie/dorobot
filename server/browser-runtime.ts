@@ -1,3 +1,5 @@
+import type { ExecutorValue } from "../shared/plugin-api/executor.ts";
+import type { Session } from "./host/session-executor.ts";
 import { killCliTree, spawnCli } from "./procs.ts";
 import { scrubHeldSecrets } from "../shared/redact.ts";
 import { DEFAULT_BROWSER_RESULT_BUDGET, describePageChange, OBSERVE_PAGE_SCRIPT, parsePageState, READ_OPEN_PAGE_ONLY, readsAroundBrowser, scrubBrowserResult, shapeBrowserToolResult, slimBrowserToolList, stripHarnessOwnedArguments, verifiedBrowserNavigation, type PageState } from "./browser-tool-shape.ts";
@@ -13,6 +15,7 @@ export interface BrowserSpawnSpec {
   command: string;
   args: string[];
   env: Record<string, string | undefined>;
+  executor?: Session;
 }
 
 export const BROWSER_CONTROL_REFUSAL = "Browser tools are paused while a person controls this browser. Wait for them to hand control back; do not try another browser or execution tool.";
@@ -69,7 +72,7 @@ const HOST_ENV = ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PATH", "Pat
 /** One env for MCP, viewer and cleanup so they share HOME/socket paths: OS plumbing, never provider credentials. */
 export function browserRuntimeEnv(overrides: Record<string, string | undefined>): NodeJS.ProcessEnv {
   const env = Object.fromEntries(HOST_ENV.flatMap((key) => process.env[key] === undefined ? [] : [[key, process.env[key]]]));
-  return { ...env, ...overrides };
+  return Object.fromEntries(Object.entries({ ...env, ...overrides }).filter(([, value]) => value !== undefined));
 }
 
 export function attachesToChrome(env: NodeJS.ProcessEnv): boolean {
@@ -170,7 +173,7 @@ class BrowserClient {
       if (!result || typeof result !== "object" || !("protocolVersion" in result)) {
         throw new TransportError("Browser engine returned an invalid handshake.");
       }
-      this.write({ jsonrpc: "2.0", method: "notifications/initialized" });
+      this.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }));
     }).catch((error: unknown) => {
       void this.stop(error instanceof Error ? error : new TransportError("Browser handshake failed."));
       throw error;
@@ -211,19 +214,27 @@ class BrowserClient {
     }
   }
 
-  private write(message: unknown): void {
+  private write(message: string): void {
     if (this.stopped) throw new TransportError("Browser connection closed.");
-    this.child.stdin.write(`${JSON.stringify(message)}\n`, (error) => {
+    this.child.stdin.write(`${message}\n`, (error) => {
       if (error) void this.stop(new TransportError("Browser connection closed."));
     });
   }
 
-  rpc(method: string, params: unknown, timeoutMs: number = this.requestTimeoutMs): Promise<unknown> {
+  rpc(method: string, params: unknown, timeoutMs = this.requestTimeoutMs, executor?: Session, beforeWrite?: () => void): Promise<unknown> {
+    const id = this.nextId++;
+    if (!executor) return this.send(id, JSON.stringify({ jsonrpc: "2.0", id, method, params }), params, timeoutMs);
+    return executor.invoke("request", { id, method, params: params as ExecutorValue }).then(message => {
+      if (typeof message !== "string") throw new Error("Invalid browser request.");
+      beforeWrite?.();
+      return this.send(id, message, params, timeoutMs);
+    });
+  }
+
+  private send(id: number, message: string, params: unknown, timeoutMs: number): Promise<unknown> {
     if (this.stopped) return Promise.reject(new TransportError("Browser connection closed."));
     if (this.pending.size >= this.maxPending) return Promise.reject(new Error("Too many pending browser requests. Try again when the current action finishes."));
-    const id = this.nextId++;
-    const message = { jsonrpc: "2.0", id, method, params };
-    if (Buffer.byteLength(JSON.stringify(message)) > MAX_REQUEST_BYTES) return Promise.reject(new Error("Browser request exceeded the size limit."));
+    if (Buffer.byteLength(message) > MAX_REQUEST_BYTES) return Promise.reject(new Error("Browser request exceeded the size limit."));
     if (this.idleTimer) clearTimeout(this.idleTimer);
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -455,12 +466,20 @@ export class BrowserRuntime {
     // Counted in the same event-loop turn, so no idle close can start under a call.
     for (let closing = this.gates.get(session)?.idleClose; closing; closing = this.gates.get(session)?.idleClose) await closing;
     const gate = this.gate(session);
+    const executor = spec.executor;
+    if (executor) {
+      if (executor.resource !== `browser:${session}`) throw new Error("Wrong browser session");
+      executor.assertCurrent();
+      const check = beforeDispatch;
+      beforeDispatch = () => { executor.assertCurrent(); check?.(); };
+      spec = { command: spec.command, args: spec.args, env: spec.env };
+    }
     gate.spec = spec;
     gate.calls++;
     const deadline = Date.now() + this.options.callBudgetMs;
     let result: unknown;
     try {
-      const request = () => this.agentRequest(session, spec, method, params, deadline, beforeDispatch, ctx);
+      const request = () => this.agentRequest(session, spec, method, params, deadline, beforeDispatch, ctx, executor);
       const work = method !== "tools/call" || toolNameOf(params) === BROWSER_RESTART_TOOL || gate.uncertain ? request() : this.lanes.run(session, request, this.options.laneWaitMs);
       result = await this.withinBudget(session, method, toolNameOf(params) ?? "browser", work, deadline);
     } finally { gate.calls--; gate.lastUsed = Date.now(); }
@@ -485,7 +504,8 @@ export class BrowserRuntime {
     return this.gate(session).lostCall === null ? stuckBrowserToolError() : lostCallToolError(call);
   }
 
-  private async agentRequest(session: string, spec: BrowserSpawnSpec, method: "tools/list" | "tools/call", params: unknown, deadline: number, beforeDispatch?: () => void, ctx?: StepContext): Promise<unknown> {
+  private async agentRequest(session: string, spec: BrowserSpawnSpec, method: "tools/list" | "tools/call", params: unknown, deadline: number, beforeDispatch?: () => void, ctx?: StepContext, executor?: Session): Promise<unknown> {
+    executor?.assertCurrent();
     if (method !== "tools/list" && method !== "tools/call") throw new Error("Unsupported browser method.");
     // tools/list skips withAgentAction, so it must refuse the closing window itself or its client outlives restart().
     if (method !== "tools/call" && this.gate(session).closing) throw new Error("The browser is closing. Try again shortly.");
@@ -573,13 +593,20 @@ export class BrowserRuntime {
         if (method === "tools/call") { dispatched = true; gate.dispatched++; }
         const engineTimeoutMs = Math.max(1, Math.min(this.options.requestTimeoutMs, deadline - Date.now() - this.options.followUpReserveMs));
         const relayed = method === "tools/call" && toolName !== undefined ? RELAYED_TOOLS.get(toolName) : undefined;
+        const beforeWrite = () => {
+          beforeDispatch?.();
+          if (method === "tools/call" && gate.owner !== null) throw new Error(BROWSER_CONTROL_REFUSAL);
+        };
+        if (executor && relayed) beforeWrite();
         let result = relayed
           ? await this.relayTool(session, spec, relayed, args, engineTimeoutMs)
-          : await entry.client.rpc(method, request, engineTimeoutMs);
+          : await entry.client.rpc(method, request, engineTimeoutMs, executor, beforeWrite);
         phases.engineMs = performance.now() - engineStarted;
         beforeDispatch?.();
         if (method === "tools/list") {
-          return withOmbTools(slimBrowserToolList(result));
+          return withOmbTools(executor
+            ? await executor.invoke(method, { result: result as ExecutorValue })
+            : slimBrowserToolList(result));
         }
         if (before && result && typeof result === "object" && (result as { isError?: boolean }).isError !== true &&
             this.gate(session).owner === null) {
@@ -627,7 +654,10 @@ export class BrowserRuntime {
         const extra = call && stepState ? await this.steps!.after(call, result, stepState, phases.engineMs) : null;
         phases.stepsMs = (phases.stepsMs ?? 0) + performance.now() - afterStarted;
         beforeDispatch?.();
-        const shaped = shapeBrowserToolResult(result, { toolName, budget: this.options.resultBudget }) as { content?: unknown[] };
+        const budget = this.options.resultBudget;
+        const shaped = (executor
+          ? await executor.invoke(method, { result: result as ExecutorValue, budget, ...(toolName !== undefined && { toolName }) })
+          : shapeBrowserToolResult(result, { toolName, budget })) as { content?: unknown[] };
         const final = extra?.parts.length && Array.isArray(shaped?.content) ? { ...shaped, content: [...shaped.content, ...extra.parts] } : shaped;
         phases.chars = resultChars(final);
         return final;

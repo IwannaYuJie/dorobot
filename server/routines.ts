@@ -12,8 +12,11 @@ import { startDueTimer, type DueTimer } from "./due-timer.ts";
 import type { GroupGoalRunStatus } from "../shared/group-goal-run.ts";
 import type { RoutineRequestOperation } from "../shared/routine-request.ts";
 import type { ModelSelection } from "../shared/wire.ts";
-import { intervalAllowsOccurrence, intervalHasRestrictions, isSameLocalDay, latestIntervalOccurrence } from "./routine-intervals.ts";
-import { cloneSchedule, limitResetOccurrence, mergeScheduleUpdate, nextOccurrence, RoutineScheduleError, type RoutineSchedule, type RoutineScheduleInput } from "./routine-schedules.ts";
+import { intervalHasRestrictions } from "./routine-intervals.ts";
+import { captureOccurrence, initialDue, intervalDispatch, intervalPlan, nextDue, scheduledTime, type DueRule, type ScheduledOccurrence } from "./host/due-rule.ts";
+import { alreadyScheduled, eventContent, eventReceipt, occurrenceId, reservedWait, skipCause, type TriggerInput } from "./host/occurrence.ts";
+import type { TriggerSource } from "../shared/plugin-api/source.ts";
+import { cloneSchedule, limitResetOccurrence, mergeScheduleUpdate, RoutineScheduleError, type RoutineSchedule, type RoutineScheduleInput } from "./routine-schedules.ts";
 import { runsOnce } from "../shared/limit-reset.ts"; import { limitResetRunOwed } from "./limit-reset-owed.ts";
 import {
   ROUTINE_HANDOFF_WAIT, isRoutineProblemRun, type RoutineAccess, type RoutineCheck, type RoutineContextAttachment, type RoutineDelivery, type RoutineIntervalWindow, type RoutineRetryCause,
@@ -30,7 +33,7 @@ import {
 import { askOf, settleAsk, waitingFor, type RoutineRunAsk } from "./routine-waits.ts";
 import { failsLikeLastOutcome, outcomesNewestFirst } from "./routine-outcomes.ts"; import { createRunGate, type RunPreparation } from "./routine-run-gate.ts";
 import { busyWait, markStop, RunClock, runOverLimit, wrapUpDue, WRAP_UP_NOTE, SlowStops, withBoundedStops, type StopState } from "./routine-bounds.ts"; import { keepUnreadableAside, readRoutineFile, UNREADABLE_RETRY_MS } from "./routine-file.ts";
-import { afterSpacing, noStartAlert, noStartSpacing, turnBackOn } from "./routine-no-start.ts"; import { blockingRun, recordSkip, type RoutineSkips } from "./routine-skips.ts";
+import { afterSpacing, noStartAlert, noStartSpacing, turnBackOn } from "./routine-no-start.ts"; import { recordSkip, type RoutineSkips } from "./routine-skips.ts";
 import { routineHealthOf, type RoutineHealth } from "./routine-health.ts";
 import { EVENT_RETRY_WINDOW_MS, MAX_EVENT_RECEIPTS, type EventRunReceipt } from "./routine-event-receipts.ts";
 import { attachmentPathsOf, cloneAttachments } from "./routine-attachments.ts";
@@ -87,6 +90,8 @@ export interface Routine extends RoutineTroubleCode {
   resultsThreadId?: string;
   installedPackage?: RoutinePackageStamp;
   nextRunAt: number | null;
+  pinnedInterval?: true;
+  lastOccurrenceId?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -111,6 +116,8 @@ export interface RoutineRun extends RoutineLineCodes {
   botId: string;
   runOn: RoutineRunOn;
   scheduledFor: number;
+  occurrence?: ScheduledOccurrence;
+  sourceVersion?: string;
   status: RoutineRunStatus;
   manual: boolean;
   deferredAt?: number;
@@ -234,6 +241,7 @@ export interface RoutineChecks {
 }
 
 export interface RoutineManagerOptions {
+  dueRule?: () => DueRule | undefined;
   file?: string;
   now?: () => number;
   /** Every payload must be `{ kind, … }`: the server numbers and replays frames by it. */
@@ -321,6 +329,7 @@ function cloneRoutine(routine: Routine): Routine {
 function cloneRun(run: RoutineRun): RoutineRun {
   return {
     ...run,
+    ...(run.occurrence ? { occurrence: structuredClone(run.occurrence) } : {}),
     attachments: cloneAttachments(run.attachments),
     denials: run.denials ? [...run.denials] : undefined,
   };
@@ -399,7 +408,9 @@ export class RoutineManager {
       cut.push(cloneRun(run));
     }
     const look = !this.noStartOffsChecked && this.options.moveFrozen?.() !== true;
-    const back = look ? turnBackOn(this.routines, this.runs, this.holds[0], this.now(), (schedule, now) => this.initialOccurrence(schedule, now)) : [];
+    const rule = look ? this.options.dueRule?.() : undefined;
+    const back = look ? turnBackOn(this.routines, this.runs, this.holds[0], this.now(), (schedule, now) => initialDue(schedule, now, rule)) : [];
+    for (const routine of back) routine.pinnedInterval = intervalPlan(routine.schedule, rule);
     // The look is noted with the next save: reading a file in which nothing changes writes nothing.
     if (look) { this.noStartOffsChecked = true; this.turnedBackOn = back.filter((routine) => routine.enabled); }
     if (cut.length > 0 || back.length > 0) this.saveLater();
@@ -465,7 +476,7 @@ export class RoutineManager {
   /** Routines an earlier version had switched off that this start turned back on, handed over once, for a line to their bots. */
   takeTurnedBackOn(): Routine[] { return this.turnedBackOn.splice(0).map(cloneRoutine); }
   /** Each routine with the next run it will really make: one whose runs are spaced out is not due for the occurrences it skips. */
-  private planned(routines: readonly Routine[]): Routine[] { return routines.map((routine) => routine.checks || runsOnce(routine.schedule) ? routine : afterSpacing(routine, this.runs, this.now(), nextOccurrence)); }
+  private planned(routines: readonly Routine[]): Routine[] { return routines.map((routine) => routine.checks || runsOnce(routine.schedule) ? routine : afterSpacing(routine, this.runs, this.now(), (schedule, after) => nextDue(schedule, after, this.options.dueRule?.()))); }
   wakeHold(horizonMs = WAKE_HORIZON_MS) { return wakeHoldOf(this.planned(this.routines), this.runs, this.now(), horizonMs); }
   holdsSummary(botId: string, now: number, horizonMs: number): boolean {
     return wakeHoldOf(this.routines.filter(routine => routine.botId === botId), this.runs.filter(run => run.botId === botId), now, horizonMs).hold;
@@ -590,7 +601,8 @@ export class RoutineManager {
     const clean = sanitizeInput(input, at);
     clean.schedule = this.timedSchedule(clean.schedule);
     if (this.targetState(clean) === "missing") throw new Error(this.missingTargetMessage(clean.target));
-    const nextRunAt = clean.enabled ? this.initialOccurrence(clean.schedule, at) : null;
+    const rule = clean.enabled ? this.options.dueRule?.() : undefined;
+    const nextRunAt = clean.enabled ? initialDue(clean.schedule, at, rule) : null;
     if (clean.schedule.type === "interval" && clean.enabled && nextRunAt === null) {
       throw new Error("This interval has no future runs. Choose a later end date or turn it off.");
     }
@@ -600,6 +612,7 @@ export class RoutineManager {
       // Only a confirmed chat card supplies `request`: the calendar API cannot pick an arbitrary transcript.
       sourceThreadId: request?.threadId,
       nextRunAt,
+      pinnedInterval: intervalPlan(clean.schedule, rule),
       createdAt: at,
       updatedAt: at,
     };
@@ -656,9 +669,9 @@ export class RoutineManager {
     const scheduleChanged = JSON.stringify(clean.schedule) !== JSON.stringify(routine.schedule);
     const enabledChanged = clean.enabled !== routine.enabled;
     if (enabledChanged && clean.enabled && clean.schedule.type === "once" && clean.schedule.at <= now) throw new RoutineScheduleError("Its time has passed. Edit it to pick a new time.");
-    const nextRunAt = !clean.enabled ? null : scheduleChanged || enabledChanged
-      ? this.initialOccurrence(clean.schedule, now)
-      : routine.nextRunAt;
+    const replan = scheduleChanged || enabledChanged;
+    const rule = clean.enabled && replan ? this.options.dueRule?.() : undefined;
+    const nextRunAt = !clean.enabled ? null : replan ? initialDue(clean.schedule, now, rule) : routine.nextRunAt;
     if (clean.schedule.type === "interval" && clean.enabled && nextRunAt === null) {
       throw new Error("This interval has no future runs. Choose a later end date or turn it off.");
     }
@@ -670,6 +683,7 @@ export class RoutineManager {
       Object.assign(routine, clean, {
         resultsThreadId: destination.resultsThreadId,
         nextRunAt,
+        pinnedInterval: replan ? intervalPlan(clean.schedule, rule) : routine.pinnedInterval,
         // updatedAt doubles as the confirmation cards' optimistic revision: keep it monotonic within one ms.
         updatedAt: Math.max(now, routine.updatedAt + 1),
       });
@@ -785,39 +799,20 @@ export class RoutineManager {
   }
 
   webhookRunReceipt(webhookId: string, deliveryId: string): { id: string } | null {
-    const receipt = this.webhookRunReceipts.find((candidate) =>
-      candidate.webhookId === webhookId && candidate.deliveryId === deliveryId &&
-      candidate.acceptedAt >= this.now() - EVENT_RETRY_WINDOW_MS);
-    if (receipt) return { id: receipt.runId };
-    const active = this.runs.find((run) => run.webhookId === webhookId && run.deliveryId === deliveryId &&
-      ["queued", "running", "waiting"].includes(run.status));
-    return active ? { id: active.id } : null;
+    return eventReceipt(this.webhookRunReceipts, this.runs, webhookId, deliveryId, this.now());
   }
 
-  enqueueWebhook(input: {
-    webhookId: string; webhookName: string; prompt: string; botId: string; runOn: RoutineRunOn; deliveryId: string; receivedAt: number;
-    eventSource?: "app" | "wait"; sameConversation?: boolean;
-    /** Where the run reports, instead of the event's own results chat. */
-    resultsThreadId?: string;
-  }, reservedId?: string): { id: string } {
+  enqueueWebhook(input: TriggerInput, reservedId?: string, source?: TriggerSource): { id: string } {
     this.assertWritable();
-    if (reservedId && input.eventSource !== "wait") throw new Error("Only internal waits reserve a run");
-    if (reservedId) {
-      const existing = this.runs.find(run => run.id === reservedId);
-      if (existing) {
-        if (existing.eventSource !== "wait" || existing.deliveryId !== input.deliveryId || existing.botId !== input.botId ||
-            existing.webhookId !== input.webhookId || existing.resultsThreadId !== input.resultsThreadId ||
-            existing.prompt !== input.prompt) throw new Error("等待收据与原任务不一致");
-        return { id: reservedId };
-      }
-    }
-    const existing = this.webhookRunReceipt(input.webhookId, input.deliveryId);
+    const existing = (reservedId && reservedWait(this.runs, input, reservedId)) || this.webhookRunReceipt(input.webhookId, input.deliveryId);
     if (existing) return existing;
     if (this.options.botState(input.botId) === "missing") {
       throw Object.assign(new Error("The assigned MAUS no longer exists"), { status: 410 });
     }
+    const app = input.eventSource === "app" ? source : undefined;
     const run: RoutineRun = {
-      id: reservedId ?? randomUUID(), routineId: input.webhookId, routineName: input.webhookName, prompt: input.prompt, target: "bot",
+      id: reservedId ?? randomUUID(), routineId: input.webhookId, routineName: input.webhookName, target: "bot",
+      prompt: eventContent(input.prompt, input.webhookId, input.deliveryId, app), ...(app && { sourceVersion: app.version }),
       botId: input.botId, runOn: input.runOn, scheduledFor: input.receivedAt, status: "queued", manual: false,
       triggerSource: "webhook", webhookId: input.webhookId, deliveryId: input.deliveryId, attachments: [], createdAt: this.now(),
       resultsThreadId: input.resultsThreadId ?? this.options.eventResultsThread?.(input), ...(input.eventSource ? { eventSource: input.eventSource } : {}), ...(input.sameConversation ? { sameConversation: true } : {}),
@@ -828,15 +823,18 @@ export class RoutineManager {
 
   /** Adds an outside event to its trigger's run that has not started yet, so a burst becomes one run. Null when there
    *  is no such run with the same conversation setting, or `merge` declines (the run is full). */
-  mergeIntoQueuedRun(webhookId: string, deliveryId: string, sameConversation: boolean, merge: (prompt: string) => string | null): { id: string } | null {
+  mergeIntoQueuedRun(webhookId: string, deliveryId: string, sameConversation: boolean, merge: (prompt: string) => string | null, source?: TriggerSource): { id: string } | null {
     this.assertWritable();
     const existing = this.webhookRunReceipt(webhookId, deliveryId);
     if (existing) return existing;
-    const run = this.runs.findLast((candidate) => candidate.webhookId === webhookId && candidate.status === "queued" && !candidate.threadId && (candidate.sameConversation === true) === sameConversation);
+    const run = this.runs.findLast(candidate => candidate.webhookId === webhookId && candidate.eventSource !== "wait" &&
+      candidate.status === "queued" && !candidate.threadId && (candidate.sameConversation === true) === sameConversation);
+    if (run?.sourceVersion !== source?.version) return null;
     const merged = run?.prompt === undefined ? null : merge(run.prompt);
     if (!run || merged === null) return null;
     const before = run.prompt;
-    this.commitEvent(run, deliveryId, () => { run.prompt = merged; }, () => { run.prompt = before; });
+    const prompt = eventContent(merged, webhookId, deliveryId, source);
+    this.commitEvent(run, deliveryId, () => { run.prompt = prompt; }, () => { run.prompt = before; });
     return { id: run.id };
   }
 
@@ -952,9 +950,11 @@ export class RoutineManager {
     const moved = this.routines.filter((routine) => {
       const local = routine.schedule.type === "daily" || (routine.schedule.type === "interval" && intervalHasRestrictions(routine.schedule));
       if (!routine.enabled || routine.nextRunAt == null || !local) return false;
-      const next = nextOccurrence(routine.schedule, now);
+      const rule = this.options.dueRule?.();
+      const next = nextDue(routine.schedule, now, rule);
       if (next === routine.nextRunAt) return false;
       routine.nextRunAt = next;
+      routine.pinnedInterval = intervalPlan(routine.schedule, rule);
       return true;
     });
     if (moved.length) this.saveLater();
@@ -985,7 +985,12 @@ export class RoutineManager {
     const after = holdCauses(causes);
     if (this.unreadable || after.join() === this.holds.join()) return [];
     let held: AppliedHolds<Routine, RoutineRun> | undefined;
-    this.commitMutation(() => { held = applyHolds(this.routines, this.runs, this.holds, after, this.now(), (schedule, now) => this.initialOccurrence(schedule, now)); this.holds = after; });
+    this.commitMutation(() => {
+      const rule = this.options.dueRule?.();
+      held = applyHolds(this.routines, this.runs, this.holds, after, this.now(), (schedule, now) => initialDue(schedule, now, rule));
+      for (const routine of held.resumed) routine.pinnedInterval = intervalPlan(routine.schedule, rule);
+      this.holds = after;
+    });
     for (const run of held!.cancelled) this.emitRun(run);
     for (const routine of [...held!.paused, ...held!.resumed]) this.emitRoutine(routine);
     return held!.paused.length ? held!.began : [];
@@ -1115,7 +1120,8 @@ export class RoutineManager {
       // An unanswered wait gives way to its routine's next occurrence, which would otherwise be skipped behind it.
       for (const routine of this.routines.filter(isDue)) {
         if (routine.checks || runsOnce(routine.schedule) || now - routine.nextRunAt! > CATCH_UP_MS) continue;
-        const stale = this.runs.filter((run) => run.routineId === routine.id && supersededBy(routine.nextRunAt!, run, this.options.handedOffWorkLive));
+        const stale = this.runs.filter((run) => run.routineId === routine.id && run.eventSource !== "wait" && supersededBy(routine.nextRunAt!, run, this.options.handedOffWorkLive));
+        if (stale.length && alreadyScheduled(routine, scheduledTime(routine, now, CATCH_UP_MS), this.runs)) continue;
         for (const run of stale) await this.cancelRun(run.id, ROUTINE_SUPERSEDED);
       }
       const dueRoutines = this.routines.filter(isDue);
@@ -1132,18 +1138,21 @@ export class RoutineManager {
               delete routine.wakeAt;
               continue;
             }
-            const pendingAt = routine.nextRunAt!;
-            const late = now - pendingAt;
-            const scheduledFor = routine.schedule.type === "interval" && late <= CATCH_UP_MS
-              ? latestIntervalOccurrence(routine.schedule, now) ?? pendingAt
-              : pendingAt;
-            const once = runsOnce(routine.schedule), blocker = once ? undefined : blockingRun(this.runs, routine.id), spaced = once ? null : noStartSpacing(routine, this.runs);
-            const scheduledQueued = this.runs.some(run => run.routineId === routine.id && run.status === "queued" &&
-              (run.triggerSource ?? (run.manual ? "manual" : "schedule")) === "schedule");
-            const skipFor = blocker && !(routine.overlap === "queue" && !scheduledQueued) ? { behind: blocker.run.id, why: blocker.why, waitingSince: blocker.waitingSince }
-              : spaced && spaced.until > now ? { behind: `no-start:${spaced.last.id}`, why: "routines.server.part.computerNoStart" as const } : undefined;
-            if (!skipFor) {
+            const late = now - routine.nextRunAt!;
+            const scheduledFor = scheduledTime(routine, now, CATCH_UP_MS);
+            if (alreadyScheduled(routine, scheduledFor, this.runs)) {
+              this.advancePastOccurrence(routine, now, scheduledFor);
+              continue;
+            }
+            routine.lastOccurrenceId = occurrenceId(routine.id, scheduledFor);
+            const makeRun = () => {
               const run = this.newRun(routine, scheduledFor, false, allocations);
+              run.occurrence = captureOccurrence(routine, scheduledFor);
+              return run;
+            };
+            const skipFor = skipCause(routine, this.runs, now);
+            if (!skipFor) {
+              const run = makeRun();
               // A reset is a state, not a moment: it still holds however late the computer wakes.
               if (late > CATCH_UP_MS && routine.schedule.type !== "limit_reset") {
                 run.status = "missed";
@@ -1152,7 +1161,7 @@ export class RoutineManager {
               }
               scheduledRuns.push(run);
             } else {
-              const skip = recordSkip(this.runs, () => this.newRun(routine, scheduledFor, false, allocations), skipFor, scheduledFor, now);
+              const skip = recordSkip(this.runs, makeRun, skipFor, scheduledFor, now);
               (skip.tell ? scheduledRuns : countedSkips).push(skip.row);
               routine.skippedRuns = Math.min(Number.MAX_SAFE_INTEGER, (routine.skippedRuns ?? 0) + 1);
               routine.lastSkippedAt = scheduledFor;
@@ -1182,25 +1191,19 @@ export class RoutineManager {
         const definition = triggerSource === "schedule"
           ? this.routines.find((routine) => routine.id === run.routineId)
           : undefined;
-        if (definition?.schedule.type === "interval") {
-          const latest = latestIntervalOccurrence(definition.schedule, now);
-          if (latest !== null && latest > run.scheduledFor) {
-            run.scheduledFor = latest;
+        if (triggerSource === "schedule") {
+          const dispatch = intervalDispatch(run, definition, now);
+          if (dispatch.scheduledFor !== run.scheduledFor) {
+            run.scheduledFor = dispatch.scheduledFor;
             this.saveLater();
             this.emitRun(run);
           }
-          const requiresCurrentDayOccurrence =
-            definition.schedule.weekdays !== undefined || definition.schedule.window !== undefined;
-          const mayDispatch = intervalAllowsOccurrence(definition.schedule, now) &&
-            (!requiresCurrentDayOccurrence || (latest !== null && isSameLocalDay(latest, now)));
-          if (!mayDispatch) {
-            if (nextOccurrence(definition.schedule, now) === null) {
-              this.failRun(run, "The routine ended before this scheduled run could start", "missed");
-            }
+          if (!dispatch.ready) {
+            if (dispatch.ended) this.failRun(run, "The routine ended before this scheduled run could start", "missed");
             continue;
           }
         }
-        const checked = triggerSource === "webhook" || run.checkKey ? undefined : this.routines.find((routine) => routine.id === run.routineId && routine.checks);
+        const checked = triggerSource === "webhook" || run.checkKey || run.occurrence ? undefined : this.routines.find((routine) => routine.id === run.routineId && routine.checks);
         if (checked) {
           this.runChecks(checked.id, checkHold(this.runs, checked.id, now, run.id), run.id).catch((error) => console.error(`routines: the checks of ${checked.id} failed`, error));
           continue;
@@ -1496,13 +1499,11 @@ export class RoutineManager {
 
   private advancePastOccurrence(routine: Routine, now: number, occurrence: number) {
     if (routine.schedule.type === "limit_reset" && routine.schedule.repeat === "every_reset") routine.schedule = this.timedSchedule(routine.schedule, routine.id, occurrence);
-    routine.nextRunAt =
-      runsOnce(routine.schedule) ? null : nextOccurrence(routine.schedule, Math.max(now, occurrence));
-    // Not a definition edit: bumping updatedAt here would stale a pending confirmation card.
-    if (runsOnce(routine.schedule)) {
-      routine.enabled = false;
-      routine.updatedAt = Math.max(now, routine.updatedAt + 1);
-    } else if (routine.schedule.type === "interval" && routine.nextRunAt === null) {
+    const once = runsOnce(routine.schedule);
+    const rule = once ? undefined : this.options.dueRule?.();
+    routine.nextRunAt = once ? null : nextDue(routine.schedule, Math.max(now, occurrence), rule);
+    routine.pinnedInterval = intervalPlan(routine.schedule, rule);
+    if (once || (routine.schedule.type === "interval" && routine.nextRunAt === null)) {
       routine.enabled = false;
       routine.updatedAt = Math.max(now, routine.updatedAt + 1);
     }
@@ -1520,12 +1521,6 @@ export class RoutineManager {
     return target === "room-goal"
       ? "The assigned room or coordinator no longer exists"
       : "The assigned bot no longer exists";
-  }
-
-  private initialOccurrence(schedule: RoutineSchedule, now: number): number | null {
-    // The original time, not max(at, now): tick() decides fire vs missed from it.
-    if (schedule.type === "once" || schedule.type === "limit_reset") return schedule.at;
-    return nextOccurrence(schedule, now);
   }
 
   private newRun(

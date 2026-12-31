@@ -13,7 +13,6 @@ export function followBottomGrowth(scroller: BottomFollowScroller, following: bo
   return true;
 }
 
-/** Calls `onResize` whenever the transcript's content changes size: a reply growing inside its last row included. */
 export function useBottomFollowResize(
   scrollRef: RefObject<HTMLElement | null>,
   transcriptRef: RefObject<HTMLElement | null>,
@@ -26,7 +25,8 @@ export function useBottomFollowResize(
     if (!scroller || !transcript || observeKey === null) return;
 
     const observer = new ResizeObserver(onResize);
-    observer.observe(transcript);
+    observer.observe(scroller);
+    observer.observe(transcript, { box: "border-box" });
     return () => observer.disconnect();
   }, [observeKey, onResize, scrollRef, transcriptRef]);
 }

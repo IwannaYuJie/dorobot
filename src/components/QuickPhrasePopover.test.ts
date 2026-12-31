@@ -127,6 +127,22 @@ describe("QuickPhrasePopover UI", () => {
     vi.clearAllMocks();
   });
 
+  it.each(["extension_disabled", "extension_unavailable"])("closes on %s and reads the same phrases after restore", async code => {
+    const onInsert = vi.fn();
+    await act(async () => root.render(createElement(QuickPhrasePopover, { onInsert })));
+    const trigger = host.querySelector<HTMLButtonElement>('[data-testid="quick-phrases-trigger"]')!;
+    await act(async () => trigger.click());
+    fixture.apiMock.mockRejectedValueOnce(Object.assign(new Error("Unavailable"), { status: 503, body: { code } }));
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(trigger.disabled).toBe(true);
+    expect(document.querySelector('[data-testid="quick-phrases-popover"]')).toBeNull();
+    expect(onInsert).not.toHaveBeenCalled();
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(trigger.disabled).toBe(false);
+    await act(async () => trigger.click());
+    expect(document.querySelector('[data-testid="quick-phrase-item-qp-1"]')?.textContent).toContain("问候");
+  });
+
   it("opens popover, searches, inserts phrase, and stays open on Escape during IME composition", async () => {
     const onInsert = vi.fn();
     await act(async () => {

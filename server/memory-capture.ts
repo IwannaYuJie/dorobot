@@ -1,6 +1,7 @@
 // With Learn from group chats on, a member bot's room turns are read too: the person's
 // lines as the person's, other people's and other bots' under narrower
 // rules (the background review Hermes Agent runs in group threads, MIT).
+import { RetiredTurnRegistry } from "./turn-dispatch-guard.ts";
 import { factIdentity, foldForMatch, isMemoryDate, notebookIdentities } from "./memory-entries.ts";
 
 export type CandidateKind = "preference" | "fact" | "decision" | "outcome";
@@ -260,6 +261,7 @@ interface BufferOptions {
 
 export class CaptureBuffer {
   private readonly pending = new Map<string, { botId: string; threadId: string; turns: CaptureTurn[]; timer: ReturnType<typeof setTimeout> | null; due: number }>();
+  private submitted = new RetiredTurnRegistry();
   private readonly opts: BufferOptions;
   // no parameter properties: Node runs this file in strip-only mode
   constructor(opts: BufferOptions) {
@@ -267,6 +269,11 @@ export class CaptureBuffer {
   }
 
   add(botId: string, threadId: string, turn: CaptureTurn): void {
+    if (turn.turnId) {
+      const id = JSON.stringify([botId, threadId, turn.turnId]);
+      if (this.submitted.has(id)) return;
+      this.submitted.retire(id);
+    }
     const key = `${botId}\n${threadId}`;
     const entry = this.pending.get(key) ?? { botId, threadId, turns: [], timer: null, due: 0 };
     entry.turns.push(turn);
@@ -316,6 +323,7 @@ export class CaptureBuffer {
   }
 
   drain(): CaptureBatch[] {
+    this.submitted = new RetiredTurnRegistry();
     const batches: CaptureBatch[] = [];
     for (const [key, entry] of Array.from(this.pending.entries())) {
       if (entry.timer) clearTimeout(entry.timer);

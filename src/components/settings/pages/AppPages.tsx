@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { Plus } from "lucide-react";
 import { productName } from "@/lib/brand";
 import { t } from "@/lib/i18n";
 import { useStore } from "@/state/store";
+import { ExtensionsPanel } from "./ExtensionsPanel";
 import { AboutDialog } from "../../AboutDialog";
 import { SelfUpdateSettings } from "../../SelfUpdateSettings";
 import { ClassicLayoutRow, ChatWidthRow, FontRow, SidebarToolsLayoutRow } from "../../AppearanceSelectRows";
@@ -25,10 +26,13 @@ import { TalkShortcutRow } from "../../TalkShortcutRow";
 import { useSkinChoice, ThemeRow } from "../../ThemeRow";
 import { WindowFrameRow } from "../../WindowFrameRow";
 import { resolveSkin, SKINS } from "@/lib/skins";
+import { activeLocale } from "@/lib/i18n";
+import { selectThemePackage, useThemePackages } from "@/shell/theme-package";
 import { useSettingsShell } from "../settings-shell";
 import { PlaceBadge } from "../SettingsNav";
 import { InertRow } from "../inert";
 import { useOtherPlaces } from "../settings-context";
+import { appearanceLookEntries, SETTINGS_INDEX, type SettingsIndexEntry } from "../settings-index";
 
 /** A row this page can't change because it lives on This computer: not on the app's own home page (main's home:page). */
 const elsewhere = (bridge: unknown, ctx: { desktop: boolean; here: boolean; home: boolean; client: boolean }) => ctx.desktop && !ctx.client && !ctx.here && !ctx.home && !bridge;
@@ -40,6 +44,7 @@ export function AppPage() {
   const desk = ctx.desktop && !ctx.client;
   return <>
     <SelfUpdateSettings />
+    {ctx.admin && !ctx.client && <ExtensionsPanel />}
     {/* Simple keeps language and notifications here, since General is an Advanced page. */}
     {!ctx.advanced && (
       <SettingsGroup label={t("settings.app.languageNotifications")} block="typing">
@@ -120,27 +125,94 @@ export function GeneralPage() {
   </>;
 }
 
-function ThemePickerRow({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+function ThemePickerRow({ open, onToggle, title }: { open: boolean; onToggle: () => void; title?: string }) {
   const choice = useSkinChoice();
   const current = SKINS.find((skin) => skin.id === resolveSkin(choice))?.name;
   return (
-    <SettingRow title={t("settings.theme.title")} subtitle={choice === "system" ? t("settings.simple.themes.followHint") : current}>
+    <SettingRow title={title ?? t("settings.theme.title")} subtitle={choice === "system" ? t("settings.simple.themes.followHint") : current}>
       <button type="button" className="ui-button" aria-expanded={open} data-settings-themes="" onClick={onToggle}>{t(open ? "settings.appearance.hideThemes" : "settings.simple.themes.browse")}</button>
     </SettingRow>
   );
 }
 
-export function AppearancePage() {
+function ThemePackageRows() {
+  const { ctx } = useSettingsShell();
+  const { packages, state } = useThemePackages({
+    mode: ctx.advanced ? "advanced" : "simple",
+    surface: ctx.client ? "paired" : ctx.desktop ? "desktop" : "web",
+  });
+  if (packages.length === 0) return null;
+  const zh = activeLocale().startsWith("zh");
+  return (
+    <>
+      {packages.map((pkg) => {
+        const active = state.appliedId === pkg.id;
+        const hasError = state.selectedId === pkg.id && Boolean(state.error);
+        const label = pkg.id === "reading-look" ? (zh ? "阅读外观" : "Reading look") : pkg.id;
+        const subtitle = hasError
+          ? state.error!
+          : active
+            ? (zh ? `已启用 · v${pkg.version}` : `Active · v${pkg.version}`)
+            : (zh ? `独立外观包 · v${pkg.version}` : `Standalone look package · v${pkg.version}`);
+        return (
+          <SettingRow key={pkg.id} title={label} subtitle={subtitle}>
+            <button
+              type="button"
+              className={active ? "ui-button ui-button-primary" : "ui-button"}
+              aria-pressed={active}
+              data-theme-package-toggle={pkg.id}
+              data-theme-package-version={pkg.version}
+              data-theme-package-error={hasError ? state.error! : undefined}
+              disabled={state.loading}
+              onClick={() => void selectThemePackage(active ? null : pkg.id)}
+            >
+              {active ? (zh ? "停用" : "Disable") : (zh ? "启用" : "Enable")}
+            </button>
+          </SettingRow>
+        );
+      })}
+    </>
+  );
+}
+
+export function AppearancePage({ lookEntries }: { lookEntries?: readonly SettingsIndexEntry[] } = {}) {
   const { ctx, place, go, anchor } = useSettingsShell();
   const [themes, setThemes] = useState(anchor === "themes");
+  const resolvedLookEntries = appearanceLookEntries(lookEntries ?? SETTINGS_INDEX);
+  const lookBlock = resolvedLookEntries[0]?.anchor ?? "look";
+  const lookTitleKey = resolvedLookEntries[0]?.sectionKey ?? "settings.appearance.look";
   return <>
-    <SettingsGroup label={t("settings.appearance.look")} block="look">
+    <SettingsGroup label={t(lookTitleKey)} block={lookBlock}>
       <SettingsRows>
-        <ThemeRow simple />
-        <ClassicLayoutRow />
-        <ThemePickerRow open={themes} onToggle={() => setThemes((open) => !open)} />
-        {themes && <div data-settings-block="themes" className="p-4"><SkinPicker /></div>}
-        <ColorUserBubblesRow simple />
+        {resolvedLookEntries.map((entry) => {
+          switch (entry.id) {
+            case "light-dark":
+              return (
+                <Fragment key={entry.id}>
+                  <div data-settings-item={entry.id} className="contents">
+                    <ThemeRow simple title={t(entry.labelKey)} />
+                  </div>
+                  <ClassicLayoutRow />
+                </Fragment>
+              );
+            case "theme":
+              return (
+                <Fragment key={entry.id}>
+                  <div data-settings-item={entry.id} className="contents">
+                    <ThemePickerRow title={t(entry.labelKey)} open={themes} onToggle={() => setThemes((open) => !open)} />
+                  </div>
+                  {themes && <div data-settings-block="themes" className="p-4"><SkinPicker /></div>}
+                </Fragment>
+              );
+            case "bubbles":
+              return (
+                <div key={entry.id} data-settings-item={entry.id} className="contents">
+                  <ColorUserBubblesRow simple title={t(entry.labelKey)} />
+                </div>
+              );
+          }
+        })}
+        <ThemePackageRows />
         {!ctx.client && <SettingsLinkRow title={t("placeLook.sidebarColor")} value={place.name} badge={<PlaceBadge place={place} size={14} />} onClick={() => go("overview", "sidebar")} data={{ "data-settings-door": "sidebar-color" }} />}
       </SettingsRows>
     </SettingsGroup>

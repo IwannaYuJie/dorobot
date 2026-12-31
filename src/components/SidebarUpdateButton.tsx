@@ -1,6 +1,6 @@
 import { ArrowUpCircle } from "lucide-react";
 
-import { appVersion } from "@/lib/app-links";
+import { displayVersion } from "@/lib/app-links";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { useSelfUpdate } from "@/lib/self-update";
@@ -12,10 +12,10 @@ export function SidebarUpdateButton({ iconOnly = false, className }: { iconOnly?
   const { dispatch } = useStore();
   const { status } = useSelfUpdate();
 
-  const version = status?.currentVersion || appVersion();
+  const version = displayVersion(status?.currentVersion);
   if (!status || status.mode === "disabled") {
     return iconOnly ? null : (
-      <span className={cn("truncate rounded-lg px-2 py-1 font-mono text-[12px] leading-4 text-ink-tertiary", className)}>
+      <span data-sidebar-version="" className={cn("block min-w-0 whitespace-normal text-balance rounded-lg px-2 py-1 font-mono text-[12px] leading-4 text-ink-tertiary", className)}>
         v{version}
       </span>
     );
@@ -67,7 +67,7 @@ export function SidebarUpdateButton({ iconOnly = false, className }: { iconOnly?
       )}
     >
       <span className="flex min-w-0 items-center gap-1.5">
-        <span className="truncate font-mono text-[12px] leading-4 text-ink-tertiary">v{version}</span>
+        <span data-sidebar-version="" className="whitespace-normal text-balance text-start font-mono text-[12px] leading-4 text-ink-tertiary">v{version}</span>
       </span>
       {active ? (
         <span className="flex shrink-0 items-center gap-1 text-[12px] font-medium leading-4 text-accent">

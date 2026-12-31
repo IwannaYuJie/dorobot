@@ -71,6 +71,7 @@ export default defineConfig({
     },
   ],
   build: {
+    manifest: true,
     rollupOptions: { input: { index: page("./index.html"), rail: page("./rail.html") } },
   },
   define: {

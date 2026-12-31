@@ -17,12 +17,12 @@
     exit 1
   fi
 
-  base=https://github.com/IwannaYuJie/dorobot/releases/download/v1.0.5
+  base=https://github.com/IwannaYuJie/dorobot/releases/download/v1.4.5
   file="dorobot-$os-$arch.tar.gz"
   dest=${DOROBOT_INSTALL_DIR:-"$HOME/.local/share/dorobot"}
   tmp=$(mktemp -d)
   trap 'rm -rf -- "$tmp"' EXIT
-  echo "Downloading DoroBot 1.0.5 - $file"
+  echo "Downloading DoroBot 1.4.5 - $file"
   curl -fsSL --retry 2 "$base/SHA256SUMS.txt" -o "$tmp/SHA256SUMS.txt"
   curl -fsSL --retry 2 "$base/$file" -o "$tmp/$file"
   expected=$(awk -v name="$file" '$2 == name {print $1}' "$tmp/SHA256SUMS.txt")

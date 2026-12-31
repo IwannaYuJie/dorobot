@@ -11,6 +11,7 @@ import { githubSkillOriginSchema, skillFolderDigest, skillFolderRecordSchema, wr
 import { entryExistsWithoutFollowing } from "./skill-storage.ts";
 import type { GitHubSkillOrigin } from "../shared/skill-import.ts";
 import { isSkillName, parseSkillMd, SKILL_FILE_MAX_BYTES } from "../shared/skill-md.ts";
+import type { SkillPart } from "../shared/plugin-api/context.ts";
 import type { SkillPackageStamp } from "./skills.ts";
 
 export function skillsLibraryEnabled(cfg: AppConfig): boolean {
@@ -156,6 +157,17 @@ export function renderSkillInstructions(
     }
     return `\n\n<${tag} id=${JSON.stringify(manifest.id)} version=${JSON.stringify(manifest.version)}${includeRoot ? ` root=${JSON.stringify(root)}` : ""}>\n${body}\n</${tag}>`;
   }).join("");
+}
+
+export function snapshotSkillInstructions(
+  selected: readonly BundledSkill[],
+  options?: Parameters<typeof renderSkillInstructions>[1],
+): readonly SkillPart[] {
+  return Object.freeze(selected.map(skill => Object.freeze({
+    id: "skill-instructions" as const, label: "Skill instructions",
+    skillId: skill.manifest.id, version: skill.manifest.version,
+    text: renderSkillInstructions([skill], options),
+  })));
 }
 
 export type LibraryReviewState = "approved" | "disabled";

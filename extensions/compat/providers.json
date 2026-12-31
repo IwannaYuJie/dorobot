@@ -1,0 +1,182 @@
+[
+  {
+    "driverKind": "openai-compat",
+    "adapter": "openai-compat",
+    "apiKeyEnv": "OPENAI_COMPAT_API_KEY",
+    "displayName": "Other (OpenAI-compatible)",
+    "access": "api",
+    "install": {
+      "docsUrl": "https://openrouter.ai/keys",
+      "settings": "connections",
+      "signInCommand": "Save an OpenAI-compatible API key in Settings → API keys, or set OPENAI_COMPAT_API_KEY on the server."
+    },
+    "models": {
+      "default": "meta-llama/llama-3.3-70b-instruct",
+      "options": [
+        { "id": "meta-llama/llama-3.3-70b-instruct", "label": "Llama 3.3 70B (OpenRouter)", "custom": true },
+        { "id": "llama-3.3-70b-versatile", "label": "Llama 3.3 70B (Groq)", "custom": true }
+      ]
+    }
+  },
+  {
+    "driverKind": "grok",
+    "adapter": "grok",
+    "apiKeyEnv": "XAI_API_KEY",
+    "customKeyEnv": true,
+    "displayName": "Grok (API)",
+    "models": {
+      "default": "grok-4.7",
+      "options": [
+        { "id": "grok-4.7", "label": "Grok 4.7", "contextWindow": 500000 },
+        { "id": "grok-4", "label": "Grok 4" },
+        { "id": "grok-4-fast", "label": "Grok 4 Fast" },
+        { "id": "grok-3-mini", "label": "Grok 3 Mini" }
+      ]
+    }
+  },
+  {
+    "driverKind": "mistral",
+    "adapter": "mistral",
+    "apiKeyEnv": "MISTRAL_API_KEY",
+    "displayName": "Mistral (API)",
+    "access": "api",
+    "install": {
+      "docsUrl": "https://console.mistral.ai/api-keys",
+      "settings": "connections",
+      "signInCommand": "Save a Mistral API key in Settings → API keys, or set MISTRAL_API_KEY on the server."
+    },
+    "models": {
+      "default": "mistral-large-latest",
+      "options": [
+        { "id": "mistral-large-latest", "label": "Mistral Large (latest)" },
+        { "id": "mistral-small-latest", "label": "Mistral Small (latest)" }
+      ]
+    }
+  },
+  {
+    "driverKind": "cerebras",
+    "adapter": "cerebras",
+    "apiKeyEnv": "CEREBRAS_API_KEY",
+    "displayName": "Cerebras (API)",
+    "access": "api",
+    "install": {
+      "docsUrl": "https://cloud.cerebras.ai/",
+      "settings": "connections",
+      "signInCommand": "Save a Cerebras API key in Settings → API keys, or set CEREBRAS_API_KEY on the server."
+    },
+    "models": {
+      "default": "gpt-oss-120b",
+      "options": [
+        { "id": "gpt-oss-120b", "label": "GPT OSS 120B", "contextWindow": 65536 },
+        { "id": "qwen-3.8-27b", "label": "Qwen3.8 27B", "contextWindow": 65536 }
+      ]
+    }
+  },
+  {
+    "driverKind": "groq",
+    "adapter": "groq",
+    "apiKeyEnv": "GROQ_API_KEY",
+    "keyOrigin": "https://api.groq.com/openai/v1",
+    "displayName": "Groq (API)",
+    "access": "api",
+    "install": {
+      "docsUrl": "https://console.groq.com/docs/overview",
+      "settings": "connections",
+      "signInCommand": "Save a Groq API key in Settings → API keys, or set GROQ_API_KEY on the server."
+    },
+    "models": {
+      "default": "openai/gpt-oss-120b",
+      "options": [
+        { "id": "openai/gpt-oss-120b", "label": "GPT OSS 120B", "contextWindow": 131072 },
+        { "id": "openai/gpt-oss-20b", "label": "GPT OSS 20B", "contextWindow": 131072 }
+      ]
+    }
+  },
+  {
+    "driverKind": "greenference",
+    "adapter": "greenference",
+    "apiKeyEnv": "GREENFERENCE_API_KEY",
+    "keyOrigin": "https://llm.eu.greenference.com/v1",
+    "displayName": "Greenference (API)",
+    "access": "api",
+    "install": {
+      "docsUrl": "https://greenference.com/docs",
+      "settings": "connections",
+      "signInCommand": "Save a Greenference API key in Settings → API keys, or set GREENFERENCE_API_KEY on the server."
+    },
+    "models": {
+      "default": "greenference/glm-5.3-flash",
+      "options": [
+        { "id": "greenference/glm-5.3-flash", "label": "GLM 5.3 Flash", "contextWindow": 1048576 },
+        { "id": "greenference/qwen3.6-27b", "label": "Qwen3.6 27B", "contextWindow": 262144 },
+        { "id": "greenference/gemma-4-31b-it", "label": "Gemma 4 31B", "contextWindow": 262144 },
+        { "id": "greenference/glm-4.7-flash", "label": "GLM 4.7 Flash", "contextWindow": 131072 },
+        { "id": "greenference/qwen3-14b", "label": "Qwen3 14B", "contextWindow": 41000 }
+      ]
+    }
+  },
+  {
+    "driverKind": "modelgo",
+    "adapter": "modelgo",
+    "apiKeyEnv": "MODELGO_API_KEY",
+    "keyOrigin": "https://api.modelgo.ai/v1",
+    "displayName": "ModelGo (API)",
+    "access": "api",
+    "install": {
+      "docsUrl": "https://modelgo.ai/?utm_source=openmausbot&utm_medium=sponsorship&utm_content=app&campaign_id=openmausbot&ad_group_id=app",
+      "settings": "connections",
+      "signInCommand": "Save a ModelGo API key in Settings → API keys, or set MODELGO_API_KEY on the server."
+    },
+    "models": {
+      "default": "",
+      "options": []
+    }
+  },
+  {
+    "driverKind": "meta",
+    "adapter": "meta",
+    "apiKeyEnv": "META_API_KEY",
+    "keyOrigin": "https://api.meta.ai/v1",
+    "displayName": "Meta Muse (API)",
+    "access": "api",
+    "install": {
+      "docsUrl": "https://dev.meta.ai/docs/authentication",
+      "settings": "connections",
+      "signInCommand": "Save a Meta Model API key in Settings → API keys, or set META_API_KEY on the server."
+    },
+    "models": {
+      "default": "muse-wonder-1.0",
+      "options": [
+        { "id": "muse-wonder-1.0", "label": "Muse Wonder 1.0", "contextWindow": 1048576 },
+        { "id": "muse-spark-1.3", "label": "Muse Spark 1.3", "contextWindow": 1048576 },
+        { "id": "muse-spark-1.3-contributor", "label": "Muse Spark 1.3 Contributor", "contextWindow": 1048576 }
+      ]
+    }
+  },
+  {
+    "driverKind": "minimax",
+    "adapter": "minimax",
+    "apiKeyEnv": "MINIMAX_API_KEY",
+    "urlEnv": "MINIMAX_BASE_URL",
+    "displayName": "MiniMax (API)",
+    "access": "custom",
+    "install": {
+      "docsUrl": "https://platform.minimax.io/docs/token-plan/minimax-cli",
+      "command": {
+        "darwin": "npm install -g mmx-cli",
+        "linux": "npm install -g mmx-cli",
+        "win32": "npm install -g mmx-cli"
+      },
+      "signInCommand": "mmx auth login --api-key YOUR_MINIMAX_API_KEY",
+      "needsNode": true
+    },
+    "models": {
+      "default": "MiniMax-M3",
+      "options": [
+        { "id": "MiniMax-M3", "label": "MiniMax M3", "contextWindow": 1000000, "custom": true },
+        { "id": "MiniMax-M2.7", "label": "MiniMax M2.7", "contextWindow": 204800, "custom": true },
+        { "id": "MiniMax-M2.7-highspeed", "label": "MiniMax M2.7 Highspeed", "contextWindow": 204800, "custom": true }
+      ]
+    }
+  }
+]

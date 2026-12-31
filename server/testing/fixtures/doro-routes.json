@@ -1,0 +1,277 @@
+{
+  "static": {
+    "method": "GET",
+    "path": "/",
+    "stages": [],
+    "handler": "static-files.ts",
+    "origin": "https://fixture.invalid",
+    "status": 200,
+    "headers": {
+      "content-type": "text/html",
+      "cache-control": "no-store, no-cache, must-revalidate",
+      "x-frame-options": "DENY",
+      "content-security-policy": "frame-ancestors 'none'",
+      "referrer-policy": "no-referrer"
+    },
+    "body": "<title>Route fixture</title>"
+  },
+  "environment": {
+    "method": "GET",
+    "path": "/.well-known/openmausbot/environment",
+    "stages": [],
+    "handler": "index.ts#environmentDescriptor",
+    "origin": "https://fixture.invalid",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "environmentId": "12345678-1234-4234-8234-123456789abc",
+      "label": "Route fixture",
+      "platform": "linux",
+      "version": "1.3.0",
+      "capabilities": {
+        "remoteSessions": true,
+        "move": 1,
+        "selfUpdate": "operator",
+        "install": "source",
+        "emailSignIn": false,
+        "jobs": true
+      }
+    }
+  },
+  "identity": {
+    "method": "GET",
+    "path": "/api/quick-phrases",
+    "stages": [],
+    "handler": "index.ts#gate.status",
+    "origin": "https://fixture.invalid",
+    "status": 403,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "error": "forbidden: cross-origin request"
+    }
+  },
+  "busy": {
+    "method": "GET",
+    "path": "/api/internal/busy-bots",
+    "stages": [],
+    "handler": "index.ts#buildBusyBotsPayload",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "cache-control": "no-store"
+    },
+    "body": {
+      "ok": true,
+      "idle": true,
+      "busyCount": 0,
+      "busyBots": []
+    }
+  },
+  "prepend": {
+    "method": "GET",
+    "path": "/api/move/freeze",
+    "stages": [
+      "loopback",
+      "prepend"
+    ],
+    "handler": "routes/move-freeze.ts",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "frozen": false
+    }
+  },
+  "phrases": {
+    "method": "GET",
+    "path": "/api/quick-phrases",
+    "stages": [
+      "loopback",
+      "prepend",
+      "ordinary"
+    ],
+    "handler": "routes/quick-phrases.ts",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "cache-control": "no-store"
+    },
+    "body": {
+      "phrases": [],
+      "max": 50
+    }
+  },
+  "localQuota": {
+    "method": "GET",
+    "path": "/api/codex/quota?instanceId=claude",
+    "stages": [
+      "loopback",
+      "prepend",
+      "ordinary"
+    ],
+    "handler": "routes/codex-quota.ts",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "cache-control": "no-store"
+    },
+    "body": {
+      "instanceId": "claude",
+      "status": "unsupported",
+      "usage": null,
+      "stale": false,
+      "fetchedAt": null,
+      "expiresAt": 0,
+      "nextRefreshAt": 0
+    }
+  },
+  "codex": {
+    "method": "GET",
+    "path": "/api/codex/quota?instanceId=fixture",
+    "stages": [
+      "loopback",
+      "prepend",
+      "ordinary"
+    ],
+    "handler": "routes/codex-quota.ts",
+    "status": 404,
+    "headers": {
+      "content-type": "application/json",
+      "cache-control": "no-store"
+    },
+    "body": {
+      "error": "Unknown instance"
+    }
+  },
+  "stats": {
+    "method": "GET",
+    "path": "/api/threads/<thread>/stats",
+    "stages": [
+      "loopback",
+      "prepend",
+      "ordinary"
+    ],
+    "handler": "routes/session-stats.ts",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "cache-control": "no-store"
+    },
+    "body": {
+      "threadId": "<thread>",
+      "botId": "<bot>",
+      "groupId": null,
+      "model": "claude-sonnet-5",
+      "busy": false,
+      "activeTurnId": null,
+      "activeStepStartedAt": null,
+      "activeFirstTokenAt": null,
+      "updatedAt": "<time>",
+      "timing": {
+        "turns": 0,
+        "steps": 0,
+        "modelDurationMs": 0,
+        "toolDurationMs": 0,
+        "generationDurationMs": 0,
+        "avgTtftMs": null,
+        "lastTtftMs": null,
+        "ttftSamples": 0,
+        "outputTps": null
+      },
+      "tokens": {
+        "totalTokens": 0,
+        "totalInputTokens": 0,
+        "uncachedInputTokens": 0,
+        "cachedReadTokens": 0,
+        "outputTokens": 0,
+        "reasoningTokens": 0,
+        "cacheHitPercent": null,
+        "scope": {
+          "reason": "rolling",
+          "windowTurns": 20,
+          "includedTurns": 0,
+          "resetAt": null,
+          "freshStartAt": null
+        },
+        "lifetime": {
+          "totalTokens": 0,
+          "totalInputTokens": 0,
+          "uncachedInputTokens": 0,
+          "cachedReadTokens": 0,
+          "outputTokens": 0,
+          "reasoningTokens": 0,
+          "cacheHitPercent": null
+        }
+      },
+      "context": {
+        "usedTokens": 11650,
+        "windowTokens": 200000,
+        "usedPercent": 6,
+        "systemPromptTokens": 3650,
+        "toolDefinitionTokens": 8000,
+        "messageTokens": 0,
+        "exactWindowUsage": false
+      }
+    }
+  },
+  "internal": {
+    "method": "POST",
+    "path": "/api/internal/coordinate-bots",
+    "stages": [
+      "loopback",
+      "prepend",
+      "ordinary",
+      "fallthrough"
+    ],
+    "handler": "index.ts#authorizedInternalCapability",
+    "status": 401,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "error": "unauthorized"
+    }
+  },
+  "missing": {
+    "method": "GET",
+    "path": "/api/route-trace-missing",
+    "stages": [
+      "loopback",
+      "prepend",
+      "ordinary",
+      "fallthrough"
+    ],
+    "handler": "index.ts#notFound",
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "error": "no route: GET /api/route-trace-missing"
+    }
+  },
+  "events": {
+    "method": "GET",
+    "path": "/api/events",
+    "stages": [
+      "loopback",
+      "prepend",
+      "ordinary",
+      "fallthrough"
+    ],
+    "handler": "index.ts#openSseHeartbeat",
+    "status": 200,
+    "headers": {
+      "content-type": "text/event-stream",
+      "cache-control": "no-cache",
+      "x-accel-buffering": "no",
+      "connection": "keep-alive"
+    },
+    "body": "data: {\"kind\":\"hello\",\"cursor\":\"<stream>:<seq>\",\"resumed\":false}\n\n"
+  }
+}

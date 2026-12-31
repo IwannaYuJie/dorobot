@@ -2,6 +2,7 @@ import { agentEndpointAddress, discoverAgentEndpointModels, hasExplicitModel, is
 import { codexEndpointSchema, codexEndpointUpdateSchema, newCodexEndpoint, updateCodexEndpoint, withCodexEndpointInfo, isCodexEndpoint } from "../codex-endpoints.ts";
 import { userError, userErrorFields } from "../user-errors.ts";
 import { modelManifest } from "../model-manifest/manifest.ts";
+import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { providerIconError } from "../../shared/provider-icon.ts";
 import {
@@ -30,8 +31,8 @@ import { updateClaudeCli } from "../claude-update.ts";
 import { persistableInstanceConfigs, saveConfig, withInstanceCli, type AppConfig } from "../config.ts";
 import { addEndpoint, addEndpointSchema, endpointBaseUrl, isAddedEndpoint, localServerAlreadyAdded, withEndpointUrls } from "../openai-compat-endpoints.ts";
 import { findOllama, probeOllama } from "../drivers/ollama.ts";
-import type { InstanceConfigMap, ModelSelection, ProviderInstance } from "../contracts.ts";
-import { BUILT_IN_DRIVERS } from "../drivers/builtIn.ts";
+import type { AnyProviderDriver, InstanceConfigMap, ModelSelection, ProviderInstance } from "../contracts.ts";
+import { driverName } from "../drivers/catalog.ts";
 import { findCliCandidates, resetPathCache } from "../env-path.ts";
 import type { ProviderRegistry } from "../harness/registry.ts";
 import { productName } from "../brand.ts";
@@ -48,7 +49,7 @@ import { PASS, type RouteHandler } from "./table.ts";
 export interface InstanceRouteDeps {
   store: Pick<Store, "bots" | "tasks">;
   cfg: AppConfig;
-  registry: Pick<ProviderRegistry, "get" | "refreshModels" | "installRuntime" | "cliTarget" | "forgetSnapshots" | "onWrongCli">;
+  registry: Pick<ProviderRegistry, "get" | "refreshModels" | "installRuntime" | "cliTarget" | "forgetSnapshots" | "onWrongCli" | "catalog" | "driverForProbe">;
   sessions: Pick<SessionRegistry, "isLive">;
   providerAuthSessions: Pick<ProviderAuthSessions, "status" | "start" | "revokeOwner" | "signOut" | "complete" | "cancel">;
   hostedModels: boolean;
@@ -58,7 +59,7 @@ export interface InstanceRouteDeps {
   persistProviderInstance(instanceId: string, instances: InstanceConfigMap): Promise<void>;
   configStatus(): ConfigStatus;
   broadcast(payload: Record<string, unknown>): void;
-  testCliBinary(cli: string, driver: (typeof BUILT_IN_DRIVERS)[number] | undefined): Promise<unknown>;
+  testCliBinary(cli: string, driver: AnyProviderDriver | undefined): Promise<unknown>;
   cliProbeEnvironment(): NodeJS.ProcessEnv;
   threadBusy(botId: string, threadId: string): boolean;
   botForThread(botId: string, threadId: string): Pick<{ modelSelection: ModelSelection }, "modelSelection"> | null;
@@ -66,6 +67,8 @@ export interface InstanceRouteDeps {
   /** The server's tested-AI record (server/tested-ai.ts): a check there also settles the new-bot default. */
   checkInstance?(instance: ProviderInstance): Promise<EngineCheck>;
 }
+
+const instancePatchSchema = instanceSettingsSchema.or(z.object({ enabled: z.boolean() }).strict());
 
 export function createInstanceRoutes(deps: InstanceRouteDeps): RouteHandler {
   const {
@@ -108,9 +111,12 @@ export function createInstanceRoutes(deps: InstanceRouteDeps): RouteHandler {
   // One updater per executable: Claude instances can share an install, and two self-updates would race its files.
   const claudeUpdatesInFlight = new Set<string>();
   return async ({ req, res, url, path, method, auth, json, readBody }) => {
+    if (method === "GET" && path === "/api/instances/catalog") {
+      return json(res, 200, { providers: hostedModels ? [] : registry.catalog() });
+    }
     if (method === "GET" && path === "/api/instances/hidden") {
       const hidden = Object.entries(persistableInstanceConfigs(cfg)).filter(([, entry]) => entry.hidden === true);
-      return json(res, 200, { instances: hidden.map(([instanceId, entry]) => ({ instanceId, driverKind: entry.driver, displayName: entry.displayName ?? BUILT_IN_DRIVERS.find((driver) => driver.driverKind === entry.driver)?.metadata.displayName ?? instanceId })) });
+      return json(res, 200, { instances: hidden.map(([instanceId, entry]) => ({ instanceId, driverKind: entry.driver, displayName: entry.displayName ?? driverName(entry.driver) ?? instanceId })) });
     }
     if (method === "GET" && path === "/api/instances") {
       // Rescan PATH: Windows never pushes PATH changes into a live process, so a CLI installed since launch stays invisible.
@@ -429,7 +435,7 @@ export function createInstanceRoutes(deps: InstanceRouteDeps): RouteHandler {
       const body = await readBody(req);
       const cli = typeof body?.cli === "string" ? body.cli.trim() : "";
       if (!cli || /[\n\r]/.test(cli)) return json(res, 400, { error: "cli must be a non-empty path" });
-      const driver = typeof body?.driver === "string" ? BUILT_IN_DRIVERS.find((d) => d.driverKind === body.driver) : undefined;
+      const driver = typeof body?.driver === "string" ? registry.driverForProbe(body.driver) : undefined;
       // testCliBinary uses a credential-redacted environment, so wrapper arguments cannot read inherited secrets.
       const probe = await testCliBinary(cli, driver);
       return json(res, 200, probe);
@@ -477,7 +483,7 @@ export function createInstanceRoutes(deps: InstanceRouteDeps): RouteHandler {
       if (!String(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) {
         return json(res, 415, { error: "content-type must be application/json" });
       }
-      const parsed = instanceSettingsSchema.safeParse(await readBody(req, 16384));
+      const parsed = instancePatchSchema.safeParse(await readBody(req, 16384));
       if (!parsed.success) return json(res, 400, { ...userError("serverError.instance.settingsInvalid") });
       const body = parsed.data;
       const instanceId = instancePatch[1];
@@ -488,6 +494,13 @@ export function createInstanceRoutes(deps: InstanceRouteDeps): RouteHandler {
       providerConfigBusy.set(true);
       providerInstancesChanging.add(instanceId);
       try {
+        if ("enabled" in body) {
+          const instances = persistableInstanceConfigs(cfg);
+          if (!Object.hasOwn(instances, instanceId)) return json(res, 404, { error: "unknown instance" });
+          instances[instanceId].enabled = body.enabled;
+          await persistProviderInstance(instanceId, instances);
+          return json(res, 200, { instances: await describeInstances() });
+        }
         const result = body.cli === undefined ? { ok: true, config: cfg } : withInstanceCli(cfg, instanceId, body.cli);
         const instances = persistableInstanceConfigs(result.config);
         if (!result.ok || !Object.hasOwn(instances, instanceId)) return json(res, 404, { error: `unknown instance "${instanceId}"` });

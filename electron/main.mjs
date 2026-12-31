@@ -2875,6 +2875,9 @@ app.whenReady().then(async () => {
         environmentsState = seeded.state;
         slog(`default saved server seed persist failed: ${error?.message ?? error}`);
       }
+    } else if (environmentsState.activeId === LOCAL_ID && !desktopRemoteAccess) {
+      const saved = environmentsState.environments.find(entry => handSaved(entry) && entry.origin === DESKTOP_BRAND.defaultServerOrigin);
+      if (saved) environmentsState = withActive(environmentsState, saved.id);
     }
   }
   let bootDataDir = desktopDataDir();
@@ -3105,7 +3108,12 @@ app.whenReady().then(async () => {
   startUpdater(quietSignals({ powerMonitor, window: () => mainWindow, lastInput: oneHome.lastInput, local: localServerRequest, place: () => homeWindow.placeOrigin(), cloudFetch: (...args) => session.defaultSession.fetch(...args), asleep: origin => homeWindow.asleepAt(origin), busy: () => ((oneHome.oneHome.busy() || ownHome?.busy()) && "move") || (computerSharing?.busy() && "lending") || (talk.busy() && "talk") || (companyBackupController || companyRestoreCommitting ? "backup" : null) }));
   refreshApplicationMenu();
   openWindowForLink = () => {
-    if (!mainWindow || mainWindow.isDestroyed()) createWindow({ deferNavigation: homeWindow.current().kind !== "computer" });
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      const deferNavigation = homeWindow.current().kind !== "computer";
+      const openingRemote = hiddenStart && !deferNavigation && !desktopRemoteAccess && activeRemote(environmentsState);
+      createWindow({ deferNavigation });
+      if (openingRemote) return;
+    }
     void showHome();
   };
   app.on("activate", () => {

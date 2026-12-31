@@ -1,15 +1,14 @@
 // Settings → engines "Test": run a CLI's `--version` with only PATH, never inherited credentials.
 import { PROVIDER_CREDENTIAL_ENV, stripWorkspaceCredentialEnv } from "./config.ts";
-import { clientInstall } from "./contracts.ts";
-import type { BUILT_IN_DRIVERS } from "./drivers/builtIn.ts";
+import { clientInstall, type AnyProviderDriver } from "./contracts.ts";
 import { notThisCli } from "./drivers/acp/version-probe.ts";
 import { augmentedPath } from "./env-path.ts";
 import { describeSpawnFailure, execCli } from "./procs.ts";
 
 export async function testCliBinary(
   cli: string,
-  driver: (typeof BUILT_IN_DRIVERS)[number] | undefined,
-): Promise<{ ok: boolean; version?: string; message?: string; install?: (typeof BUILT_IN_DRIVERS)[number]["install"] }> {
+  driver: Pick<AnyProviderDriver, "metadata" | "install"> | undefined,
+): Promise<{ ok: boolean; version?: string; message?: string; install?: AnyProviderDriver["install"] }> {
   return new Promise((resolve) => {
     execCli(
       cli,

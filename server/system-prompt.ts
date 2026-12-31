@@ -8,8 +8,9 @@ import { loginLabel, type LoginPlace } from "../shared/logins.ts";
 import { vaultNameKey } from "../shared/vault.ts";
 import { isConversational, type ReplyStyle } from "../shared/reply-style.ts";
 import { REPLY_HABITS_PROMPT } from "./reply-habits.ts";
+import type { ContextPart, ContextSurface } from "../shared/plugin-api/context.ts";
 
-export type PromptPart = { id: string; label: string; text: string };
+export type PromptPart = ContextPart;
 export type PromptSection = PromptPart & { bytes: number };
 
 /** `person`: on a Team Cloud, the name of the member whose conversation this is (a team has no one "user"). */
@@ -46,6 +47,10 @@ export function heavyPrompt(sections: readonly PromptSection[]): boolean {
 const VOLATILE_SECTIONS = new Set(["memory", "mentions", "outstanding", "teammate-questions", "long-waits", "recent", "availability", "active-routines",
   "plan", "assignment", "routine-execution", "skill-instructions", "playbooks", "device-place", "files", "stickers"]);
 
+export function sectionPhase(part: PromptPart) {
+  return part.phase ?? (VOLATILE_SECTIONS.has(part.id) ? "volatile" : "stable");
+}
+
 /** Its id is what puts it in the volatile half. */
 export function teamAvailabilityPart(team: readonly RosterMember[]): PromptPart {
   return { id: "availability", label: "Team availability", text: teammateAvailabilityPrompt(team) };
@@ -78,9 +83,9 @@ export function botPersona(bot: { name: string; title?: string; description?: st
 export function buildSystemPrompt(
   persona: string,
   soul: string,
-  parts: PromptPart[],
+  parts: readonly PromptPart[],
   agents?: { env?: Record<string, string | undefined> },
-  opts?: { replyStyle?: ReplyStyle; rules?: string },
+  opts?: { replyStyle?: ReplyStyle; rules?: string; surface?: ContextSurface },
 ): { text: string; sections: PromptSection[]; stable: string; volatile: string } {
   const ordered: PromptPart[] = [
     { id: "persona", label: "Identity", text: persona },
@@ -93,11 +98,11 @@ export function buildSystemPrompt(
     { id: "reply-habits", label: "How to reply", text: REPLY_HABITS_PROMPT },
   ];
   const sections = ordered
-    .filter((part) => part.text.length > 0)
+    .filter(part => part.enabled !== false && (!part.surface || part.surface === opts?.surface) && part.text.length > 0)
     .map((part) => ({ ...part, bytes: Buffer.byteLength(part.text, "utf8") }));
-  const halves = (volatile: boolean) =>
-    sections.filter((section) => VOLATILE_SECTIONS.has(section.id) === volatile).map((section) => section.text).join("");
-  return { text: sections.map((section) => section.text).join(""), sections, stable: halves(false), volatile: halves(true) };
+  const half = (phase: "stable" | "volatile") =>
+    sections.filter(section => sectionPhase(section) === phase).map(section => section.text).join("");
+  return { text: sections.map(section => section.text).join(""), sections, stable: half("stable"), volatile: half("volatile") };
 }
 
 export type ComputerPromptKind = "vm-private" | "vm-shared" | "vps" | "local";

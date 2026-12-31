@@ -1,5 +1,5 @@
 import { AppWindow, Bookmark, FolderOpen, Globe, ListTodo, Puzzle, UsersRound, Zap } from "lucide-react";
-import { useMemo, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
 
 import { useAppTriggers } from "@/lib/app-triggers";
 import { automationsFrom, hasUnseenProblemRun } from "@/lib/automations";
@@ -9,8 +9,11 @@ import { t } from "@/lib/i18n";
 import { useAdvancedMode } from "@/lib/interface-mode";
 import { useWebPanels } from "@/lib/web-panel-preferences";
 import { useSidebarToolsLayout, type SidebarDensity } from "@/lib/sidebar-preferences";
+import { createNavigationSidebarBridge, type NavigationSidebarBridge } from "@/shell/navigation";
+import { UiSlot } from "@/shell/slots";
 import { useStore } from "@/state/store";
 import { useTaskBoardBadgeCount } from "@/state/task-board";
+import type { UiExtensionContext } from "../../shared/plugin-api/ui";
 
 import { SidebarSectionHeader } from "./SidebarSectionHeader";
 
@@ -118,13 +121,32 @@ export function SidebarTaskBoardButton({ rail = false }: { rail?: boolean } = {}
 
 export function SidebarBookmarksButton({ rail = false }: { rail?: boolean } = {}) {
   const { state, dispatch } = useStore();
+  const advanced = useAdvancedMode();
   const label = t("sidebar.nav.bookmarks");
   const active = state.activeView === "bookmarks";
-  return (
+  const openBookmarks = useCallback(() => dispatch({ type: "showBookmarks" }), [dispatch]);
+  const slotContext = useMemo<UiExtensionContext>(() => {
+    const remoteClient = typeof window !== "undefined" && window.ogb?.remoteClient?.active === true;
+    const desktop = typeof window !== "undefined" && Boolean(window.ogb);
+    return {
+      mode: advanced ? "advanced" : "simple",
+      surface: remoteClient ? "paired" : desktop ? "desktop" : "web",
+    };
+  }, [advanced]);
+  const projected = useMemo(() => ({ active, label, rail }), [active, label, rail]);
+  const bridgeRef = useRef<NavigationSidebarBridge | null>(null);
+  if (!bridgeRef.current) {
+    bridgeRef.current = createNavigationSidebarBridge(projected, openBookmarks);
+  }
+  useEffect(() => {
+    bridgeRef.current?.update(projected, openBookmarks);
+  }, [projected, openBookmarks]);
+
+  const fallback = (
     <button
       type="button"
       data-bookmarks-nav="bookmarks"
-      onClick={() => dispatch({ type: "showBookmarks" })}
+      onClick={openBookmarks}
       aria-label={label}
       title={label}
       aria-current={active ? "page" : undefined}
@@ -136,6 +158,17 @@ export function SidebarBookmarksButton({ rail = false }: { rail?: boolean } = {}
     >
       <Bookmark size={18} />
     </button>
+  );
+
+  return (
+    <UiSlot
+      slot="sidebar"
+      extensionId="navigation"
+      context={slotContext}
+      api={bridgeRef.current.api}
+      fallback={fallback}
+      className="flex shrink-0 items-center"
+    />
   );
 }
 

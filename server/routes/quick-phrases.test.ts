@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { invoke } from "../../extensions/quick-phrases/index.ts";
 import { QUICK_PHRASES_MAX } from "../../shared/quick-phrases.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { createQuickPhraseRoutes } from "./quick-phrases.ts";
@@ -19,6 +20,7 @@ function harness() {
   const broadcasts: Array<{ kind: string; at: number }> = [];
   const route = createQuickPhraseRoutes({
     dataDir,
+    execute: invoke,
     broadcast: (event) => broadcasts.push(event),
   });
 

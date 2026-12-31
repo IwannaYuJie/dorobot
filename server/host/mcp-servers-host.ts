@@ -12,6 +12,7 @@ import { MCP_RESTART_ENV } from "../mcp-app-catalog.ts";
 import { createMcpHealth, nameList, toolLabel, type McpHealthDeps } from "../mcp-health.ts";
 import { probeMcpServer } from "../mcp-probe.ts";
 import { isRemoteMcpServer, parseStoredMcpServer, type StoredRemoteMcpServer, type StoredStdioMcpServer } from "../mcp-registry.ts";
+import { createToolSnapshot } from "../turns/tool-snapshot.ts";
 import type { McpKeys } from "../vault/mcp-keys.ts";
 import { canUseMcpServer } from "../../shared/tool-scope.ts";
 import { brokeredServer, type BrokerPath } from "../bot-box/broker-probe.ts";
@@ -165,11 +166,14 @@ export function createMcpServersHost(deps: McpServersHostDeps) {
     async settled(): Promise<void> { await Promise.all([checks.settled(), urls.settled()]); },
   };
 
+  const mounted = (bot: Bot): Record<string, McpServerSpec> =>
+    withRestarts(urls.usable(health.usable(bot.id, keyed(bot).servers)), restarts);
   return {
     health,
     /** How Test starts a command server: as the turns of its bot, or of any bot. */
     probeAs: (server: { bot?: string }) => (server.bot ? asBot(server.bot) : {}),
-    mounted: (bot: Bot): Record<string, McpServerSpec> => withRestarts(urls.usable(health.usable(bot.id, keyed(bot).servers)), restarts),
+    mounted,
+    snapshot: (bot: Bot) => createToolSnapshot(mounted(bot)),
     /** The servers set for this bot, started or not: who a change to one reaches. */
     given: (bot: Bot): string[] => Object.keys(configured(bot)),
     /** Before a turn: any Vault key its servers read from a linked password manager, and the first start checks. */

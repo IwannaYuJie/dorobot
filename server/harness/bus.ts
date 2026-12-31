@@ -11,6 +11,7 @@ import { newId, type ProviderAdapter, type ProviderInstance, type RuntimeEvent, 
 import { LiveSteps, type LiveStepSnapshot } from "./live-steps.ts";
 export type { LiveStepSnapshot };
 import { ProgressGate } from "./progress-gate.ts";
+import { executionKey } from "../turns/revision-proxy.ts";
 import { TextItems } from "./text-items.ts";
 
 const INCOMPLETE_LOG_MESSAGE =
@@ -31,9 +32,13 @@ export type EventLogAppend = (
 
 const defaultAppend: EventLogAppend = (path, data, options) => appendFile(path, data, options);
 
-type QueuedLog = { event: RuntimeEvent; line: string; bytes: number };
+type QueuedLog = { event: RuntimeEvent; line: string; bytes: number; written?: Array<() => void> };
 
 type TextDelta = Extract<RuntimeEvent, { type: "content.delta" }>;
+
+function bufferKey(event: RuntimeEvent) {
+  return event.providerInstanceId ? executionKey(event) : event.threadId;
+}
 
 function sameStream(a: TextDelta, b: TextDelta): boolean {
   return a.provider === b.provider && a.providerInstanceId === b.providerInstanceId && a.turnId === b.turnId &&
@@ -58,13 +63,14 @@ export class EventBus {
   private readonly appendLog: EventLogAppend;
   private queued: QueuedLog[] = [];
   private queuedBytes = 0;
+  private latest?: QueuedLog;
   private pumping = false;
   private kickScheduled = false;
   private readonly drainWaiters: Array<() => void> = [];
   private readonly queuedLogWarnings = new Map<string, RuntimeEvent>();
   // A status-line report is live only: delivered to listeners, never queued for the log.
   private readonly progress = new ProgressGate((event) => {
-    if (this.pendingText.has(event.threadId)) this.flushThread(event.threadId);
+    this.flushText(bufferKey(event));
     this.deliver(event);
   });
   private readonly adapters = new Map<string, ProviderAdapter>();
@@ -112,26 +118,27 @@ export class EventBus {
       return;
     }
     const event = this.steps.observe(raw, isTerminalEvent(raw));
-    if (STATUS_LINE_EVENTS.has(event.type) || isTerminalEvent(event)) this.progress.supersede(event.threadId, isTerminalEvent(event));
-    const pending = this.pendingText.get(event.threadId);
+    if (STATUS_LINE_EVENTS.has(event.type) || isTerminalEvent(event)) this.progress.supersede(executionKey(event), isTerminalEvent(event));
+    const key = bufferKey(event);
+    const pending = this.pendingText.get(key);
     if (event.type === "content.delta") {
       if (pending && sameStream(pending.event, event)) {
         pending.event = { ...pending.event, delta: pending.event.delta + event.delta };
         return;
       }
-      if (pending) this.flushThread(event.threadId);
-      const timer = setTimeout(() => this.flushThread(event.threadId), DELTA_MERGE_MS);
+      if (pending) this.flushText(key);
+      const timer = setTimeout(() => this.flushText(key), DELTA_MERGE_MS);
       timer.unref?.();
-      this.pendingText.set(event.threadId, { event, timer });
+      this.pendingText.set(key, { event, timer });
       return;
     }
-    if (pending) this.flushThread(event.threadId);
+    if (pending) this.flushText(key);
     this.write(event);
     this.steps.announce(event);
   }
 
   flush(): Promise<void> {
-    for (const threadId of Array.from(this.pendingText.keys())) this.flushThread(threadId);
+    for (const key of Array.from(this.pendingText.keys())) this.flushText(key);
     return this.flushDisk();
   }
 
@@ -148,11 +155,11 @@ export class EventBus {
     }
   }
 
-  private flushThread(threadId: string) {
-    const pending = this.pendingText.get(threadId);
+  private flushText(key: string) {
+    const pending = this.pendingText.get(key);
     if (!pending) return;
     // Gone from the map before delivery: a listener may publish on this thread.
-    this.pendingText.delete(threadId);
+    this.pendingText.delete(key);
     clearTimeout(pending.timer);
     this.write(pending.event);
   }
@@ -172,7 +179,7 @@ export class EventBus {
     const bytes = Buffer.byteLength(line);
     const overCount = this.queued.length >= MAX_QUEUED_EVENTS;
     const overBytes = this.queued.length > 0 && this.queuedBytes + bytes > MAX_QUEUED_BYTES;
-    if ((overCount || overBytes) && !isTerminalEvent(event)) {
+    if ((overCount || overBytes) && !isTerminalEvent(event) && event.type !== "request.opened" && event.type !== "request.resolved") {
       if (!this.queuedLogWarnings.has(event.threadId)) {
         const warning = this.logWarning(event);
         this.queuedLogWarnings.set(event.threadId, warning);
@@ -188,9 +195,15 @@ export class EventBus {
   }
 
   private push(event: RuntimeEvent, line = JSON.stringify(redactSecrets(event)), bytes = Buffer.byteLength(line)) {
-    this.queued.push({ event, line, bytes });
+    this.latest = { event, line, bytes };
+    this.queued.push(this.latest);
     this.queuedBytes += bytes;
     this.kick();
+  }
+
+  written(): Promise<void> {
+    const last = this.latest;
+    return last ? new Promise(resolve => (last.written ??= []).push(resolve)) : Promise.resolve();
   }
 
   private kick() {
@@ -256,6 +269,10 @@ export class EventBus {
     } catch (error) {
       this.noteDiskFailure(events[0], error);
     } finally {
+      for (const item of items) {
+        if (this.latest === item) this.latest = undefined;
+        for (const done of item.written ?? []) done();
+      }
       const queuedWarning = this.queuedLogWarnings.get(threadId);
       if (queuedWarning && events.includes(queuedWarning)) this.queuedLogWarnings.delete(threadId);
     }

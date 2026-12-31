@@ -3,9 +3,12 @@ import { readFileSync } from "node:fs";
 import type { ServerResponse } from "node:http";
 import { extname, join } from "node:path";
 
+import { webRoot } from "./host/web-root.ts";
+
 const MIME: Record<string, string> = {
   ".html": "text/html",
   ".js": "text/javascript",
+  ".mjs": "text/javascript",
   ".css": "text/css",
   ".txt": "text/plain; charset=utf-8",
   ".svg": "image/svg+xml",
@@ -27,29 +30,33 @@ const PAGES: Record<string, string> = { "/": "/index.html", "/rail": "/rail.html
 export function serveStatic(res: ServerResponse, path: string, staticDir: string | null): boolean {
   if (!staticDir) return false;
   const safe = PAGES[path] ?? path.replace(/\.\./g, "");
-  const file = join(staticDir, safe);
+  const root = webRoot(staticDir, safe);
+  const file = join(root, safe);
+  const ext = extname(file).toLowerCase();
+  const type = MIME[ext] ?? "application/octet-stream";
   try {
     const data = readFileSync(file);
-    const type = MIME[extname(file)] ?? "application/octet-stream";
     // Vite content-hashes every file under /assets/, so those URLs are immutable while public/ has no assets/ dir.
     const isServiceWorker = safe === "/sw.js";
-    const cache = type === "text/html"
-      ? (safe === "/index.html" ? "no-store, no-cache, must-revalidate" : "no-cache")
-      : isServiceWorker
-        ? "no-store, no-cache, must-revalidate"
-        : safe.startsWith("/assets/") ? "public, max-age=31536000, immutable" : null;
+    const cache = safe.startsWith("/assets/")
+      ? "public, max-age=31536000, immutable"
+      : safe === "/index.html" || isServiceWorker ? "no-store, no-cache, must-revalidate" : "no-cache";
     res.writeHead(200, {
       "content-type": type,
       ...(type === "text/html" ? PAGE_HEADERS : {}),
       ...(isServiceWorker ? { "service-worker-allowed": "/" } : {}),
-      ...(cache ? { "cache-control": cache } : {}),
+      "cache-control": cache,
     });
     res.end(data);
     return true;
   } catch {
-      // SPA fallback, never immutable: a missing chunk answered with the page must not stay cached under the chunk's URL.
+    if (safe.startsWith("/assets/") || ext in MIME) {
+      res.writeHead(404, { "content-type": type, "cache-control": "no-store" });
+      res.end();
+      return true;
+    }
     try {
-      const data = readFileSync(join(staticDir, "index.html"));
+      const data = readFileSync(join(root, "index.html"));
       res.writeHead(200, { "content-type": "text/html", "cache-control": "no-store, no-cache, must-revalidate", ...PAGE_HEADERS });
       res.end(data);
       return true;

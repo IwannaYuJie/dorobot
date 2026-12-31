@@ -288,7 +288,7 @@ export function BotAvatar({
 }: BotAvatarProps) {
   const profile = botAvatarProfile(bot);
   const festival = useFestivalDress();
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const [failedUrls, setFailedUrls] = useState<readonly string[]>([]);
 
   const needsClock =
     profile.avatarCrop !== "mascot" &&
@@ -312,9 +312,11 @@ export function BotAvatar({
 
   // If the resolved status image fails to load, gracefully fall back to primary avatarUrl before mascot.
   const activeUrl =
-    resolved.url && failedUrl === resolved.url
-      ? (profile.avatarUrl && profile.avatarUrl !== resolved.url ? profile.avatarUrl : null)
-      : resolved.url;
+    resolved.url && !failedUrls.includes(resolved.url)
+      ? resolved.url
+      : profile.avatarUrl && !failedUrls.includes(profile.avatarUrl)
+        ? profile.avatarUrl
+        : null;
 
   useEffect(() => {
     if (profile.avatarCrop !== "mascot" && profile.statusAvatars) {
@@ -323,13 +325,13 @@ export function BotAvatar({
   }, [profile.avatarCrop, profile.statusAvatars]);
 
   useEffect(() => {
-    setFailedUrl(null);
+    setFailedUrls([]);
   }, [resolved.url, profile.avatarUrl]);
 
   const outcome = resolveBotAvatarOutcome({
     avatarCrop: profile.avatarCrop,
     hasUrl: Boolean(activeUrl),
-    imageFailed: Boolean(activeUrl && failedUrl === activeUrl),
+    imageFailed: Boolean(activeUrl && failedUrls.includes(activeUrl)),
   });
 
   if (outcome !== "flatImage" || !activeUrl) {
@@ -367,7 +369,7 @@ export function BotAvatar({
         draggable={false}
         decoding="async"
         loading={size <= 24 ? "lazy" : undefined}
-        onError={() => setFailedUrl(activeUrl)}
+        onError={() => setFailedUrls((current) => (current.includes(activeUrl) ? current : [...current, activeUrl]))}
         className="block size-full max-w-none object-cover"
         style={{
           width: size,

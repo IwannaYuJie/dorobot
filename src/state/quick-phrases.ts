@@ -6,6 +6,7 @@ import { api } from "./api";
 export interface QuickPhrasesSnapshot {
   phrases: readonly QuickPhrase[];
   max: number;
+  unavailable: boolean;
   loaded: boolean;
   loading: boolean;
   saving: boolean;
@@ -15,6 +16,7 @@ export interface QuickPhrasesSnapshot {
 const initialSnapshot = (): QuickPhrasesSnapshot => ({
   phrases: [],
   max: QUICK_PHRASES_MAX,
+  unavailable: false,
   loaded: false,
   loading: false,
   saving: false,
@@ -27,6 +29,12 @@ let inflightLoad: Promise<void> | null = null;
 let reloadAfterLoad = false;
 let liveSubscribers = 0;
 let stopLiveListening: (() => void) | null = null;
+
+function phraseError(err: unknown) {
+  const { status, body } = err as { status?: number; body?: { code?: string } } ?? {};
+  const unavailable = status === 503 && (body?.code === "extension_disabled" || body?.code === "extension_unavailable");
+  return { unavailable, error: err instanceof Error ? err.message : String(err) };
+}
 
 function notify(): void {
   for (const listener of listeners) listener();
@@ -63,6 +71,7 @@ export async function loadQuickPhrases(force = false): Promise<void> {
         phrases: Array.isArray(res.phrases) ? res.phrases : [],
         max: typeof res.max === "number" && res.max > 0 ? res.max : QUICK_PHRASES_MAX,
         loaded: true,
+        unavailable: false,
         loading: false,
         error: null,
       });
@@ -70,7 +79,7 @@ export async function loadQuickPhrases(force = false): Promise<void> {
     .catch((err) => {
       setSnapshot({
         loading: false,
-        error: err instanceof Error ? err.message : String(err),
+        ...phraseError(err),
       });
     })
     .finally(() => {
@@ -106,8 +115,7 @@ export async function createQuickPhraseApi(input: {
     });
     return res.phrase;
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    setSnapshot({ saving: false, error: msg });
+    setSnapshot({ saving: false, ...phraseError(err) });
     throw err;
   }
 }
@@ -134,8 +142,7 @@ export async function updateQuickPhraseApi(
     });
     return res.phrase;
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    setSnapshot({ saving: false, error: msg });
+    setSnapshot({ saving: false, ...phraseError(err) });
     throw err;
   }
 }
@@ -155,8 +162,7 @@ export async function deleteQuickPhraseApi(id: string): Promise<void> {
       error: null,
     });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    setSnapshot({ saving: false, error: msg });
+    setSnapshot({ saving: false, ...phraseError(err) });
     throw err;
   }
 }
@@ -189,8 +195,7 @@ export async function reorderQuickPhrasesApi(ids: readonly string[]): Promise<vo
       error: null,
     });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    setSnapshot({ phrases: prev, saving: false, error: msg });
+    setSnapshot({ phrases: prev, saving: false, ...phraseError(err) });
     throw err;
   }
 }
@@ -203,7 +208,9 @@ function subscribe(listener: () => void): () => void {
 function retainLiveSync(): () => void {
   liveSubscribers += 1;
   if (liveSubscribers === 1 && !stopLiveListening) {
-    stopLiveListening = listenLiveFrames({
+    const refresh = () => void loadQuickPhrases(true);
+    window.addEventListener("focus", refresh);
+    const unlisten = listenLiveFrames({
       onFrame: (frame) => {
         if (frame.kind === "quick_phrases.updated") {
           void loadQuickPhrases(true);
@@ -213,6 +220,10 @@ function retainLiveSync(): () => void {
         void loadQuickPhrases(true);
       },
     });
+    stopLiveListening = () => {
+      window.removeEventListener("focus", refresh);
+      unlisten();
+    };
   }
   return () => {
     liveSubscribers = Math.max(0, liveSubscribers - 1);

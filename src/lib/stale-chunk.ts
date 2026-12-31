@@ -27,9 +27,15 @@ function sessionDeps(): StaleChunkDeps {
 export function guardStaleChunk(event: Event, deps: StaleChunkDeps = sessionDeps()): boolean {
   let last = Number.NaN;
   try { last = Number(deps.read()); } catch { }
-  const age = deps.now() - last;
+  const now = deps.now();
+  const age = now - last;
   if (Number.isFinite(last) && last > 0 && age >= 0 && age < STALE_CHUNK_WINDOW_MS) return false;
-  try { deps.write(String(deps.now())); } catch { }
+  try {
+    deps.write(String(now));
+  } catch {
+    const navigation = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+    if (navigation?.type === "reload") return false;
+  }
   event.preventDefault();
   deps.reload();
   return true;

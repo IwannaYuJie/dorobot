@@ -18,7 +18,8 @@ export interface FollowUpMenu {
 
 /** The composer's round Send button. While a one-to-one bot works, a click does what Enter does and a Ctrl/⌘-click the
  * other one; the chevron beside it lists every way this message can meet the running turn. */
-export function ComposerSendButton({ classic, compact, waits, label, title, look, disabled, onSend, menu, onChoose }: {
+export function ComposerSendButton({ inSlot, classic, compact, waits, label, title, look, disabled, onSend, menu, onChoose }: {
+  inSlot?: boolean;
   classic?: boolean;
   compact: boolean;
   /** The message will wait for the running turn: a clock on a quiet button instead of the bot's colour. */
@@ -34,6 +35,7 @@ export function ComposerSendButton({ classic, compact, waits, label, title, look
   const alternate = menu?.choices[1] !== "restart" ? menu?.choices[1] : undefined;
   const button = (
     <button
+      data-chat-body-send={inSlot ? "" : undefined}
       data-qq-send={classic || undefined}
       onClick={(event) => onSend(event.metaKey || event.ctrlKey)}
       disabled={disabled}
@@ -46,10 +48,25 @@ export function ComposerSendButton({ classic, compact, waits, label, title, look
         waits ? "bg-raised text-ink-secondary hover:bg-raised-hover" : look.className,
       )}
     >
-      {classic ? (waits ? t("composer.send.queue") : t("chat.send")) : waits ? <Clock size={compact ? 14 : 15} /> : <ArrowUp size={16} strokeWidth={1.75} absoluteStrokeWidth />}
+      {classic ? (waits ? t("composer.followUp.queue") : t("chat.send")) : waits ? <Clock size={compact ? 14 : 15} /> : <ArrowUp size={16} strokeWidth={1.75} absoluteStrokeWidth />}
     </button>
   );
   if (!menu) return button;
+  return (
+    <div data-composer-follow-up className="flex shrink-0 items-center">
+      <FollowUpPicker menu={menu} compact={compact} disabled={disabled} onChoose={onChoose} />
+      {button}
+    </div>
+  );
+}
+
+export function FollowUpPicker({ menu, compact, disabled, onChoose }: {
+  menu: FollowUpMenu;
+  compact: boolean;
+  disabled: boolean;
+  onChoose: (followUp: FollowUp) => void;
+}) {
+  const alternate = menu.choices[1] !== "restart" ? menu.choices[1] : undefined;
   const items = menu.choices.map((choice, index): SidebarMenuItem => {
     const Icon = FOLLOW_UP_ICON[choice];
     return {
@@ -64,18 +81,15 @@ export function ComposerSendButton({ classic, compact, waits, label, title, look
     };
   });
   return (
-    <div data-composer-follow-up className="flex shrink-0 items-center">
-      <SidebarPopoverMenu
-        items={items}
-        ariaLabel={t("composer.followUp.menu")}
-        triggerTitle={t("composer.followUp.menu")}
-        triggerClassName={cn(
-          "flex shrink-0 items-center justify-center rounded-full text-ink-secondary hover:bg-raised hover:text-ink",
-          compact ? "h-7 w-5" : "h-8 w-6",
-        )}
-        renderTrigger={() => <ChevronUp size={14} aria-hidden="true" />}
-      />
-      {button}
-    </div>
+    <SidebarPopoverMenu
+      items={items}
+      ariaLabel={t("composer.followUp.menu")}
+      triggerTitle={t("composer.followUp.menu")}
+      triggerClassName={cn(
+        "flex shrink-0 items-center justify-center rounded-full text-ink-secondary hover:bg-raised hover:text-ink",
+        compact ? "h-7 w-5" : "h-8 w-6",
+      )}
+      renderTrigger={() => <ChevronUp size={14} aria-hidden="true" />}
+    />
   );
 }

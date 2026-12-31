@@ -2,6 +2,8 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   parseStickerSegments, STICKER_EMOTION_SPECS, type BotStickerConfig, type StickerEmotionKey, type StickerFrequency,
 } from "../shared/stickers.ts";
+import type { RuntimeEvent } from "./contracts.ts";
+import type { createStickerData } from "./host/tool-data.ts";
 import { searchStickers } from "./sticker-search.ts";
 import { getStickerThreadState, listStickers, setStickerThreadState } from "./stickers-db.ts";
 
@@ -85,15 +87,17 @@ function tokenize(text: string) {
   return { labels: ids, body };
 }
 
-export function applyStickerGate(options: {
+export interface StickerGateOptions {
   db: DatabaseSync; threadId: string; text: string; enabled: boolean; config?: BotStickerConfig;
   userText?: string; persona?: string; now?: number; advanceTurn?: boolean; alreadySent?: boolean;
   random?: () => number;
-}): { text: string; dropEmpty: boolean; stickerId?: string } {
-  const { db, threadId, text, enabled, config, now = Date.now(), advanceTurn = true, alreadySent } = options;
+}
+
+function stickerPlan(options: StickerGateOptions) {
+  const { db, threadId, text, enabled, config, now = Date.now(), alreadySent } = options;
   const { labels, body } = tokenize(text);
   const cleaned = labels.length ? body.replace(STICKER_LEAD, "$1").trim() : text;
-  if (!labels.length && !config?.enabled) return { text, dropEmpty: !text.trim() };
+  if (!labels.length && !config?.enabled) return;
   const state = getStickerThreadState(db, threadId);
   const cooldown = COOLDOWNS[config?.frequency ?? "medium"];
   const explicitRequest = isExplicitStickerRequest(options.userText);
@@ -104,22 +108,85 @@ export function applyStickerGate(options: {
     && (state.mutedUntil ?? 0) <= now && !HARD_MUTE.test(cleaned)
     && !(cleaned.length > 350 && TECHNICAL.test(cleaned))
     && cooldownSatisfied;
-  let stickerId: string | undefined;
-  if (canSend) {
-    const eligible = listStickers(db, config.packIds.length ? { packIds: config.packIds } : {})
-      .filter(({ id }) => !state.recent.includes(id));
+  const eligible = canSend ? listStickers(db, config.packIds.length ? { packIds: config.packIds } : {})
+    .filter(({ id }) => !state.recent.includes(id)) : [];
+  function* choices() {
+    if (!eligible.length) return;
     for (const label of labels) {
-      const key = label.normalize("NFKC").toLowerCase().trim();
       const exact = eligible.find(({ id }) => id === label);
-      const knownId = /^[a-zA-Z0-9_-]{1,80}$/.test(label) && listHasExactId(db, label);
-      const chosen = exact ?? (knownId ? undefined : searchStickers(db, eligible, {
+      if (exact) { yield { exact }; return; }
+      if (/^[a-zA-Z0-9_-]{1,80}$/.test(label) && listHasExactId(db, label)) continue;
+      const key = label.normalize("NFKC").toLowerCase().trim();
+      yield { query: {
         label: key, emotion: EMOTIONS.get(key), userText: options.userText, persona: options.persona,
         random: options.random,
-      }));
-      if (chosen) {
-        stickerId = chosen.id;
-        break;
-      }
+      } };
+    }
+  }
+  return { state, now, cleaned, eligible, choices };
+}
+
+type Picked = { label: string; id: string };
+type Search = ReturnType<typeof createStickerData>["search"];
+
+async function choose(plan: NonNullable<ReturnType<typeof stickerPlan>>, search: Search) {
+  for (const { query } of plan.choices()) {
+    if (!query) break;
+    const hit = await search(plan.eligible, query);
+    if (hit) return { label: query.label, id: hit.id };
+  }
+}
+
+export function createStickerDelivery(
+  optionsFor: (event: RuntimeEvent) => StickerGateOptions | undefined,
+  search: Search, publish: (event: RuntimeEvent) => void,
+) {
+  const pending = new Map<string, Promise<void>>();
+  const selected = new Map<string, Picked>();
+
+  function deliver(event: RuntimeEvent) {
+    if (event.type !== "item.completed" || event.itemType !== "assistant_text" || !/sticker\s*[:：]|【\s*表情/i.test(event.text)) {
+      return publish(event);
+    }
+    const options = optionsFor(event);
+    const plan = options && stickerPlan(options);
+    if (!plan?.choices().next().value?.query) return publish(event);
+    return choose(plan, search).catch(() => undefined).then(hit => {
+      if (hit) selected.set(event.eventId, hit);
+      try { publish(event); }
+      finally { selected.delete(event.eventId); }
+    });
+  }
+
+  function send(event: RuntimeEvent) {
+    const { threadId } = event;
+    const prior = pending.get(threadId);
+    const work = prior ? prior.then(() => deliver(event)) : deliver(event);
+    if (!work) return;
+    const tail = work.catch(error => console.warn("Sticker delivery failed", error)).finally(() => {
+      if (pending.get(threadId) === tail) pending.delete(threadId);
+    });
+    pending.set(threadId, tail);
+  }
+
+  return {
+    send, pending: (threadId: string) => pending.get(threadId), selected: (event: RuntimeEvent) => selected.get(event.eventId) ?? null,
+    async flush() { while (pending.size) await Promise.all(pending.values()); },
+  };
+}
+
+export function applyStickerGate(options: StickerGateOptions, selected?: Picked | null): { text: string; dropEmpty: boolean; stickerId?: string } {
+  const { db, threadId, text, advanceTurn = true } = options;
+  const plan = stickerPlan(options);
+  if (!plan) return { text, dropEmpty: !text.trim() };
+  const { state, now, cleaned, eligible } = plan;
+  let stickerId: string | undefined;
+  for (const { exact, query } of plan.choices()) {
+    const chosen = exact ?? (selected === undefined ? searchStickers(db, eligible, query)
+      : selected?.label === query.label ? eligible.find(item => item.id === selected.id) : undefined);
+    if (chosen) {
+      stickerId = chosen.id;
+      break;
     }
   }
   if (advanceTurn) {

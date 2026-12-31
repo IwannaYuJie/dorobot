@@ -5,7 +5,8 @@ import { api, useStore, type InstanceInfo } from "@/state/store";
 import { EngineCard, EngineSections, RefreshEngines, engineReady } from "./EngineLibrary";
 import { cn } from "@/lib/cn";
 import { useMenuMotion } from "./MenuMotion";
-import { t } from "@/lib/i18n";
+import { activeLocale, t } from "@/lib/i18n";
+import type { ProviderCatalogEntry } from "../../shared/plugin-api/provider";
 import type { LocaleKey } from "@/locales";
 import { ApiKeyEngineManage, EngineSetup, EngineUpdateNotice, EngineWarningNotice, isApiKeyEngine } from "./EngineSetup";
 import { AppCopyNotice } from "./EngineAppCopy";
@@ -479,6 +480,67 @@ function SimpleEngines({ rows, isReady, renderEngine, more }: {
   );
 }
 
+function ProviderCatalog() {
+  const { state, dispatch } = useStore();
+  const [open, setOpen] = useState(false);
+  const [providers, setProviders] = useState<ProviderCatalogEntry[]>();
+  const [revision, setRevision] = useState(0);
+  const [error, setError] = useState("");
+  const zh = activeLocale().startsWith("zh");
+
+  useEffect(() => {
+    if (!open) return;
+    let current = true;
+    setError("");
+    api<{ providers: ProviderCatalogEntry[] }>("/api/instances/catalog")
+      .then((result) => { if (current) setProviders(result.providers); })
+      .catch((cause) => { if (current) setError(cause.message); });
+    return () => { current = false; };
+  }, [open, revision, state.instances]);
+
+  async function toggle(instanceId: string, enabled: boolean) {
+    setError("");
+    try {
+      const { instances } = await api<{ instances: InstanceInfo[] }>(`/api/instances/${encodeURIComponent(instanceId)}`, {
+        method: "PATCH", body: JSON.stringify({ enabled }),
+      });
+      dispatch({ type: "instances", instances });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  }
+
+  return <details className="min-w-0 px-4 text-[13px] text-ink" onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary className="cursor-pointer py-2 font-medium">{zh ? "模型提供方目录" : "Model provider catalog"}</summary>
+    {open && <>
+      <button type="button" className="py-2 text-ink-secondary hover:text-ink" onClick={() => setRevision((n) => n + 1)}>{t("activity.refresh")}</button>
+      {error && <p role="alert" className="break-words text-danger">{error}</p>}
+      {!providers && !error && <p role="status">{t("activity.panel.loading")}</p>}
+      {providers?.map((provider) => (
+        <div key={provider.driverKind} data-provider-kind={provider.driverKind} className="border-t border-hairline/40 py-3">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <span className="break-words font-medium">{provider.displayName}</span>
+            <span className="text-ink-secondary">
+              {provider.browsable && (zh ? "可浏览" : "Listed")} · {provider.installed ? (zh ? "驱动已安装" : "Driver installed") : (zh ? "驱动未安装" : "Driver missing")}
+              {" · "}{t(provider.enabled ? "newBot.enabled" : "quota.disabled")} · {t(provider.running ? "activity.outcome.running" : "ollama.short.notRunning")}
+            </span>
+          </div>
+          {provider.instances.map((instance) => (
+            <div key={instance.instanceId} className="flex flex-wrap items-center justify-between gap-2 pt-1 text-ink-secondary">
+              <span className="min-w-0 break-all">{instance.displayName} · {instance.instanceId}{instance.running && ` · ${t("activity.outcome.running")}`}</span>
+              <button type="button" role="switch" aria-checked={instance.enabled} aria-label={`${instance.displayName} (${instance.instanceId})`}
+                className="rounded-lg bg-raised px-3 py-2 text-ink hover:bg-raised-hover"
+                onClick={() => void toggle(instance.instanceId, !instance.enabled)}>
+                {t(instance.enabled ? "mcp.turnOff" : "mcp.turnOn")}
+              </button>
+            </div>
+          ))}
+        </div>
+      ))}
+    </>}
+  </details>;
+}
+
 export function EnginesSettings({ simple = false, more }: { simple?: boolean; more?: { id: string; open: boolean; onToggle: () => void } }) {
   const { state } = useStore();
   // Leaving Settings ends the "now uses the copy OpenMausBot installed" lines.
@@ -510,6 +572,7 @@ export function EnginesSettings({ simple = false, more }: { simple?: boolean; mo
   };
 
   if (simple && more) return <>
+    {!hostedWorkspace && <ProviderCatalog />}
     <SimpleEngines rows={rows} isReady={isReady} renderEngine={renderEngine} more={more} />
     {orphanEndpoints && <div className="px-4"><ClaudeEndpoints /><ClaudeBedrockEndpoints /></div>}
     {orphanCodexEndpoints && <div className="px-4"><CodexEndpoints /></div>}
@@ -524,6 +587,7 @@ export function EnginesSettings({ simple = false, more }: { simple?: boolean; mo
         </div>
         <RefreshEngines />
       </div>
+      {!hostedWorkspace && <ProviderCatalog />}
       <EngineSections instances={rows} isReady={isReady} renderEngine={renderEngine} />
       {orphanEndpoints && <div className="px-4"><ClaudeEndpoints /><ClaudeBedrockEndpoints /></div>}
       {orphanCodexEndpoints && <div className="px-4"><CodexEndpoints /></div>}

@@ -88,6 +88,10 @@ export async function existingFolders(folders, validate) {
   return found.filter(Boolean);
 }
 
+export function sharedFolderName(canonical, paths = path) {
+  return (paths.basename(canonical) || canonical.replace(/[\\/]+$/u, "")).slice(0, 120);
+}
+
 /** `homeEdits`: the home folder keeps the editing it asks for, which only the person's own Clouds get (lendAutomatically);
  * any other server gets it read only. */
 export async function validateSharedFolders(folders, { homeEdits = false } = {}) {
@@ -106,7 +110,7 @@ export async function validateSharedFolders(folders, { homeEdits = false } = {})
     const home = folder.home === true && await isHomeFolder(canonical);
     if (!home && (enclosing.has(await identify(canonical)) || ((await volumeRoot(canonical)) && !(await shareableDrive(canonical))))) throw Object.assign(new Error("Choose specific folders or a separate drive, not the entire computer or home folder"), { code: "HOME_OR_ROOT" });
     if (result.some(entry => entry.id === folder.id || entry.path === canonical)) continue;
-    result.push({ id: folder.id, path: canonical, name: path.basename(canonical).slice(0, 120), write: home && !homeEdits ? false : folder.write, ...(home ? { home: true } : {}) });
+    result.push({ id: folder.id, path: canonical, name: sharedFolderName(canonical), write: home && !homeEdits ? false : folder.write, ...(home ? { home: true } : {}) });
   }
   return result;
 }

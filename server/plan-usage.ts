@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { InstanceConfigMap, ProviderSnapshot } from "./contracts.ts";
 import { openWindow, closedWindow, extraLine } from "./plan-windows.ts";
-import { resolveClaudeConfigDir } from "./drivers/claude.ts";
+import { resolveClaudeConfigDir } from "./drivers/catalog-helpers.ts";
 import { codexHome } from "./drivers/codex-identity.ts";
 import { harnessHome, sealedFixture } from "./env-path.ts";
 

@@ -1,8 +1,8 @@
-# DoroBot 1.0.5
+# DoroBot 1.4.5
 
-[查看更新日志](CHANGELOG.md) · [下载 v1.0.5](https://github.com/IwannaYuJie/dorobot/releases/tag/v1.0.5)
+[查看更新日志](CHANGELOG.md) · [下载 v1.4.5](https://github.com/IwannaYuJie/dorobot/releases/tag/v1.4.5)
 
-本版改进任务进度展示、消息同步与历史加载，沿用原有数据格式。更新前请退出正在运行的程序，备份数据目录。
+本版支持独立更新网页与扩展，优化了桌面和手机的聊天体验，沿用原有数据格式。更新前请退出正在运行的程序，备份数据目录。
 
 **面向本地部署与个人自用的多助手 AI 聊天工作台**——基于 [OpenMausBot](https://github.com/milind-soni/OpenMausBot) 二次开发，默认采用复古 QQ 2008 界面风格，支持多引擎接入、多主题切换与多端远程协作。
 
@@ -14,12 +14,12 @@
 
 ## 一键安装
 
-安装脚本下载 [v1.0.5 对应平台的便携包](https://github.com/IwannaYuJie/dorobot/releases/tag/v1.0.5) 并核对 SHA-256。包内已有 Node.js 和编译好的本地服务、网页界面，无需另外安装 Node.js、pnpm 或 Electron。
+安装脚本下载 [v1.4.5 对应平台的便携包](https://github.com/IwannaYuJie/dorobot/releases/tag/v1.4.5) 并核对 SHA-256。包内已有 Node.js 和编译好的本地服务、网页界面，无需另外安装 Node.js、pnpm 或 Electron。
 
 **Windows x64** · 在 PowerShell 中运行
 
 ```powershell
-irm https://raw.githubusercontent.com/IwannaYuJie/dorobot/v1.0.5/install.ps1 | iex
+irm https://raw.githubusercontent.com/IwannaYuJie/dorobot/v1.4.5/install.ps1 | iex
 ```
 
 打开 `%LOCALAPPDATA%\DoroBot`，双击 `DoroBot.cmd`。等窗口显示 `Listening` 后双击 `Pair.cmd`，打开它给出的本机登录链接。
@@ -27,7 +27,7 @@ irm https://raw.githubusercontent.com/IwannaYuJie/dorobot/v1.0.5/install.ps1 | i
 **macOS / Linux** · 在终端中运行（Apple 芯片、Intel Mac、Linux glibc x64 或 ARM64）
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/IwannaYuJie/dorobot/v1.0.5/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/IwannaYuJie/dorobot/v1.4.5/install.sh | bash
 ```
 
 运行 `~/.local/share/dorobot/dorobot`，另开终端执行 `~/.local/share/dorobot/dorobot pair` 获取登录链接。Intel Mac 包不含本地向量嵌入组件。
@@ -132,12 +132,13 @@ pnpm install --frozen-lockfile
 
 ```sh
 pnpm run typecheck
-pnpm run build
+pnpm exec vite build --manifest
 pnpm run build:server
-node dist-server/openmausbot.js serve
+node scripts/build-npm-package.mjs
+node release/npm/cli.js serve
 ```
 
-构建后的 CLI 会自动加载 `dist/` 中的网页和 `skills/` 中的内置技能。默认工作台地址为 `http://127.0.0.1:8799`，本地 Webhook 端口为 `8800`。如果端口已被占用，请改用第 4 步的启动和配对命令。
+构建脚本把网页、界面扩展、执行扩展和技能装入 `release/npm/`。首次启动时自动准备扩展。默认工作台地址为 `http://127.0.0.1:8799`，本地 Webhook 端口为 `8800`。如果端口已被占用，请改用第 4 步的启动和配对命令。
 
 ### 3. 生成一次性配对码并登录
 
@@ -157,7 +158,7 @@ pnpm pair
 
 ```sh
 # 终端 1，启动工作台
-node dist-server/openmausbot.js serve --port 9000
+node release/npm/cli.js serve --port 9000
 
 # 终端 2，生成配对码
 pnpm pair --port 9000

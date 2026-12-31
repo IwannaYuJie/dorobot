@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { rankStickers, type StickerCandidate } from "../extensions/sticker-search/index.ts";
 import type { StickerEmotionKey, StickerRecord } from "../shared/stickers.ts";
 import { getRagService } from "./rag-service.ts";
 import { getStickerEmbeddings, listEmbeddedStickerIds, listStickers, saveStickerEmbedding } from "./stickers-db.ts";
@@ -96,27 +97,18 @@ function cosine(left: Float32Array, right: Float32Array): number {
   return a && b ? dot / Math.sqrt(a * b) : 0;
 }
 
-const NEAR_SCORE_WINDOW = 2.0;
-const BROAD_POOL_LIMIT = 24;
-const FOCUSED_POOL_LIMIT = 8;
-const STRONG_SEMANTIC_SCORE = 1.0;
-
-export function searchStickers(db: DatabaseSync, stickers: readonly StickerRecord[], options: {
+export type StickerSearchOptions = {
   label: string; emotion?: StickerEmotionKey; userText?: string; persona?: string; random?: () => number;
-}): StickerRecord | undefined {
-  const { label, emotion, userText = "", persona = "", random = Math.random } = options;
+};
+
+export function stickerCandidates(db: DatabaseSync, stickers: readonly StickerRecord[], options: StickerSearchOptions) {
+  const { label, emotion, userText = "", persona = "" } = options;
   const relevant = tokens(label);
   const context = tokens(userText.slice(0, 500));
   const query = queries.get(userText.trim().slice(0, 500));
   const vectors = query && query.expiresAt > Date.now()
     ? getStickerEmbeddings(db, query.model, stickers.map(({ id }) => id)) : new Map<string, Float32Array>();
-  const candidates: Array<{
-    sticker: StickerRecord;
-    score: number;
-    emotionMatch: boolean;
-    contextScore: number;
-    semanticScore: number;
-  }> = [];
+  const candidates: StickerCandidate[] = [];
   for (const sticker of stickers) {
     const tags = tokens(stickerDescription(sticker));
     const labelMatch = matches(relevant, tags);
@@ -129,22 +121,20 @@ export function searchStickers(db: DatabaseSync, stickers: readonly StickerRecor
     const semanticScore = semantic * 4;
     const personaMatch = persona.trim() && sticker.meta?.persona
       && persona.toLowerCase().includes(sticker.meta.persona.toLowerCase());
-    const score = Number(emotionMatch) * 20 + labelMatch * 3 + contextScore
-      + semanticScore + Number(Boolean(personaMatch)) * 2;
-    candidates.push({ sticker, score, emotionMatch, contextScore, semanticScore });
+    candidates.push({ id: sticker.id, emotionMatch, labelMatch, contextScore, semanticScore, personaMatch: Boolean(personaMatch) });
   }
-  if (candidates.length === 0) return undefined;
-  candidates.sort((left, right) => right.score - left.score);
-  const best = candidates[0]!;
-  const hasStrongContextOrSemantic = !best.emotionMatch
-    || best.contextScore > 0
-    || best.semanticScore >= STRONG_SEMANTIC_SCORE;
-  const poolLimit = hasStrongContextOrSemantic ? FOCUSED_POOL_LIMIT : BROAD_POOL_LIMIT;
-  const pool = candidates
-    .filter((candidate) => candidate.score >= best.score - NEAR_SCORE_WINDOW)
-    .slice(0, poolLimit);
-  if (pool.length === 1) return pool[0]!.sticker;
+  return candidates;
+}
+
+export function pickSticker(stickers: readonly StickerRecord[], pool: readonly unknown[], random = Math.random) {
+  if (!pool.length) return undefined;
+  if (pool.length === 1) return stickers.find(sticker => sticker.id === pool[0]);
   const raw = random();
   const clamped = Number.isFinite(raw) ? Math.min(Math.max(raw, 0), 0.999999999999) : 0;
-  return pool[Math.floor(clamped * pool.length)]?.sticker;
+  const id = pool[Math.floor(clamped * pool.length)];
+  return stickers.find(sticker => sticker.id === id);
+}
+
+export function searchStickers(db: DatabaseSync, stickers: readonly StickerRecord[], options: StickerSearchOptions) {
+  return pickSticker(stickers, rankStickers(stickerCandidates(db, stickers, options)), options.random);
 }

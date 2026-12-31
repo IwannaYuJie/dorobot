@@ -24,6 +24,7 @@ export const BROWSER_HANDED_OVER =
 
 export interface BrowserSeatDeps {
   resources: Pick<TurnResources, "blocker" | "owns" | "releaseOne" | "startWaiting" | "stopWaiting">;
+  releaseSession?(owner: TurnOwner, resource: string): void;
   claim(owner: TurnOwner, resource: string): boolean;
   active(owner: TurnOwner): boolean;
   /** A bot call, or a person's hands, in this browser right now. */
@@ -53,6 +54,7 @@ export function createBrowserSeats(deps: BrowserSeatDeps) {
     const seen = lastUse.get(resource);
     if (seen?.generation !== holder.generation) { lastUse.set(resource, { generation: holder.generation, at: now() }); return; }
     if (now() - seen.at < idleMs || deps.working(session)) return;
+    deps.releaseSession?.(holder, resource);
     deps.resources.releaseOne(resource, holder);
     for (const [generation, owner] of handedOver) if (!deps.active(owner)) handedOver.delete(generation);
     handedOver.set(holder.generation, holder);

@@ -46,7 +46,7 @@ function loadServiceWorker(fetchImpl: (request: { url: string }) => Promise<unkn
     clients: { claim: async () => undefined },
   };
   vm.runInNewContext(SW_SOURCE, { self: selfObj, caches, fetch: fetchImpl, URL, Set, Promise });
-  return { listeners, stores, deletedCaches };
+  return { listeners, stores, deletedCaches, caches };
 }
 
 describe("public/sw.js asset cache guard", () => {
@@ -108,6 +108,31 @@ describe("public/sw.js asset cache guard", () => {
     });
     return result;
   }
+
+  it("leaves release and extension metadata to the network", () => {
+    const sw = loadServiceWorker(async () => makeResponse("application/json"));
+    for (const path of ["/web-release.json", "/extensions/catalog.json"]) {
+      let handled = false;
+      sw.listeners.get("fetch")!({
+        request: { url: "https://doro.example" + path, method: "GET", mode: "cors", headers: new Headers() },
+        respondWith: () => { handled = true; },
+      });
+      expect(handled).toBe(false);
+    }
+  });
+
+  it("loads the shell and chunks over the network if static cache access fails", async () => {
+    const response = makeResponse("text/html");
+    const sw = loadServiceWorker(async () => response);
+    sw.caches.open = async () => { throw new Error("cache unavailable"); };
+    expect(await navigate(sw, "/?_doroReload=123")).toBe(response);
+    let asset: Promise<unknown> | undefined;
+    sw.listeners.get("fetch")!({
+      request: { url: "https://doro.example/assets/a.js", method: "GET", mode: "cors", headers: new Headers() },
+      respondWith: (result: Promise<unknown>) => { asset = result; },
+    });
+    expect(await asset).toBe(response);
+  });
 
   it("shares one shell key across deep links, excluding other navigations even offline", async () => {
     let offline = false;

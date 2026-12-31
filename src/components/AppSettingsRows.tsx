@@ -156,10 +156,10 @@ export function FollowUpRow({ simple = false }: { simple?: boolean }) {
   );
 }
 
-export function ColorUserBubblesRow({ simple = false }: { simple?: boolean }) {
+export function ColorUserBubblesRow({ simple = false, title }: { simple?: boolean; title?: string }) {
   const enabled = useColorUserBubbles();
   return (
-    <SettingRow title={t(simple ? "settings.userBubbles.simpleTitle" : "settings.userBubbles.title")} subtitle={simple ? undefined : t("settings.userBubbles.subtitle")}>
+    <SettingRow title={title ?? t(simple ? "settings.userBubbles.simpleTitle" : "settings.userBubbles.title")} subtitle={simple ? undefined : t("settings.userBubbles.subtitle")}>
       <Switch
         checked={enabled}
         aria-label={t("settings.userBubbles.aria")}

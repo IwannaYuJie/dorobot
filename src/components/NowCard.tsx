@@ -9,6 +9,7 @@ import { friendlyNowPhrases } from "@/lib/friendly-activity";
 import { t } from "@/lib/i18n";
 import { turnNowPhrases } from "@/lib/live-activity";
 import { nowSteps, type NowStep, type NowStepState } from "@/lib/now-steps";
+import { useActivitySlotAvailable } from "@/shell/activity-api";
 
 const MARK: Record<NowStepState, string> = { done: "✓", failed: "✕", now: "●" };
 const STATE: Record<NowStepState, LocaleKey> = { done: "chat.now.stateDone", failed: "chat.now.stateFailed", now: "chat.now.stateNow" };
@@ -54,7 +55,11 @@ export function useTurnNow(bot: Pick<Bot, "id" | "name" | "threadId">, messages:
   const tail = status?.activity === "command" && "tail" in status ? status.tail : undefined;
   const turnId = live.turnId ?? lastMessage?.turnId;
   const remote = typeof window !== "undefined" && window.ogb?.remoteClient?.active === true;
-  const openActivity = remote ? undefined : () => {
+  const activityAvailable = useActivitySlotAvailable({
+    mode: advanced ? "advanced" : "simple",
+    surface: remote ? "paired" : (typeof window !== "undefined" && window.ogb ? "desktop" : "web"),
+  });
+  const openActivity = remote || !activityAvailable ? undefined : () => {
     focusActivityRun({ botId: bot.id, threadId: bot.threadId, ...(turnId ? { turnId } : {}) });
     dispatch({ type: "toggleActivity", open: true });
   };

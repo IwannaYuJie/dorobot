@@ -42,6 +42,7 @@ import { WindowFrameBar } from "@/components/WindowFrameBar";
 import { cn } from "@/lib/cn";
 import { NoEngines } from "@/components/NoEngines";
 import { invitedToTeam, teamWelcomeDue, useTeamWelcomeRecord } from "@/lib/team-welcome";
+import { AppReloadButton } from "./components/AppReloadButton";
 import { EmptyChatShell } from "@/components/onboarding/EmptyChatShell";
 import { t } from "@/lib/i18n";
 import { botCycleStep, shouldOpenKeyboardShortcuts } from "@/lib/keyboard-shortcuts";
@@ -59,6 +60,7 @@ import { useAiSwitchKeeper } from "@/lib/ai-switch";
 import { useChiefStepOpen } from "@/lib/default-bot";
 import { useSessionEnded } from "@/lib/session-ended";
 import { PairPage } from "./pair/PairPage";
+import { UiCatalogProvider } from "@/shell/slots";
 
 function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
   const { state, dispatch } = useStore();
@@ -310,6 +312,9 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
         <Menu size={18} className="max-md:hidden" />
         <ChevronLeft size={20} aria-hidden="true" className="hidden max-md:block" />
       </button>}
+      {!sidebarInline && !drawerOpen && state.activeView === "chat" && (
+        <AppReloadButton className="absolute start-13 top-2.5 z-30 flex size-10 items-center justify-center rounded-full border border-hairline bg-card text-ink hover:bg-raised md:hidden" />
+      )}
       {drawerOpen && !calendarFocus && (
         <div
           aria-hidden
@@ -397,7 +402,13 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
         <RoomPanel key={`room:${group.id}`} group={group} overlay={notificationFeed && state.notificationsOpen && !twoSidePanelsFit} />
       )}
       {!remoteClient && !state.forkPanel && state.inspectorOpen && bot && <InspectorPanel key={bot.threadId} bot={bot} />}
-      {!remoteClient && state.activityOpen && bot && <ActivityPanel key={`activity:${bot.id}`} bot={bot} />}
+      {!remoteClient && state.activityOpen && bot && (
+        <ActivityPanel
+          key={`activity:${bot.id}`}
+          bot={bot}
+          slotContext={{ mode: advanced ? "advanced" : "simple", surface: window.ogb ? "desktop" : "web" }}
+        />
+      )}
       {inboxShown && <InboxPanel />}
       {notificationTray && state.notificationsOpen && <NotificationsPanel />}
       {notificationTray && !framed && <NotificationRail />}
@@ -435,9 +446,11 @@ function Application() {
   return (
     <DesktopCapabilitiesProvider>
       <StoreProvider>
-        <ThreadRefsProvider>
-          <QQProfileProvider><Shell viewer={viewer} /></QQProfileProvider>
-        </ThreadRefsProvider>
+        <UiCatalogProvider>
+          <ThreadRefsProvider>
+            <QQProfileProvider><Shell viewer={viewer} /></QQProfileProvider>
+          </ThreadRefsProvider>
+        </UiCatalogProvider>
         <NewBotNameHost />
                 <GuidedTour />
         <LiveCallHost />

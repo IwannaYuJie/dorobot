@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { useAdvancedMode } from "@/lib/interface-mode";
@@ -36,7 +36,7 @@ export function MessageInlineEditor({
   const sendKey = useSendKey();
   const ref = useRef<HTMLTextAreaElement>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
     el.focus();
@@ -63,7 +63,7 @@ export function MessageInlineEditor({
       data-look={isUser ? "user-bubble" : "bot-bubble"}
       data-chat-bubble={simple ? "simple" : ""}
       className={cn(
-        "w-full",
+        "w-full scroll-my-2",
         simple
           ? cn(
               SIMPLE_BUBBLE_MAX,

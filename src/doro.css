@@ -238,8 +238,8 @@
     position: relative;
     z-index: 1;
     margin-top: -54px;
-    margin-right: 100px;
-    padding-right: 0;
+    margin-inline-end: 144px;
+    padding-inline-end: 0;
     padding-bottom: 10px;
   }
 }
@@ -1902,5 +1902,11 @@
 @scope (:is([data-skin="midnight"], [data-skin="paper-night"]):not([data-skin-preview])) to ([data-skin]) {
   :is([data-look="message-user"], [data-look="message-bot"]) img[data-attachment-thumbnail]:not(:hover) {
     filter: brightness(0.86);
+  }
+}
+
+@media (max-width: 767.98px) {
+  [data-chathead-identity], [data-roomhead-identity] {
+    margin-inline-start: 44px;
   }
 }

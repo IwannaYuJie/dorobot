@@ -146,7 +146,7 @@ it("picks a run that a restart cut off up again once on the next start, and neve
   await expect.poll(async () => (await s.run(id))?.retried, { timeout: hostTimeout(20_000) }).toBe("restarted");
   await expect.poll(async () => (await s.run(id))?.status, { timeout: hostTimeout(60_000) }).toBe("completed");
   expect(await s.runs()).toMatchObject([{ id, threadId, retried: "restarted", status: "completed" }]);
-  expect(JSON.stringify(JSON.parse(readFileSync(s.dump, "utf8")).prompt)).toContain("this run's first start was cut off when OpenMausBot restarted");
+  expect(JSON.stringify(JSON.parse(readFileSync(s.dump, "utf8")).prompt)).toContain("this run's first start was cut off when DoroBot restarted");
   await new Promise((resolve) => setTimeout(resolve, 3_000));
   const sent = await s.prompts(threadId);
   expect(sent.filter((text) => text.includes(ROUTINE_HEADER))).toHaveLength(2);
@@ -158,12 +158,22 @@ it("picks a run that a restart cut off up again once on the next start, and neve
 }, hostTimeout(120_000));
 
 it("keeps an ACP engine's run that a graceful shutdown cut off, and starts it once more on the next start", async () => {
-  fixture = await launchVerificationServer({}, undefined, undefined, undefined, undefined, undefined, ["cline"]);
+  fixture = await launchVerificationServer({});
   const { url, dataDir, logPath } = fixture.info;
   const configPath = join(dataDir, "config.json");
-  const acpMode = (mode: string) => {
+  const model = "grok-4.7";
+  const promptPath = join(dataDir, "acp-prompts.jsonl");
+  const prompts = () => readFileSync(promptPath, "utf8").split("\n").filter(Boolean);
+  const acpMode = (mode: "hang" | "happy") => {
     const config = JSON.parse(readFileSync(configPath, "utf8"));
-    config.instances.cline.environment.FAKE_ACP_MODE = mode;
+    config.instances.grok = {
+      driver: "grokAgent", displayName: "Recovery fixture",
+      config: { cli: join(process.cwd(), "server/testing/fake-acp-cli.ts") },
+      environment: {
+        FAKE_ACP_GROK_VERSION: "1.0.41", FAKE_ACP_SESSION_MODELS: model, FAKE_ACP_MODELS: model,
+        FAKE_ACP_MODE: mode, FAKE_ACP_PROMPT_APPEND_FILE: promptPath,
+      },
+    };
     writeFileSync(configPath, JSON.stringify(config));
   };
   const restart = async () => {
@@ -181,13 +191,13 @@ it("keeps an ACP engine's run that a graceful shutdown cut off, and starts it on
   acpMode("hang");
   await restart();
   const { bot } = await cli("new-bot", "--name", "Inbox bot");
-  await cli("set-model", "--bot", bot.id, "--instance", "cline", "--model", "cline-default");
+  await cli("set-model", "--bot", bot.id, "--instance", "grok", "--model", model);
   const { routine } = await api("POST", "/api/routines", { name: "Inbox brief", prompt: "Summarise my inbox.", botId: bot.id, enabled: false,
     schedule: { type: "cron", expression: "0 7 * * *", timeZone: "Europe/London" } });
   const { run } = await api("POST", `/api/routines/${routine.id}/run`);
   const read = async () => ((await api("GET", "/api/routines").catch(() => ({ runs: [] }))).runs as any[]).find((candidate) => candidate.id === run.id);
   await expect.poll(async () => (await read())?.status, { timeout: hostTimeout(15_000) }).toBe("running");
-  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  await expect.poll(prompts, { timeout: hostTimeout(15_000) }).toHaveLength(1);
 
   await waitForExit(restarted, { signal: "SIGTERM" });
   expect(JSON.parse(readFileSync(join(dataDir, "routines.json"), "utf8")).runs).toMatchObject([{ id: run.id, status: "running" }]);
@@ -195,6 +205,7 @@ it("keeps an ACP engine's run that a graceful shutdown cut off, and starts it on
   await restart();
   await expect.poll(async () => (await read())?.status, { timeout: hostTimeout(60_000) }).toBe("completed");
   expect(await read()).toMatchObject({ retried: "restarted" });
+  expect(prompts()).toHaveLength(2);
 }, hostTimeout(120_000));
 
 it("waits for the conversation it joins to be free instead of failing, then runs there", async () => {

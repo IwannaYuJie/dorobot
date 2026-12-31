@@ -2,24 +2,16 @@ import type { DatabaseSync } from "node:sqlite";
 
 import type { RequestAuth } from "../request-auth.ts";
 import type { BotRecord } from "../store.ts";
-import { readTaskBoard, type TaskBoardBuildDeps, type TaskBoardReadDeps } from "../task-board.ts";
+import { createTaskBoardData } from "../host/tool-data.ts";
+import type { TaskBoardBuildDeps, TaskBoardReadDeps } from "../task-board.ts";
 import { isAllowedSpecPath, isSingleWindowThread, projectBoardItem } from "../task-projects.ts";
-import {
-  TASK_BOARD_MAX_NOTE,
-  TASK_BOARD_MAX_TITLE,
-  deleteTaskBoardRow,
-  deleteTaskProjectRow,
-  getTaskProjectByLeadThread,
-  getTaskProjectRow,
-  upsertTaskProjectRow,
-  getTaskBoardRow,
-  upsertTaskBoardRow,
-} from "../task-board-db.ts";
+import { TASK_BOARD_MAX_NOTE, TASK_BOARD_MAX_TITLE } from "../task-board-db.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 export interface TaskBoardRouteDeps {
   store: TaskBoardBuildDeps["store"];
   db: () => DatabaseSync;
+  toolData?: ReturnType<typeof createTaskBoardData>;
   handoffs: TaskBoardReadDeps["handoffs"];
   hasThreadHandoffs?: (threadId: string) => boolean;
   threadBusy: (botId: string, threadId: string) => boolean;
@@ -35,7 +27,6 @@ export interface TaskBoardRouteDeps {
 export function createTaskBoardRoutes(deps: TaskBoardRouteDeps): RouteHandler {
   const {
     store,
-    db,
     handoffs,
     threadBusy,
     groupTurnBusy,
@@ -50,13 +41,14 @@ export function createTaskBoardRoutes(deps: TaskBoardRouteDeps): RouteHandler {
     (deps.isThreadVisible?.(auth, threadId) ?? true);
   const threadVisibilityRefusal = (auth: RequestAuth, threadId: string): string | null =>
     cloudThreadRefusal(auth, threadId) ?? (deps.isThreadVisible && !deps.isThreadVisible(auth, threadId) ? "Task board item not found" : null);
-  const boardDeps = { store, db, handoffs, threadBusy, groupTurnBusy, openPersonCard, boardActivity, isThreadVisible, botAvatarUrl };
+  const board = deps.toolData ?? createTaskBoardData(deps.db);
+  const boardDeps = { store, handoffs, threadBusy, groupTurnBusy, openPersonCard, boardActivity, isThreadVisible, botAvatarUrl };
   const notFound = { error: "Task board item not found" };
 
   return async ({ req, res, method, path, auth, json, readBody }) => {
     if (path === "/api/task-board" && method === "GET") {
-      const board = await readTaskBoard(boardDeps, auth);
-      return json(res, 200, { ok: true, ...board });
+      const snapshot = await board.read(boardDeps, auth);
+      return json(res, 200, { ok: true, ...snapshot });
     }
 
     if (path === "/api/task-board" && method === "POST") {
@@ -108,7 +100,7 @@ export function createTaskBoardRoutes(deps: TaskBoardRouteDeps): RouteHandler {
         publisherBotId = botOwner?.id ?? null;
         groupId = groupOwner?.id ?? null;
       }
-      const row = upsertTaskBoardRow(db(), {
+      const row = board.open().upsert({
         id: kind === "thread" && originThreadId ? originThreadId : undefined,
         kind,
         publisherBotId,
@@ -132,57 +124,31 @@ export function createTaskBoardRoutes(deps: TaskBoardRouteDeps): RouteHandler {
 
     if (path === "/api/task-board/archive-completed" && method === "POST") {
       const now = Date.now();
-      const database = db();
-      const current = await readTaskBoard(boardDeps, auth, now, { excerptLimit: 0, includeAllCompleted: true });
-      const targets = current.items.filter(item => item.status === "completed" && !item.pinned);
-      const archivedIds: string[] = [];
-      if (targets.length) {
-        database.exec("SAVEPOINT archive_completed_tasks");
-        try {
-          for (const target of targets) {
-            const archivedAt = Math.max(now, target.lastActivityAt);
-            if (target.kind === "project") {
-              const project = getTaskProjectRow(database, target.id);
-              if (!project) continue;
-              upsertTaskProjectRow(database, { ...project, archivedAt, updatedAt: Math.max(project.updatedAt, now) });
-            } else {
-              const existing = getTaskBoardRow(database, target.id);
-              upsertTaskBoardRow(database, existing ? { id: existing.id, archivedAt } : {
-                id: target.id, kind: target.kind, publisherBotId: target.publisherBotId,
-                originThreadId: target.originThreadId ?? target.id, groupId: target.groupId, archivedAt,
-              });
-            }
-            archivedIds.push(target.id);
-          }
-          database.exec("RELEASE archive_completed_tasks");
-        } catch (error) {
-          database.exec("ROLLBACK TO archive_completed_tasks; RELEASE archive_completed_tasks");
-          throw error;
-        }
-      }
+      const data = board.open();
+      const current = await board.read(boardDeps, auth, now, { excerptLimit: 0, includeAllCompleted: true });
+      const archivedIds = data.archiveCompleted(current, now);
       if (archivedIds.length) broadcast({ kind: "task_board.updated", at: now });
-      const nextBoard = await readTaskBoard(boardDeps, auth, now);
+      const nextBoard = await board.read(boardDeps, auth, now);
       return json(res, 200, { ok: true, archivedCount: archivedIds.length, archivedIds, ...nextBoard });
     }
 
     const m = path.match(/^\/api\/task-board\/([\w-]+)$/);
     if (m && method === "GET") {
-      const item = (await readTaskBoard(boardDeps, auth, Date.now(), { detailId: m[1], excerptLimit: 8_000 })).items[0];
+      const item = (await board.read(boardDeps, auth, Date.now(), { detailId: m[1], excerptLimit: 8_000 })).items[0];
       return item ? json(res, 200, { ok: true, item }) : json(res, 404, notFound);
     }
 
     if (m && (method === "PATCH" || method === "DELETE")) {
       const id = m[1]!;
-      const database = db();
-      const getProject = () => getTaskProjectRow(database, id) ?? getTaskProjectByLeadThread(database, id);
-      let project = getProject();
+      const data = board.open();
+      let project = data.project(id);
       if (!project) {
-        await readTaskBoard(boardDeps, auth, Date.now(), { detailId: id, excerptLimit: 0 });
-        project = getProject();
+        await board.read(boardDeps, auth, Date.now(), { detailId: id, excerptLimit: 0 });
+        project = data.project(id);
       }
       if (project && (!isThreadVisible(auth, project.leadThreadId) ||
           (project.chiefMainThreadId && !isThreadVisible(auth, project.chiefMainThreadId)))) return json(res, 404, notFound);
-      const existing = getTaskBoardRow(database, id);
+      const existing = data.get(id);
       if (existing?.originThreadId) {
         const refusal = threadVisibilityRefusal(auth, existing.originThreadId);
         if (refusal) return json(res, 404, { error: refusal });
@@ -196,7 +162,7 @@ export function createTaskBoardRoutes(deps: TaskBoardRouteDeps): RouteHandler {
       }
 
       if (method === "DELETE") {
-        const deleted = project ? deleteTaskProjectRow(database, id) : deleteTaskBoardRow(database, id);
+        const deleted = project ? data.deleteProject(id) : data.delete(id);
         if (!deleted) return json(res, 404, { error: "Task board item not found" });
         broadcast({ kind: "task_board.updated", at: Date.now() });
         return json(res, 200, { ok: true, id });
@@ -216,7 +182,7 @@ export function createTaskBoardRoutes(deps: TaskBoardRouteDeps): RouteHandler {
         return json(res, status, { error: error instanceof Error ? error.message : "Invalid request body" });
       }
       if (project) {
-        project = getProject();
+        project = data.project(id);
         if (!project || !isThreadVisible(auth, project.leadThreadId) ||
             (project.chiefMainThreadId && !isThreadVisible(auth, project.chiefMainThreadId))) return json(res, 404, notFound);
         const customTitle = body.customTitle !== undefined ? body.customTitle : body.title;
@@ -235,7 +201,7 @@ export function createTaskBoardRoutes(deps: TaskBoardRouteDeps): RouteHandler {
             return json(res, 400, { error: "specPath must be a .md file within an allowed project directory" });
           }
         }
-        const row = upsertTaskProjectRow(database, {
+        const row = data.upsertProject({
           ...project,
           ...(customTitle !== undefined ? { customTitle: maxString(customTitle, TASK_BOARD_MAX_TITLE).trim() || null } : {}),
           ...(body.manualNote !== undefined ? { manualNote: maxString(body.manualNote, TASK_BOARD_MAX_NOTE) } : {}),
@@ -259,7 +225,7 @@ export function createTaskBoardRoutes(deps: TaskBoardRouteDeps): RouteHandler {
       }
 
       const customTitle = body.customTitle !== undefined ? body.customTitle : body.title;
-      const row = upsertTaskBoardRow(database, {
+      const row = data.upsert({
         id,
         kind: existing?.kind ?? (isThreadItem ? "thread" : "manual"),
         publisherBotId: existing?.publisherBotId ?? threadOwnerBot?.id ?? null,

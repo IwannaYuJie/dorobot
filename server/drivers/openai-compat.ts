@@ -2,12 +2,13 @@
 // other endpoints that speak the OpenAI chat-completions contract.
 import { titleCaseModelId, type ModelCatalog, type ProviderDriver } from "../contracts.ts";
 import { operatorEnvKey } from "../credential-env.ts";
-import { isLoopback } from "../provider-key-check.ts";
+import { DEFAULT_KEY_ENV, OWN_KEY_ENVS, decodeCompatConfig, onThisNetwork, type OpenAICompatConfig } from "./catalog-helpers.ts";
+export { MAX_REPLY_WAIT_MINUTES, onThisNetwork, type OpenAICompatConfig } from "./catalog-helpers.ts";
 import { lmStudioV1Catalog } from "./local-inject.ts";
 import { isContextName, isOllama, pickedName, serveWithWindow } from "./ollama-context.ts";
 import { isOllamaServer, OLLAMA_PLACEHOLDER_KEY, ollamaOrigin, ollamaUnavailable, onOllamaPort, probeOllama, thinkingEffort, type OllamaModel, type OllamaStatus } from "./ollama.ts";
 import { createOpenAIChatRuntime } from "./openai-chat.ts";
-import { decodeReasoningEfforts, reasoningBody, reasoningCatalog, reasoningChoices, rememberReasoning, waitForCatalog, type ReasoningChoices } from "./compat-reasoning.ts";
+import { reasoningBody, reasoningCatalog, reasoningChoices, rememberReasoning, waitForCatalog, type ReasoningChoices } from "./compat-reasoning.ts";
 import {
   freeDefault, freeFallbackCatalog, freeLabel, freeToolModels, freeToolsFirst, isOpenRouterOrigin, openRouterFreeTier,
   withOpenRouterTurns, type OpenRouterModelRow,
@@ -26,12 +27,6 @@ const livenessEveryMs = () => {
   const value = Number(process.env.OPENMAUS_OPENAI_COMPAT_PROBE_MS);
   return Number.isSafeInteger(value) && value >= 100 ? value : LIVENESS_EVERY_MS;
 };
-/** Ollama, LM Studio or llama.cpp on this machine or a home or office network: asking it for its models is free. */
-export function onThisNetwork(url: string): boolean {
-  let host: string;
-  try { host = new URL(url).hostname.replace(/^\[|\]$/g, ""); } catch { return false; }
-  return isLoopback(host) || host.endsWith(".local") || /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host) || /^f[cd][0-9a-f]{2}:/i.test(host);
-}
 const DEFAULT_MODELS: ModelCatalog = {
   default: "meta-llama/llama-3.3-70b-instruct",
   options: [
@@ -53,11 +48,6 @@ const localFacts = ({ bytes, parameters, quantization, tools, vision }: OllamaMo
   ...(bytes ? { bytes } : {}), ...(parameters ? { parameters } : {}), ...(quantization ? { quantization } : {}),
   ...(tools !== undefined ? { tools } : {}), ...(vision !== undefined ? { vision } : {}),
 });
-
-const DEFAULT_KEY_ENV = "OPENAI_COMPAT_API_KEY";
-/** A provider's own key: such an instance never falls back to the workspace OpenAI-compatible key, URL,
- * model or routing. */
-const OWN_KEY_ENVS = new Set(["OMB_OPENAI_API_KEY", "OMB_OPENROUTER_API_KEY"]);
 
 const OPENAI_MODELS: ModelCatalog = {
   default: "gpt-5",
@@ -87,27 +77,6 @@ export function isOpenAIChatModel(id: string): boolean {
   if (!/^(gpt-|chatgpt-|o\d)/i.test(id)) return false;
   return !/(audio|realtime|tts|transcribe|search|image|embedding|moderation|instruct|codex|computer-use|deep-research|-pro\b)/i.test(id);
 }
-
-export interface OpenAICompatConfig {
-  tools?: boolean;
-  url: string;
-  apiKeyEnv: string;
-  /** Which model list the server serves besides /models: OpenAI's own, LM Studio's native /api/v1/models, or
-   * Ollama's /api/tags. */
-  catalog?: "openai" | "lmstudio" | "ollama";
-  key?: string;
-  model?: string;
-  provider?: string;
-  managedModels?: string[];
-  /** Optional model-specific reasoning choices for endpoints that do not advertise them. */
-  reasoningEfforts?: Record<string, string[]>;
-  /** How long a turn waits for the next piece of a reply before giving up; unset follows the server's default. */
-  replyWaitMinutes?: number;
-}
-
-const CATALOGS = ["openai", "lmstudio", "ollama"] as const;
-export const MAX_REPLY_WAIT_MINUTES = 60;
-const isReplyWait = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 1 && (value as number) <= MAX_REPLY_WAIT_MINUTES;
 
 function positiveTokens(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
@@ -144,37 +113,6 @@ function loopbackLmStudioV1Url(baseUrl: string): string | null {
   }
 }
 
-function decodeConfig(raw: unknown): OpenAICompatConfig {
-  const config = (raw ?? {}) as Record<string, unknown>;
-  const reasoningEfforts = decodeReasoningEfforts(config.reasoningEfforts);
-  if (config.tools !== undefined && typeof config.tools !== "boolean") throw new Error("tools must be a boolean");
-  if (config.managedModels !== undefined && (!Array.isArray(config.managedModels) || !config.managedModels.length || config.managedModels.some(model => typeof model !== "string" || !model.trim()))) throw new Error("Invalid managed models.");
-  const ownKey = typeof config.apiKeyEnv === "string" && OWN_KEY_ENVS.has(config.apiKeyEnv);
-  if (config.catalog !== undefined && !CATALOGS.includes(config.catalog as never)) throw new Error("catalog must be \"openai\", \"lmstudio\" or \"ollama\"");
-  if (config.replyWaitMinutes !== undefined && !isReplyWait(config.replyWaitMinutes)) throw new Error(`replyWaitMinutes must be a whole number from 1 to ${MAX_REPLY_WAIT_MINUTES}`);
-  const envUrl = ownKey ? undefined : process.env.OPENAI_COMPAT_URL;
-  return {
-    ...(config.tools !== undefined ? { tools: config.tools as boolean } : {}),
-    ...(config.managedModels ? { managedModels: config.managedModels as string[] } : {}),
-    ...(reasoningEfforts ? { reasoningEfforts } : {}),
-    ...(isReplyWait(config.replyWaitMinutes) ? { replyWaitMinutes: config.replyWaitMinutes } : {}),
-    url: (typeof config.url === "string" && config.url ? config.url : envUrl || "https://openrouter.ai/api/v1")
-      .replace(/\/+$/, ""),
-    apiKeyEnv: typeof config.apiKeyEnv === "string" && config.apiKeyEnv
-      ? config.apiKeyEnv
-      : DEFAULT_KEY_ENV,
-    ...(CATALOGS.includes(config.catalog as never) ? { catalog: config.catalog as OpenAICompatConfig["catalog"] } : {}),
-    key: typeof config.key === "string" && config.key ? config.key : undefined,
-    model: typeof config.model === "string" && config.model
-      ? config.model
-      : ownKey ? undefined : process.env.OPENAI_COMPAT_MODEL || undefined,
-    // An explicit empty override disables inherited routing; absent still inherits the global pin.
-    provider: typeof config.provider === "string"
-      ? config.provider || undefined
-      : ownKey ? undefined : process.env.OPENAI_COMPAT_PROVIDER || undefined,
-  };
-}
-
 export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
   driverKind: DRIVER_KIND,
   metadata: {
@@ -188,8 +126,8 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
     settings: "connections",
     signInCommand: "Save an OpenAI-compatible API key in Settings → API keys, or set OPENAI_COMPAT_API_KEY on the server.",
   },
-  decodeConfig,
-  defaultConfig: () => decodeConfig({}),
+  decodeConfig: decodeCompatConfig,
+  defaultConfig: () => decodeCompatConfig({}),
 
   async create(input) {
     const { config } = input;
@@ -437,6 +375,8 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
         }),
       },
     });
-    return openRouter && loading ? withOpenRouterTurns(runtime, loading) : runtime;
+    if (openRouter && loading) return withOpenRouterTurns(runtime, loading);
+    if (loading && "chatHost" in input) Object.assign(runtime, { startupModelRefresh: loading.then(() => {}) });
+    return runtime;
   },
 };

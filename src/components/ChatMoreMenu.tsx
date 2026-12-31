@@ -28,6 +28,7 @@ import { UsageBars } from "./EngineUsage";
 import { useConversationSide } from "./TeamSideSwitch";
 import { tasksOfSide } from "@/state/team-side";
 import { openConversationDialog, shareChoices } from "./conversation-share/conversation-share";
+import { useActivitySlotAvailable } from "@/shell/activity-api";
 
 /** One item list for the chat's ⋯ menu wherever it sits; it lists the threads whenever the sidebar hides them. The
  * Simple bot panel draws the same items as rows, and its Share button holds the two that export. */
@@ -44,6 +45,10 @@ export function useChatMoreItems(profile: Bot, phoneHeader = false): { items: Si
   const stickersOn = profile.stickerConfig?.enabled === true;
   const [copyStatus, setCopyStatus] = useState<"copied" | "failed" | null>(null);
   const remoteClient = window.ogb?.remoteClient?.active === true;
+  const activityAvailable = useActivitySlotAvailable({
+    mode: advanced ? "advanced" : "simple",
+    surface: remoteClient ? "paired" : window.ogb ? "desktop" : "web",
+  });
   const usage = usageSummary(bot, state.instances);
   const hasMessages = messages.length > 0;
   const contextAction = useContextAction();
@@ -197,6 +202,7 @@ export function useChatMoreItems(profile: Bot, phoneHeader = false): { items: Si
       label: t("activity.panel.title"),
       icon: <ListChecks size={16} />,
       active: state.activityOpen,
+      disabled: !activityAvailable,
       separatorBefore: !usage,
       onSelect: () => dispatch({ type: "toggleActivity" }),
     } satisfies SidebarMenuItem, {

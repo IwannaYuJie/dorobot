@@ -272,6 +272,12 @@ export function useTranscriptViewport<T extends { id: string; role?: string }>({
   }, [followEvent]);
   const onTranscriptResize = useCallback(() => {
     const el = scrollRef.current;
+    const editor = el?.querySelector("[data-message-inline-editor]:focus-within");
+    if (editor) {
+      editor.scrollIntoView({ block: "nearest" });
+      noteLeftEnd();
+      return;
+    }
     if (el && !followBottomGrowth(el, followRef.current, smoothFollow())) noteLeftEnd();
   }, [noteLeftEnd, smoothFollow]);
   useBottomFollowResize(scrollRef, transcriptRef, transcriptShown ? transcriptKey : null, onTranscriptResize);
@@ -285,17 +291,45 @@ export function useTranscriptViewport<T extends { id: string; role?: string }>({
 
   // A remembered row is put back before the first paint and held while late layout settles; any move of the reader's
   // own stops that.
-  useLayoutEffect(() => {
-    const el = scrollRef.current, list = transcriptRef.current, restore = current.restore;
-    if (!el || !list || !restore) return;
+  const currentRef = useRef(current);
+  currentRef.current = current;
+  const visitNavStartRef = useRef<{ visit: TranscriptVisit; navigations: number }>({
+    visit: current,
+    navigations: navigationCount.current,
+  });
+  if (visitNavStartRef.current.visit !== current) {
+    visitNavStartRef.current = { visit: current, navigations: navigationCount.current };
+  }
+  const restoredVisitRef = useRef<TranscriptVisit | null>(null);
+
+  const applyRestore = useCallback((force: boolean): boolean => {
+    const el = scrollRef.current, list = transcriptRef.current, visit = currentRef.current;
+    const restore = visit.restore;
+    if (!el || !list || !restore || followRef.current) return false;
+    if (!force && restoredVisitRef.current === visit) return false;
+    if (navigationCount.current !== visitNavStartRef.current.navigations) return false;
     const navigations = navigationCount.current;
     const target = () => rowScrollTop(el, list, restore.rowId, restore.offsetWithinRow);
     const top = target();
-    if (top === undefined) return;
+    if (top === undefined) return false;
+    restoredVisitRef.current = visit;
     el.scrollTop = top;
     lastTop.current = top;
-    settleScroll(el, target, () => navigationCount.current !== navigations || followNow.current.key !== current.key);
-  }, [current]);
+    settleScroll(el, target, () => navigationCount.current !== navigations || followNow.current.key !== visit.key);
+    return true;
+  }, []);
+
+  const syncSlotViewport = useCallback((force = false) => {
+    if (applyRestore(force)) return;
+    const el = scrollRef.current;
+    if (!el || !followRef.current) return;
+    el.scrollTo({ top: el.scrollHeight });
+    lastTop.current = el.scrollTop;
+  }, [applyRestore]);
+
+  useLayoutEffect(() => {
+    applyRestore(false);
+  }, [current, applyRestore]);
 
   const appliedFocus = useRef<number | null>(null);
   // Before the follow scroll below: a search jump into the conversation just opened wins over its end.
@@ -551,6 +585,7 @@ export function useTranscriptViewport<T extends { id: string; role?: string }>({
     showLater,
     loadOlder,
     jumpToLatest,
+    syncSlotViewport,
     scrollHandlers,
   };
 }

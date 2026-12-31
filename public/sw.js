@@ -38,6 +38,14 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+async function openStaticCache(name) {
+  try {
+    return await caches.open(name);
+  } catch {
+    return null;
+  }
+}
+
 function isBypassPath(pathname) {
   return (
     pathname.startsWith("/api/") ||
@@ -71,7 +79,8 @@ self.addEventListener("fetch", (event) => {
   // 1. Vite content-hashed assets: Cache-First
   if (url.pathname.startsWith("/assets/")) {
     event.respondWith(
-      caches.open(ASSET_CACHE).then(async (cache) => {
+      openStaticCache(ASSET_CACHE).then(async (cache) => {
+        if (!cache) return fetch(request);
         const cached = await cache.match(request);
         if (cached) return cached;
         const response = await fetch(request);
@@ -88,10 +97,13 @@ self.addEventListener("fetch", (event) => {
   // 2. Navigation & App Shell metadata: Network-First with graceful cache fallback
   if (SHELL_PATHS.has(url.pathname)) {
     event.respondWith(
-      caches.open(SHELL_CACHE).then(async (cache) => {
+      openStaticCache(SHELL_CACHE).then(async (cache) => {
+        const policy = mainShell ? "no-store" : "no-cache";
+        if (!cache) return fetch(request, { cache: policy });
         try {
-          const response = await fetch(request);
+          const response = await fetch(request, { cache: policy });
           if (response?.ok && response.type === "basic" && !response.redirected &&
+              (url.pathname !== "/manifest.webmanifest" || response.headers.get("content-type")?.startsWith("application/manifest+json")) &&
               (!mainShell || (new URL(response.url).origin === self.location.origin &&
                 response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() === "text/html"))) {
             const key = mainShell ? "/index.html" : request;

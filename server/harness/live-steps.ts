@@ -4,6 +4,7 @@ import { stripVTControlCharacters } from "node:util";
 
 import { classifyQuiet, quietNoticeMs, quietTickMs, sampleProcessTree, type ProcessSample } from "../drivers/acp/quiet-status.ts";
 import { redactSecretsInText } from "../redact.ts";
+import { executionKey, withExecution } from "../turns/revision-proxy.ts";
 import { toolStep } from "../step-summary.ts";
 import { newId, type RuntimeEvent } from "../contracts.ts";
 import type { StepQuiet } from "../../shared/turn-progress.ts";
@@ -81,7 +82,7 @@ const sameQuiet = (a: StepQuiet | undefined, b: StepQuiet | undefined) =>
   a?.kind === b?.kind && (a?.kind !== "output" || a.at === (b as { at?: number } | undefined)?.at);
 
 export class LiveSteps {
-  private readonly threads = new Map<string, Map<string, Call>>();
+  private readonly executions = new Map<string, Map<string, Call>>();
   private readonly opts: LiveStepsOptions;
   private timer: ReturnType<typeof setInterval> | null = null;
 
@@ -95,32 +96,33 @@ export class LiveSteps {
 
   /** A tool call starting gets its step, if it has one; a call's end, or its turn's, forgets it. */
   observe(event: RuntimeEvent, terminal: boolean): RuntimeEvent {
+    const key = executionKey(event);
     if (terminal) {
-      for (const call of this.threads.get(event.threadId)?.values() ?? []) this.drop(call);
-      this.threads.delete(event.threadId);
+      for (const call of this.executions.get(key)?.values() ?? []) this.drop(call);
+      this.executions.delete(key);
       this.idleCheck();
       return event;
     }
     if (event.type === "item.completed" && event.itemType === "tool" && event.itemId) {
-      const calls = this.threads.get(event.threadId);
+      const calls = this.executions.get(key);
       const call = calls?.get(event.itemId);
       if (call) this.drop(call);
       calls?.delete(event.itemId);
-      if (calls?.size === 0) this.threads.delete(event.threadId);
+      if (calls?.size === 0) this.executions.delete(key);
       this.idleCheck();
       return event;
     }
     if (event.type !== "item.started" || event.itemType !== "tool" || !event.itemId) return event;
     const step = toolStep(event);
     if (!step) return event;
-    let calls = this.threads.get(event.threadId);
-    if (!calls) this.threads.set(event.threadId, (calls = new Map()));
+    let calls = this.executions.get(key);
+    if (!calls) this.executions.set(key, (calls = new Map()));
     const repeated = calls.get(event.itemId);
     if (repeated) this.drop(repeated);
-    const frame: ProgressEvent = {
+    const frame: ProgressEvent = withExecution(event, {
       eventId: newId(), provider: event.provider, providerInstanceId: event.providerInstanceId, threadId: event.threadId,
       createdAt: event.createdAt, turnId: event.turnId, itemId: event.itemId, type: "turn.progress", ...step,
-    };
+    });
     calls.set(event.itemId, {
       frame, startedAt: this.now(), output: "", outputAt: null, sample: null, sampledAt: 0, sampling: false, tailSentAt: 0, tailTimer: null,
     });
@@ -131,20 +133,20 @@ export class LiveSteps {
 
   /** The status-line frame of a call that just started, sent after the call's own start event. */
   announce(event: RuntimeEvent): void {
-    const call = event.itemId ? this.threads.get(event.threadId)?.get(event.itemId) : undefined;
+    const call = event.itemId ? this.executions.get(executionKey(event))?.get(event.itemId) : undefined;
     if (call && event.type === "item.started") this.send(call);
   }
 
   /** An engine's own report about a call carries the call's step, how it is doing and its output too. */
   progress(event: ProgressEvent): ProgressEvent {
-    const call = event.itemId ? this.threads.get(event.threadId)?.get(event.itemId) : undefined;
+    const call = event.itemId ? this.executions.get(executionKey(event))?.get(event.itemId) : undefined;
     if (!call) return event;
     const { tool: _tool, ...rest } = event;
     return { ...rest, ...this.words(call) };
   }
 
   output(event: OutputEvent): void {
-    const call = event.itemId ? this.threads.get(event.threadId)?.get(event.itemId) : undefined;
+    const call = event.itemId ? this.executions.get(executionKey(event))?.get(event.itemId) : undefined;
     if (!call || !event.text || call.frame.activity !== "command") return;
     const output = event.whole ? event.text : call.output + event.text;
     call.output = output.length > OUTPUT_KEPT ? output.slice(-OUTPUT_KEPT) : output;
@@ -184,7 +186,7 @@ export class LiveSteps {
   }
 
   private tracked(call: Call): boolean {
-    return this.threads.get(call.frame.threadId)?.get(call.frame.itemId ?? "") === call;
+    return this.executions.get(executionKey(call.frame))?.get(call.frame.itemId ?? "") === call;
   }
 
   private drop(call: Call): void {
@@ -193,7 +195,7 @@ export class LiveSteps {
   }
 
   private idleCheck(): void {
-    if (this.threads.size > 0 || !this.timer) return;
+    if (this.executions.size > 0 || !this.timer) return;
     clearInterval(this.timer);
     this.timer = null;
   }
@@ -202,7 +204,7 @@ export class LiveSteps {
   async tick(): Promise<void> {
     const now = this.now();
     const noticeMs = this.opts.noticeMs?.() ?? quietNoticeMs();
-    for (const calls of Array.from(this.threads.values())) {
+    for (const calls of Array.from(this.executions.values())) {
       for (const call of Array.from(calls.values())) {
         if (now - call.startedAt < noticeMs || call.sampling) continue;
         const quiet = call.outputAt !== null ? { kind: "output" as const, at: call.outputAt } : await this.processQuiet(call, now);
@@ -231,10 +233,9 @@ export class LiveSteps {
 
   /** Pure read-only snapshot of currently running tool calls for a thread, oldest first. */
   snapshot(threadId: string): LiveStepSnapshot[] {
-    const calls = this.threads.get(threadId);
-    if (!calls || calls.size === 0) return [];
     const out: LiveStepSnapshot[] = [];
-    for (const [itemId, call] of calls.entries()) {
+    for (const calls of this.executions.values()) for (const [itemId, call] of calls) {
+      if (call.frame.threadId !== threadId) continue;
       const tail = call.output ? outputTail(call.output) : call.tail ? [...call.tail] : undefined;
       out.push({
         itemId,
@@ -254,8 +255,8 @@ export class LiveSteps {
 
   /** Tests only. */
   stop(): void {
-    for (const calls of this.threads.values()) for (const call of calls.values()) this.drop(call);
-    this.threads.clear();
+    for (const calls of this.executions.values()) for (const call of calls.values()) this.drop(call);
+    this.executions.clear();
     this.idleCheck();
   }
 }

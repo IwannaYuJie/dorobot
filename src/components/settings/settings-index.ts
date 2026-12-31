@@ -128,6 +128,38 @@ export const LEGACY_SETTINGS: Record<Exclude<AppSettingsSection, SettingsPageId>
 
 export const isSettingsPage = (id: string | null | undefined): id is SettingsPageId => SETTINGS_PAGES.some((page) => page.id === id);
 
+/** Real DOM block anchors (`data-settings-block`) rendered by each settings page. */
+export const SETTINGS_PAGE_ANCHORS: Readonly<Record<SettingsPageId, readonly string[]>> = {
+  overview: ["glance", "sidebar", "address"],
+  phone: ["pair", "paired", "reach", "pair-cloud", "other-places", "phone-apps"],
+  ai: ["providers", "ai-keys", "ai-keys-fold", "backup-model", "routing", "routing-key", "routing-jobs", "images"],
+  bots: ["awake", "about-you", "new-bots", "limits", "parallel", "group-turns", "tool-time", "keep-warm", "skills", "early", "early-features"],
+  desktops: ["browser", "new-browser", "desktops", "desktop-details", "profiles"],
+  vault: ["saved"],
+  usage: ["summary"],
+  transfer: ["bring-in", "take-out"],
+  data: ["storage", "activity"],
+  people: ["members", "bot-access"],
+  installations: [],
+  account: ["you", "mausbot-account", "organization"],
+  impression: ["control", "tags", "dormant", "changelog", "excluded"],
+  plan: [],
+  app: ["updates", "extensions", "typing", "your-computers", "environments", "help", "about"],
+  general: ["typing", "notifications", "startup"],
+  appearance: ["look", "themes", "custom-themes", "theme-editor", "theme-history", "chat", "appearance", "pinned-panels"],
+};
+
+export const APPEARANCE_LOOK_ITEM_IDS = ["light-dark", "theme", "bubbles"] as const;
+export type AppearanceLookItemId = (typeof APPEARANCE_LOOK_ITEM_IDS)[number];
+
+export function isAppearanceLookItemId(id: string): id is AppearanceLookItemId {
+  return (APPEARANCE_LOOK_ITEM_IDS as readonly string[]).includes(id);
+}
+
+export function isValidSettingsAnchor(page: SettingsPageId, anchor: string): boolean {
+  return SETTINGS_PAGE_ANCHORS[page].includes(anchor);
+}
+
 /** True when a row or section is one Advanced mode adds (on a page Simple shows, or on an Advanced-only page). */
 export function needsAdvanced(target: SettingsTarget, ctx: SettingsContext): boolean {
   if (ctx.advanced || !pageById(target.page).when({ ...ctx, advanced: true })) return false;
@@ -209,14 +241,12 @@ export const SETTINGS_INDEX: readonly SettingsIndexEntry[] = [
   { id: "bring-in", page: "transfer", anchor: "bring-in", labelKey: "settings.data.bringIn", synonyms: ["import", "bring"] },
   { id: "backup-export", page: "transfer", anchor: "take-out", labelKey: "backup.export", sectionKey: "settings.data.takeOut", topFor: ["backup", "backups", "export"], synonyms: ["full backup", "download"] },
   { id: "take-out", page: "transfer", anchor: "take-out", labelKey: "settings.data.takeOut", synonyms: ["export", "backup"] },
-  { id: "move", page: "transfer", anchor: "move", labelKey: "settings.data.move", when: hereOnly, topFor: ["keep here", "move back", "bring back", "move to cloud"] },
   { id: "storage", page: "data", anchor: "storage", labelKey: "settings.data.storage", synonyms: ["attachments", "clear attachments", "event log", "cleanup", "retention"] },
   { id: "activity", page: "data", anchor: "activity", labelKey: "settings.section.activity", when: browserAdmin, topFor: ["activity", "audit", "audit log"], synonyms: ["history", "who did what"] },
   { id: "members", page: "people", anchor: "members", labelKey: "settings.people.members", synonyms: ["invite", "roles", "admins"] },
   { id: "bot-access", page: "people", anchor: "bot-access", labelKey: "settings.section.botAccess", synonyms: ["who can", "share", "permissions"] },
   { id: "account", page: "account", labelKey: "settings.page.account", topFor: ["sign in", "log in", "log out", "sign out", "email"], synonyms: ["account", "mausbot cloud"] },
   { id: "organization", page: "account", anchor: "organization", labelKey: "settings.section.organization", when: (ctx) => ctx.organization, synonyms: ["company", "organisation", "managed"] },
-  { id: "emails", page: "account", anchor: "emails", labelKey: "settings.account.emails", when: desk, synonyms: ["newsletter", "product updates", "email updates"] },
   { id: "impression-auto", page: "impression", anchor: "control", labelKey: "settings.impression.controlTitle", sectionKey: "settings.page.impression", when: notClient, synonyms: ["auto update", "refresh", "impression", "habits", "interests", "summary", "印象", "自动更新"] },
   { id: "impression-changelog", page: "impression", anchor: "changelog", labelKey: "settings.impression.changelogTitle", sectionKey: "settings.page.impression", when: notClient, synonyms: ["changelog", "history", "revisions", "diff", "更新记录"] },
   { id: "impression-excluded", page: "impression", anchor: "excluded", labelKey: "settings.impression.excludedTitle", sectionKey: "settings.page.impression", when: notClient, synonyms: ["excluded", "deleted", "restore", "已排除"] },
@@ -269,10 +299,110 @@ function score(query: string, label: string, words: readonly string[], topFor: r
   return 0;
 }
 
+function isValidSettingsEntry(entry: SettingsIndexEntry): boolean {
+  if (!entry.id || !entry.labelKey || !isSettingsPage(entry.page)) return false;
+  if (entry.anchor !== undefined && !isValidSettingsAnchor(entry.page, entry.anchor)) return false;
+  if (entry.page === "appearance" && entry.anchor === "look" && !isAppearanceLookItemId(entry.id)) return false;
+  if (entry.simple) {
+    if (!isSettingsPage(entry.simple.page)) return false;
+    if (entry.simple.anchor !== undefined && !isValidSettingsAnchor(entry.simple.page, entry.simple.anchor)) return false;
+  }
+  return true;
+}
+
+export function mergeNavigationSettingsIndex(
+  base: readonly SettingsIndexEntry[],
+  contributions?: readonly SettingsIndexEntry[],
+): readonly SettingsIndexEntry[] {
+  if (!contributions || contributions.length === 0) return base;
+  const baseById = new Map<string, SettingsIndexEntry>(base.map((entry) => [entry.id, entry]));
+  const valid: SettingsIndexEntry[] = [];
+  const seenContributions = new Set<string>();
+  for (const raw of contributions) {
+    if (!raw.id || !raw.labelKey || !isSettingsPage(raw.page) || seenContributions.has(raw.id)) continue;
+    if (raw.anchor !== undefined && !isValidSettingsAnchor(raw.page, raw.anchor)) continue;
+    const existing = baseById.get(raw.id);
+    let merged: SettingsIndexEntry;
+    if (existing) {
+      const samePage = existing.page === raw.page;
+      const {
+        anchor: existingAnchor,
+        simple: existingSimple,
+        sectionKey: existingSectionKey,
+        jump: existingJump,
+        ...existingRest
+      } = existing;
+      const resolvedAnchor = raw.anchor !== undefined ? raw.anchor : samePage ? existingAnchor : undefined;
+      const resolvedSimple = raw.simple ?? (samePage ? existingSimple : undefined);
+      const resolvedSectionKey = raw.sectionKey ?? (samePage ? existingSectionKey : undefined);
+      const resolvedJump = raw.jump ?? (samePage ? existingJump : undefined);
+      merged = {
+        ...existingRest,
+        ...raw,
+        ...(resolvedAnchor !== undefined ? { anchor: resolvedAnchor } : {}),
+        ...(resolvedSimple !== undefined ? { simple: resolvedSimple } : {}),
+        ...(resolvedSectionKey !== undefined ? { sectionKey: resolvedSectionKey } : {}),
+        ...(resolvedJump !== undefined ? { jump: resolvedJump } : {}),
+        when: raw.when ?? existing.when,
+      };
+      if (resolvedAnchor === undefined) delete merged.anchor;
+      if (resolvedSimple === undefined) delete merged.simple;
+      if (resolvedSectionKey === undefined) delete merged.sectionKey;
+      if (resolvedJump === undefined) delete merged.jump;
+    } else {
+      merged = raw;
+    }
+    if (!isValidSettingsEntry(merged)) continue;
+    seenContributions.add(merged.id);
+    valid.push(merged);
+  }
+  if (valid.length === 0) return base;
+
+  const lookContributions = valid.filter((entry) => entry.page === "appearance" && entry.anchor === "look");
+  const otherContributions = valid.filter((entry) => !(entry.page === "appearance" && entry.anchor === "look"));
+  const result: SettingsIndexEntry[] = [];
+  let insertedLook = false;
+
+  for (const entry of base) {
+    if (lookContributions.length > 0 && entry.page === "appearance" && entry.anchor === "look") {
+      if (!insertedLook) {
+        result.push(...lookContributions);
+        insertedLook = true;
+      }
+      continue;
+    }
+    result.push(entry);
+  }
+  if (lookContributions.length > 0 && !insertedLook) {
+    result.push(...lookContributions);
+  }
+
+  const indexById = new Map<string, number>(result.map((entry, index) => [entry.id, index]));
+  for (const entry of otherContributions) {
+    const existingIndex = indexById.get(entry.id);
+    if (existingIndex !== undefined) {
+      result[existingIndex] = entry;
+    } else {
+      indexById.set(entry.id, result.length);
+      result.push(entry);
+    }
+  }
+  return result;
+}
+
+export function appearanceLookEntries(
+  entries: readonly SettingsIndexEntry[] = SETTINGS_INDEX,
+): readonly (SettingsIndexEntry & { id: AppearanceLookItemId })[] {
+  return entries.filter(
+    (entry): entry is SettingsIndexEntry & { id: AppearanceLookItemId } =>
+      entry.page === "appearance" && entry.anchor === "look" && isAppearanceLookItemId(entry.id),
+  );
+}
+
 /** Search over pages and rows. Rows that can't exist on this place but can on another place on the rail come back
  * marked `elsewhere`; with one place there are none. */
 export function searchSettings(rawQuery: string, ctx: SettingsContext, label: (entry: SettingsIndexEntry) => string,
-  pageLabel: (page: SettingsPage) => string): SearchHit[] {
+  pageLabel: (page: SettingsPage) => string, extraEntries?: readonly SettingsIndexEntry[]): SearchHit[] {
   const query = norm(rawQuery);
   if (!query) return [];
   const hits: SearchHit[] = [];
@@ -287,9 +417,11 @@ export function searchSettings(rawQuery: string, ctx: SettingsContext, label: (e
     const value = top.includes(query) ? 101 : score(query, pageLabel(page), page.synonyms, []) - 1;
     if (value > 0) hits.push({ entry: { id: `page:${page.id}`, page: page.id, labelKey: page.labelKey }, elsewhere: false, score: value, advanced: simpleHides(page.id) || undefined });
   }
-  for (const listed of SETTINGS_INDEX) {
+  const index = mergeNavigationSettingsIndex(SETTINGS_INDEX, extraEntries);
+  for (const listed of index) {
     // Simple shows some of an Advanced page's rows on a page of its own: search lands there instead.
     const entry = !ctx.advanced && listed.simple ? { ...listed, ...listed.simple } : listed;
+    if (entry.anchor !== undefined && !isValidSettingsAnchor(entry.page, entry.anchor)) continue;
     const value = score(query, label(entry), entry.synonyms ?? [], entry.topFor ?? []);
     if (!value) continue;
     const pageHere = pageById(entry.page).when(every);

@@ -1,0 +1,12 @@
+{
+  "id": "chat-head",
+  "version": "1.0.0",
+  "hostApi": {
+    "min": 1,
+    "max": 1
+  },
+  "kind": "ui",
+  "slot": "chat-head",
+  "entry": "index.ts",
+  "styles": ["view.css"]
+}

@@ -1,11 +1,12 @@
 // Coalesces turn.progress for the bus. An engine can report a tool call's input dozens of times a second; the chat's
 // status line needs a frame only when what it shows changes, and never more than a few a second.
+import { executionKey } from "../turns/revision-proxy.ts";
 import { progressKey } from "../../shared/turn-progress.ts";
 import type { RuntimeEvent } from "../contracts.ts";
 
 export type ProgressEvent = Extract<RuntimeEvent, { type: "turn.progress" }>;
 
-/** The least time between two frames for one thread. */
+/** The least time between two frames for one execution. */
 export const PROGRESS_FRAME_MS = 400;
 
 interface ThreadGate {
@@ -16,7 +17,7 @@ interface ThreadGate {
 }
 
 export class ProgressGate {
-  private readonly threads = new Map<string, ThreadGate>();
+  private readonly executions = new Map<string, ThreadGate>();
   private readonly send: (event: ProgressEvent) => void;
   private readonly now: () => number;
   private readonly frameMs: number;
@@ -28,12 +29,13 @@ export class ProgressGate {
     this.frameMs = options.frameMs ?? PROGRESS_FRAME_MS;
   }
 
-  /** A report that reads like the last one sent is dropped; a new one goes now, or when the thread's frame window ends. */
+  /** A report that reads like the last one sent is dropped; a new one goes now, or when the execution's frame window ends. */
   offer(event: ProgressEvent): void {
-    let gate = this.threads.get(event.threadId);
+    const key = executionKey(event);
+    let gate = this.executions.get(key);
     if (!gate) {
       gate = { shown: "", sentAt: -Infinity, pending: null, timer: null };
-      this.threads.set(event.threadId, gate);
+      this.executions.set(key, gate);
     }
     if (progressKey(event) === gate.shown) {
       gate.pending = null;
@@ -57,13 +59,13 @@ export class ProgressGate {
     held.timer.unref?.();
   }
 
-  /** Anything else the thread says is newer than a waiting report, which is dropped; the turn's end forgets the thread. */
-  supersede(threadId: string, ended: boolean): void {
-    const gate = this.threads.get(threadId);
+  /** Anything else the execution reports is newer than a waiting report, which is dropped; the turn's end forgets the execution. */
+  supersede(key: string, ended: boolean): void {
+    const gate = this.executions.get(key);
     if (!gate) return;
     this.release(gate);
     gate.shown = "";
-    if (ended) this.threads.delete(threadId);
+    if (ended) this.executions.delete(key);
   }
 
   private release(gate: ThreadGate): void {

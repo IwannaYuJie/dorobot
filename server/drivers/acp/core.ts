@@ -292,7 +292,7 @@ async function readAcpImageBlocks(images: readonly TurnImageInput[]) {
   })));
 }
 
-function decodeAcpConfig(defaultCli: string) {
+export function decodeAcpConfig(defaultCli: string) {
   return (raw: unknown): AcpConfig => {
     const o = (raw ?? {}) as Record<string, unknown>;
     return {
@@ -307,7 +307,6 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
   if (support.sessionScopedApproval && !support.configureSession) {
     throw new Error(`${support.displayName}: sessionScopedApproval needs configureSession to apply each turn's mode`);
   }
-  const DRIVER_KIND = support.driverKind;
   const SOURCE = support.nativeSource;
   const decodeConfig = decodeAcpConfig(support.defaultCli);
   const DENY_TIMEOUT_NOTE =
@@ -316,7 +315,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
     "That answer isn't one of the choices this AI can take, so the question was closed and the turn stopped. Ask again and pick one of the options.";
 
   return {
-    driverKind: DRIVER_KIND,
+    driverKind: support.driverKind,
     metadata: {
       displayName: support.displayName,
       supportsMultipleInstances: true,
@@ -327,7 +326,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
     decodeConfig,
     defaultConfig: () => decodeConfig({}),
 
-    async create(input: DriverCreateInput<AcpConfig>): Promise<ProviderInstance> {
+    async create(input: DriverCreateInput<AcpConfig> & { driverKind?: string }): Promise<ProviderInstance> {
+      const DRIVER_KIND = input.driverKind ?? support.driverKind;
       const { instanceId, config } = input;
       const childEnv = (activeConfig = config) => {
         const env: Record<string, string | undefined> = {

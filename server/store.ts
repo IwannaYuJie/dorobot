@@ -58,6 +58,7 @@ export type { GroupTask as GroupTaskRecord, BotProject as BotProjectRecord } fro
 export type { InstalledPlaybook, InstalledPackageMetadata, MausColor, MausExpression } from "../shared/wire.ts";
 
 export type Message = WireMessage & { /** The turn an attach_file line was sent in; never makes it that turn's reply. */ sentInTurn?: string };
+export type MessageDraft = Omit<Message, "id" | "at"> & { at?: number };
 
 export interface GroupPackageStamp {
   installId: string;
@@ -1280,7 +1281,7 @@ export class Store {
     return this.patchMessage(threadId, message.id, { turnTerminal: true, turnCompletedAt: Date.now() });
   }
 
-  appendMessage(threadId: string, message: Omit<Message, "id" | "at"> & { at?: number }, command?: Command): Message {
+  appendMessage(threadId: string, message: MessageDraft, command?: Command): Message {
     const t = this.thread(threadId);
     const full: Message = { id: newId(), at: Date.now(), parentId: t.activeLeafId, ...redactBotAuthored(message) };
     const persist = () => { mdb.appendMessage(threadId, full); return full; };

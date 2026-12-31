@@ -11,15 +11,8 @@ import {
   validateAndNormalizeMediaRef,
   type BookmarkRecord,
 } from "../../shared/bookmarks.ts";
-import {
-  createBookmark,
-  deleteBookmark,
-  exportBookmarksMarkdown,
-  getBookmark,
-  listBookmarksByThread,
-  queryBookmarks,
-  updateBookmark,
-} from "../bookmarks-db.ts";
+import { exportBookmarksMarkdown } from "../bookmarks-db.ts";
+import { createBookmarkData } from "../host/tool-data.ts";
 import type { RequestAuth } from "../request-auth.ts";
 import type { Store } from "../store.ts";
 import { PASS, type RouteContext, type RouteHandler } from "./table.ts";
@@ -27,6 +20,7 @@ import { PASS, type RouteContext, type RouteHandler } from "./table.ts";
 export interface BookmarkRouteDeps {
   store: Store;
   db: () => DatabaseSync;
+  toolData?: ReturnType<typeof createBookmarkData>;
   cloudThreadRefusal(auth: RequestAuth, threadId: string): string | null;
   isThreadVisible?: (auth: RequestAuth, threadId: string) => boolean;
   broadcast(event: Record<string, unknown>): void;
@@ -38,24 +32,6 @@ function resolveThreadOwner(store: Store, threadId: string): { botId: string; is
   const group = typeof store.groupByThread === "function" ? store.groupByThread(threadId) : null;
   if (group) return { botId: group.id, isGroup: true, name: group.name };
   return null;
-}
-
-function messageExistsInThread(database: DatabaseSync, store: Store, threadId: string, messageId: string): boolean {
-  const hasMessages = Boolean(
-    database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages'").get(),
-  );
-  if (hasMessages) {
-    const row = database.prepare("SELECT 1 FROM messages WHERE thread_id = ? AND id = ?").get(threadId, messageId);
-    if (row) return true;
-  }
-  const maybeMessagesFor = (store as { messagesFor?: (tid: string) => Array<{ id: string }> }).messagesFor;
-  if (typeof maybeMessagesFor === "function" && maybeMessagesFor.call(store, threadId).some((m) => m.id === messageId)) {
-    return true;
-  }
-  const maybeThreadState = (store as { threadState?: (tid: string) => { messages?: Array<{ id: string }> } }).threadState;
-  const thread = typeof maybeThreadState === "function" ? maybeThreadState.call(store, threadId) : undefined;
-  if (thread?.messages?.some((m) => m.id === messageId)) return true;
-  return false;
 }
 
 function parseJsonBody(raw: unknown): Record<string, unknown> | null {
@@ -76,7 +52,8 @@ function parseJsonBody(raw: unknown): Record<string, unknown> | null {
 }
 
 export function createBookmarkRoutes(deps: BookmarkRouteDeps): RouteHandler {
-  const { store, db, cloudThreadRefusal, broadcast } = deps;
+  const { store, cloudThreadRefusal, broadcast } = deps;
+  const open = deps.toolData ?? createBookmarkData(deps.db);
 
   const isThreadVisible = (auth: RequestAuth) => (threadId: string) =>
     deps.isThreadVisible ? deps.isThreadVisible(auth, threadId) : cloudThreadRefusal(auth, threadId) === null;
@@ -98,7 +75,7 @@ export function createBookmarkRoutes(deps: BookmarkRouteDeps): RouteHandler {
     if (m && method === "GET") {
       const threadId = m[1]!;
       if (!isThreadVisible(auth)(threadId)) return json(res, 404, { error: "Thread not found" });
-      const items = listBookmarksByThread(db(), threadId);
+      const items = open().list(threadId);
       return json(res, 200, { ok: true, items, total: items.length });
     }
 
@@ -125,7 +102,7 @@ export function createBookmarkRoutes(deps: BookmarkRouteDeps): RouteHandler {
           ? idsParam.split(",").map((s) => s.trim()).filter(Boolean)
           : null;
 
-      const database = db();
+      const data = open();
       let items: BookmarkRecord[];
       if (rawIds) {
         const seen = new Set<string>();
@@ -133,7 +110,7 @@ export function createBookmarkRoutes(deps: BookmarkRouteDeps): RouteHandler {
         for (const id of rawIds) {
           if (seen.has(id)) continue;
           seen.add(id);
-          const bm = getBookmark(database, id);
+          const bm = data.get(id);
           if (bm && visible(bm.threadId)) items.push(bm);
         }
       } else {
@@ -143,7 +120,7 @@ export function createBookmarkRoutes(deps: BookmarkRouteDeps): RouteHandler {
         const botIdParam = typeof body.botId === "string" ? body.botId : url.searchParams.get("botId");
         const tagParam = typeof body.tag === "string" ? body.tag : url.searchParams.get("tag");
         const qParam = typeof body.q === "string" ? body.q : url.searchParams.get("q");
-        const result = queryBookmarks(database, {
+        const result = data.query({
           threadId: threadIdParam || undefined,
           botId: botIdParam || undefined,
           kind: isBookmarkTargetKind(kindParam) ? kindParam : undefined,
@@ -177,7 +154,7 @@ export function createBookmarkRoutes(deps: BookmarkRouteDeps): RouteHandler {
       const colorParam = url.searchParams.get("color");
       const limitRaw = Number(url.searchParams.get("limit") ?? "200");
       const offsetRaw = Number(url.searchParams.get("offset") ?? "0");
-      const result = queryBookmarks(db(), {
+      const result = open().query({
         threadId: url.searchParams.get("threadId") || undefined,
         botId: url.searchParams.get("botId") || undefined,
         kind: isBookmarkTargetKind(kindParam) ? kindParam : undefined,
@@ -218,8 +195,8 @@ export function createBookmarkRoutes(deps: BookmarkRouteDeps): RouteHandler {
       }
       const messageId = typeof body.messageId === "string" && body.messageId.trim() ? body.messageId.trim() : null;
       const detached = body.detached === true || !messageId;
-      const database = db();
-      if (!detached && messageId && !messageExistsInThread(database, store, threadId, messageId)) {
+      const data = open();
+      if (!detached && messageId && !data.messageExists(store, threadId, messageId)) {
         return json(res, 404, { error: "message not found in thread" });
       }
 
@@ -256,7 +233,7 @@ export function createBookmarkRoutes(deps: BookmarkRouteDeps): RouteHandler {
       const note = typeof body.note === "string" ? body.note.slice(0, BOOKMARK_MAX_NOTE) : "";
       const tags = normalizeBookmarkTags(body.tags);
 
-      const bookmark = createBookmark(database, {
+      const bookmark = data.create({
         threadId,
         botId,
         isGroup,
@@ -289,14 +266,14 @@ export function createBookmarkRoutes(deps: BookmarkRouteDeps): RouteHandler {
     m = path.match(/^\/api\/bookmarks\/([\w-]+)$/);
     if (m && (method === "PATCH" || method === "DELETE")) {
       const id = m[1]!;
-      const database = db();
-      const existing = getBookmark(database, id);
+      const data = open();
+      const existing = data.get(id);
       if (!existing) return json(res, 404, { error: "Bookmark not found" });
       const refusal = cloudThreadRefusal(auth, existing.threadId);
       if (refusal) return json(res, 404, { error: refusal });
 
       if (method === "DELETE") {
-        deleteBookmark(database, id);
+        data.delete(id);
         broadcast({ kind: "bookmark.deleted", threadId: existing.threadId, id });
         return json(res, 200, { ok: true, id });
       }
@@ -310,7 +287,7 @@ export function createBookmarkRoutes(deps: BookmarkRouteDeps): RouteHandler {
       const body = parseJsonBody(raw);
       if (!body) return json(res, 400, { error: "Invalid JSON body" });
 
-      const updated = updateBookmark(database, id, {
+      const updated = data.update(id, {
         ...(body.note !== undefined ? { note: typeof body.note === "string" ? body.note : "" } : {}),
         ...(body.color !== undefined ? { color: normalizeBookmarkColor(body.color, existing.color) } : {}),
         ...(body.tags !== undefined ? { tags: normalizeBookmarkTags(body.tags) } : {}),

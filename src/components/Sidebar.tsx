@@ -69,6 +69,7 @@ import { useSidebarSections } from "./SidebarSections";
 import { departmentNames, moveBotsToSection } from "./bot-sections";
 import { sidebarSectionAttention } from "@/lib/sidebar-attention";
 import { botListItemPointerIntent } from "@/lib/sidebar-selection";
+import { AppReloadButton } from "./AppReloadButton";
 import { SidebarFooter } from "./SidebarFooter";
 import { SidebarPhoneBar } from "./SidebarPhoneBar";
 import { PhoneHero } from "./SidebarPhoneHero";
@@ -1146,6 +1147,12 @@ export const Sidebar = memo(function Sidebar({ open, onClose, collapseToIcons = 
     toggleCollapsed();
   };
   const plusItem = cn(MENU_ITEM, "text-ink hover:bg-menu-hover"), plusBot = state.activeView === "chat" ? state.bots.find((candidate) => candidate.id === state.selectedId) : undefined;
+  const reload = (!phone || open) && (
+    <AppReloadButton className={phone ? PHONE_TOP_BUTTON : corner && !classic ? SIMPLE_CORNER_BUTTON : SIMPLE_TOP_BUTTON} />
+  );
+  const appControl = reload && (
+    <div className={cn("pointer-events-auto shrink-0", phone && "ms-2")} style={windowNoDragStyle}>{reload}</div>
+  );
   const plusControl = (
     <div ref={plusMenuRef} className="contents">
     <button
@@ -1210,7 +1217,7 @@ export const Sidebar = memo(function Sidebar({ open, onClose, collapseToIcons = 
       )}
     >
       {classic ? (
-        <QQFriends bots={parts} liveCall={liveCall} query={query} onQuery={setQuery} plus={plusControl} onLanded={() => { if (phone) onClose(); }}
+        <QQFriends bots={parts} liveCall={liveCall} query={query} onQuery={setQuery} plus={<><div className="ms-auto me-1">{reload}</div>{plusControl}</>} onLanded={() => { if (phone) onClose(); }}
           row={(bot) => <BotListItem key={bot.id} {...botRow(bot)} classic />}
           rooms={visibleGroups.map((group) => <GroupListItem key={group.id} group={group} density={density} query={q} onMenu={setRoomMenu} />)}>
           <SidebarInboxRow classic icons={false} large={false} running={attentionHasRunningWork(attention)} onOpened={phone ? onClose : undefined} />
@@ -1235,13 +1242,14 @@ export const Sidebar = memo(function Sidebar({ open, onClose, collapseToIcons = 
           // beside the page or not.
           <div aria-hidden="true" data-traffic-light-space className={density === "icons" ? "h-5 w-full" : "w-[72px] shrink-0 md:w-[calc(72px_-_var(--rail-beside,0px))]"} />
         ) : null}{!phone && !framed && <ChromeRailToggle advanced={advanced} icons={density === "icons"} style={windowNoDragStyle} />}
+        {!simpleDesk && appControl}
         {rail && <div data-sidebar-rail-top className="flex flex-col items-center gap-2 pt-1" style={windowNoDragStyle}>
           <button type="button" onClick={railSearch} aria-label={t("sidebar.searchAria")} title={t("sidebar.searchAria")} className={SIMPLE_TOP_BUTTON}>
             <Search size={18} strokeWidth={1.5} aria-hidden="true" />
           </button>
           <div className="relative flex">{plusControl}</div>
         </div>}
-        {density !== "icons" && (simpleDesk ? <div data-sidebar-top-slot className="min-w-0 flex-1" /> : (
+        {density !== "icons" && (simpleDesk ? <div data-sidebar-top-slot className={cn("flex min-w-0 flex-1", !corner && "justify-end pe-2")}>{appControl}</div> : (
           <div data-sidebar-top-slot className={cn("@container/sidebar-top flex min-w-0 flex-1 items-center", simple && "justify-end")}>
             {!simple && <div data-sidebar-top-spacer className="min-w-0 flex-1 @min-[96px]/sidebar-top:min-w-6" />}
             <div data-sidebar-top-switcher className={simple ? "flex min-w-0 items-center" : "flex min-w-0 max-w-[140px] items-center"}>

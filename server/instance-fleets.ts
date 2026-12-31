@@ -1,5 +1,6 @@
 // The engine instances a fresh install starts with, and the ones an existing product fleet gains.
 // instanceConfigs (config.ts) copies every entry before it changes one.
+import { withoutComputerEngine } from "./computer-engine-removal.ts";
 import type { InstanceConfigMap } from "./contracts.ts";
 
 export const OPENAI_API_INSTANCE = "openai";
@@ -84,3 +85,15 @@ export const PRODUCT_FLEET_ADDITIONS = {
   ...API_KEY_FLEET,
   ...CUSTOM_ONLY,
 } as const;
+
+export function instanceFleet(saved?: InstanceConfigMap): InstanceConfigMap {
+  if (!saved || !Object.keys(saved).length) return { ...DEFAULT_FLEET };
+  const fleet = withoutComputerEngine({ ...saved });
+  if (["claude", "grok", "codex"].some((id) => Object.hasOwn(saved, id))) {
+    for (const [id, entry] of Object.entries(PRODUCT_FLEET_ADDITIONS)) {
+      // Explicitly disabled entries still occupy their original slots.
+      if (!Object.hasOwn(fleet, id)) fleet[id] = { ...entry };
+    }
+  }
+  return fleet;
+}

@@ -9,7 +9,7 @@
 // advertises a `steer` command and answers `/steer <text>` with Hermes's lines. Until the session advertises the
 // command, a message sent mid-turn waits for the next turn as it does without the flag.
 import { createAcpDriver, type AcpSupport } from "./core.ts";
-import { hermesSteerAnswer } from "./hermes.ts";
+import { hermesSteerAnswer } from "./steer-answer.ts";
 import { resolveCustomAcpModels } from "./custom-model-catalog.ts";
 
 const CONFIGURE_HINT =

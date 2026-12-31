@@ -82,7 +82,7 @@ export function createEmailHost(deps: EmailHostDeps) {
       for (const bot of bots) gone(join(root, bot, change.threadId));
     }
   });
-  const run = { listMailboxes, listMessages, readMessage, searchMessages, sendMessage, ...deps.run };
+  const run = { listMailboxes, listMessages, readMessage, searchMessages, sendMessage: service.sendMessage, ...deps.run };
   const allowedHere = () => deps.appAllowed?.() ?? true;
   const shown = (bot: EmailBot) => emailAllowedFor(bot) && !serverTurnedOff(bot.toolsOff, "email");
   const mounts = (bot: EmailBot) => allowedHere() && service.mounted() && shown(bot);

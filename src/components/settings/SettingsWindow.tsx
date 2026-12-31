@@ -6,6 +6,7 @@ import { glassPopupFrameStyle, glassPopupTopInset, GLASS_POPUP_GUTTER } from "@/
 import { scrollWithin } from "@/lib/scroll-within";
 import { useMediaQuery } from "@/lib/use-media-query";
 import { setAdvancedMode } from "@/lib/interface-mode";
+import { navigationSlotContext, useNavigationState } from "@/shell/navigation";
 import { api, useStore, type ConfigStatus } from "@/state/store";
 import { useIsTopLayer } from "../Layer";
 import { LicenseExpiryBanner } from "../LicenseExpiryBanner";
@@ -76,8 +77,18 @@ export function SettingsWindow() {
   useEffect(() => window.ogb?.onOpenAppSettings?.(() => setQuery("")), []);
   useEffect(markOpened, []);
 
-  const hits = useMemo(() => searchSettings(query, ctx, (entry) => hitLabel({ entry, elsewhere: false, score: 0 }, place, ctx.desktop),
-    (candidate) => pageLabel(candidate, place, ctx.desktop)), [query, ctx, place]);
+  const navContext = useMemo(() => navigationSlotContext(ctx), [ctx.advanced, ctx.client, ctx.desktop]);
+  const navigation = useNavigationState(navContext);
+  const hits = useMemo(
+    () => searchSettings(
+      query,
+      ctx,
+      (entry) => hitLabel({ entry, elsewhere: false, score: 0 }, place, ctx.desktop),
+      (candidate) => pageLabel(candidate, place, ctx.desktop),
+      navigation.settingsEntries,
+    ),
+    [query, ctx, place, navigation.settingsEntries],
+  );
 
   const keyHits = useMemo(() => (ctx.client || !query.trim() ? [] : KEY_CATALOG.filter((entry) => !keyHidden(entry.id, state.config) && keyMatches(entry, query.trim().toLowerCase(), state.config)).slice(0, 8)), [ctx.client, query, state.config]);
   const openKey = (entry: KeyEntry) => { setQuery(""); setNarrowPage(true); dispatch(entry.uses ? openKeySettings(entry.uses, entry.id) : openKeySettings(entry.id)); };

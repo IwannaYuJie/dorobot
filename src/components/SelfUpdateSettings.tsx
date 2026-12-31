@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 
-import { appVersion } from "@/lib/app-links";
+import { displayVersion } from "@/lib/app-links";
 import { t } from "@/lib/i18n";
 import {
   applySelfUpdate,
@@ -35,7 +35,7 @@ export function SelfUpdateSettings() {
     void loadSelfUpdateStatus({ background: false });
   }, []);
 
-  const currentVersion = status?.currentVersion || appVersion();
+  const currentVersion = displayVersion(status?.currentVersion);
   if (!status || status.mode === "disabled") {
     return (
       <p className="px-4 text-[13px] leading-5 text-ink-secondary">

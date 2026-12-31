@@ -2,7 +2,8 @@ import type { ReactNode } from "react";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { productName } from "@/lib/brand";
-import { desktopAppVersion } from "@/lib/app-links";
+import { useSelfUpdate } from "@/lib/self-update";
+import { desktopAppVersion, displayVersion } from "@/lib/app-links";
 import { versionLine, type SettingsPlace } from "./settings-context";
 import type { SettingsContext, SettingsPage } from "./settings-index";
 import { AppIcon, PlaceBadge, YouAvatar, pageLabel } from "./SettingsNav";
@@ -25,17 +26,18 @@ function everyPlace(ctx: SettingsContext): ReactNode {
   return ctx.places && ctx.desktop ? <span className="text-ink-secondary"> · {t("settings.scope.everyPlace")}</span> : null;
 }
 
-export function overviewStatus(place: SettingsPlace): string {
+export function overviewStatus(place: SettingsPlace, host?: string): string {
   if (place.kind === "computer") return `${versionLine(desktopAppVersion())} · ${t("settings.overview.updatesWithApp")}`;
-  return `${place.kind === "server" ? t("settings.place.running") : t("settings.place.alwaysOn")} · ${versionLine()}`;
+  return `${place.kind === "server" ? t("settings.place.running") : t("settings.place.alwaysOn")} · ${versionLine(displayVersion(host))}`;
 }
 
 export function ScopeLine({ page, ctx, place }: { page: SettingsPage; ctx: SettingsContext; place: SettingsPlace }) {
+  const { status } = useSelfUpdate({ autoLoad: false });
   if (page.id === "overview") {
     return (
       <p data-settings-scope="" className="flex items-center gap-1.5 text-[13px] leading-[18px] text-ink-secondary">
         {place.kind !== "computer" && <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-success" />}
-        {overviewStatus(place)}
+        {overviewStatus(place, status?.currentVersion)}
       </p>
     );
   }

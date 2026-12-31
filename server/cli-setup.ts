@@ -8,12 +8,12 @@ import {
   DATA_DIR, instanceConfigs, loadConfig, parseStoredConfig, saveConfig,
   stripWorkspaceCredentialEnv, PROVIDER_CREDENTIAL_ENV, type AppConfig,
 } from "./config.ts";
-import type { InstanceConfig, ModelCatalog, ProviderSnapshot } from "./contracts.ts";
+import type { AnyProviderDriver, InstanceConfig, ModelCatalog, ProviderSnapshot } from "./contracts.ts";
 import { acquireDataDirLease } from "./data-dir-lease.ts";
 import { augmentedPath, resetPathCache } from "./env-path.ts";
 import { resolveCli } from "./procs.ts";
 import { ProviderRegistry } from "./harness/registry.ts";
-import { BUILT_IN_DRIVERS } from "./drivers/builtIn.ts";
+import { decodeCompatConfig } from "./drivers/catalog-helpers.ts";
 import { defaultSetupIo, SetupCancelled, type SetupIo } from "./cli-prompts.ts";
 import { API_ENDPOINTS, fetchSetupModels, normalizeApiUrl, verifySetupCompletion } from "./cli-api-setup.ts";
 
@@ -26,7 +26,8 @@ interface SetupDependencies {
 }
 
 async function inspect(id: string, entry: InstanceConfig): Promise<Inspection> {
-  const registry = new ProviderRegistry(BUILT_IN_DRIVERS);
+  const choice = NATIVE.find((item) => item.driver === entry.driver)!;
+  const registry = new ProviderRegistry([await choice.load()]);
   try {
     await registry.load({ [id]: entry });
     const provider = registry.get(id);
@@ -124,6 +125,7 @@ async function chooseModel(io: SetupIo, models: ModelCatalog): Promise<string> {
 interface NativeChoice {
   id: string;
   driver: string;
+  load: () => Promise<AnyProviderDriver>;
   label: string;
   cli: string;
   pkg: string;
@@ -132,21 +134,48 @@ interface NativeChoice {
   note?: string;
 }
 
+async function loadAcp(this: NativeChoice) {
+  const { acpDrivers } = await import("./host/extensions/acp-provider.ts");
+  const driver = acpDrivers(join(DATA_DIR, "extensions")).find(d => d.driverKind === this.driver);
+  if (!driver) throw new Error(`${this.cli} is unavailable. Check that the ACP extension is installed and active.`);
+  return driver;
+}
+
 const NATIVE: readonly NativeChoice[] = [
-  { id: "codex", driver: "codex", label: "ChatGPT / Codex — sign in with your account", cli: "codex", pkg: "@openai/codex", login: ["login"] },
-  { id: "claude", driver: "claudeAgent", label: "Claude Code — sign in with your account", cli: "claude", pkg: "@anthropic-ai/claude-code", login: ["auth", "login"] },
+  { id: "codex", driver: "codex",
+    async load() {
+      const { codexDriver } = await import("./drivers/catalog.ts");
+      const driver = codexDriver(join(DATA_DIR, "extensions"));
+      if (!driver) throw new Error("Codex is unavailable. Check that the Codex extension is installed and active.");
+      return driver;
+    },
+    label: "ChatGPT / Codex — sign in with your account", cli: "codex", pkg: "@openai/codex", login: ["login"] },
+  { id: "claude", driver: "claudeAgent",
+    async load() {
+      const { proprietaryDrivers } = await import("./drivers/catalog.ts");
+      const [driver] = proprietaryDrivers(join(DATA_DIR, "extensions"), "claude");
+      if (!driver) throw new Error("claude is unavailable. Check that the Claude extension is installed and active.");
+      return driver;
+    },
+    label: "Claude Code — sign in with your account", cli: "claude", pkg: "@anthropic-ai/claude-code", login: ["auth", "login"] },
   {
-    id: "kimi", driver: "kimiAgent", label: "Kimi Code — sign in with your Kimi account", cli: "kimi", pkg: "@moonshot-ai/kimi-code",
+    id: "kimi", driver: "kimiAgent",
+    load: loadAcp,
+    label: "Kimi Code — sign in with your Kimi account", cli: "kimi", pkg: "@moonshot-ai/kimi-code",
     login: ["login"], note: "Kimi shows a code and a link; open the link in any browser and approve the sign-in.",
   },
   {
-    id: "gemini", driver: "geminiAgent", label: "Gemini CLI — Gemini API key", cli: "gemini", pkg: "@google/gemini-cli",
+    id: "gemini", driver: "geminiAgent",
+    load: loadAcp,
+    label: "Gemini CLI — Gemini API key", cli: "gemini", pkg: "@google/gemini-cli",
     key: { env: "GEMINI_API_KEY", url: "https://aistudio.google.com/apikey" },
     // Google stopped serving Gemini CLI to consumer Google sign-ins on 2026-06-18.
     note: "Gemini CLI no longer accepts personal Google sign-ins; use a Gemini API key.",
   },
   {
-    id: "deepseek", driver: "deepseekAgent", label: "DeepSeek Harness — DeepSeek API key", cli: "dsh", pkg: "@deepseek-ai/dsh",
+    id: "deepseek", driver: "deepseekAgent",
+    load: loadAcp,
+    label: "DeepSeek Harness — DeepSeek API key", cli: "dsh", pkg: "@deepseek-ai/dsh",
     key: { env: "DEEPSEEK_API_KEY", url: "https://platform.deepseek.com/api_keys" },
   },
 ];
@@ -256,7 +285,7 @@ export async function runSetup(
           let routingProvider: string | undefined;
           if (prior) {
             const config = rawObject(prior[1].config);
-            const decoded = BUILT_IN_DRIVERS.find((d) => d.driverKind === "openai-compat")!.decodeConfig(config);
+            const decoded = decodeCompatConfig(config);
             url = normalizeApiUrl(decoded.url);
             key = decoded.key ?? prior[1].environment?.[decoded.apiKeyEnv]
               ?? prior[1].environment?.OPENAI_COMPAT_API_KEY

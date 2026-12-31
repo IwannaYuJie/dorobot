@@ -1,0 +1,753 @@
+{
+  "privateChat": {
+    "botId": "<id-1>",
+    "threadId": "<id-2>",
+    "messages": [
+      {
+        "id": "<id-3>",
+        "parentId": null,
+        "role": "bot",
+        "kind": "text",
+        "text": "Hi, I'm Atlas. What would you like me to do?"
+      },
+      {
+        "id": "<id-4>",
+        "parentId": "<id-3>",
+        "role": "user",
+        "kind": "text",
+        "text": "How many rows?",
+        "requestPending": false
+      },
+      {
+        "id": "<id-5>",
+        "parentId": "<id-4>",
+        "turnId": "<id-6>",
+        "requestMessageId": "<id-4>",
+        "role": "bot",
+        "kind": "text",
+        "text": "Seven rows.",
+        "turnSucceeded": true,
+        "turnTerminal": true
+      },
+      {
+        "id": "<id-7>",
+        "parentId": "<id-5>",
+        "turnId": "<id-6>",
+        "requestMessageId": "<id-4>",
+        "role": "bot",
+        "kind": "digest",
+        "text": "[digest] · no tool activity observed in this turn · reply: Seven rows.",
+        "turnSucceeded": true
+      }
+    ],
+    "terminalReplies": 1,
+    "status": "settled",
+    "jobs": [
+      {
+        "id": "<id-8>",
+        "rootId": "<id-8>",
+        "botId": "<id-1>",
+        "threadId": "<id-2>",
+        "status": "completed",
+        "outcome": "done",
+        "executions": 1,
+        "reported": true
+      }
+    ]
+  },
+  "room": {
+    "groupId": "<id-9>",
+    "members": [
+      "<id-10>",
+      "<id-11>"
+    ],
+    "threadId": "<id-12>",
+    "messages": [
+      {
+        "id": "<id-13>",
+        "parentId": null,
+        "role": "user",
+        "kind": "text",
+        "text": "@Cedar post the count"
+      },
+      {
+        "id": "<id-14>",
+        "parentId": "<id-13>",
+        "role": "bot",
+        "kind": "activity",
+        "from": "<id-10>",
+        "tool": {
+          "name": "Cedar's recent-work brief covers 1 private chat with you",
+          "ok": true
+        }
+      },
+      {
+        "id": "<id-15>",
+        "parentId": "<id-14>",
+        "turnId": "<id-16>",
+        "role": "bot",
+        "kind": "text",
+        "from": "<id-10>",
+        "text": "Room count is seven.",
+        "turnSucceeded": true,
+        "turnTerminal": true
+      },
+      {
+        "id": "<id-17>",
+        "parentId": "<id-15>",
+        "turnId": "<id-16>",
+        "role": "bot",
+        "kind": "digest",
+        "from": "<id-10>",
+        "text": "[digest] · no tool activity observed in this turn · reply: Room count is seven."
+      }
+    ],
+    "terminalReplies": 1,
+    "status": "settled",
+    "jobs": [
+      {
+        "id": "<id-18>",
+        "rootId": "<id-18>",
+        "groupId": "<id-9>",
+        "botId": "<id-10>",
+        "threadId": "<id-12>",
+        "status": "completed",
+        "outcome": "done",
+        "executions": 1,
+        "reported": true
+      }
+    ]
+  },
+  "followUp": {
+    "botId": "<id-19>",
+    "threadId": "<id-20>",
+    "messages": [
+      {
+        "id": "<id-21>",
+        "parentId": null,
+        "role": "bot",
+        "kind": "text",
+        "text": "Hi, I'm Editor. What would you like me to do?"
+      },
+      {
+        "id": "<id-22>",
+        "parentId": "<id-21>",
+        "role": "user",
+        "kind": "text",
+        "text": "Draft a note",
+        "requestPending": true,
+        "requestCancelled": true
+      },
+      {
+        "id": "<id-23>",
+        "parentId": "<id-22>",
+        "turnId": "<id-24>",
+        "role": "bot",
+        "kind": "activity",
+        "tool": {
+          "name": "stopped: You stopped this.",
+          "ok": true
+        }
+      },
+      {
+        "id": "<id-25>",
+        "parentId": "<id-23>",
+        "turnId": "<id-24>",
+        "role": "bot",
+        "kind": "digest",
+        "text": "[digest] · no tool activity observed in this turn",
+        "turnSucceeded": false
+      },
+      {
+        "id": "<id-26>",
+        "parentId": "<id-25>",
+        "role": "user",
+        "kind": "text",
+        "text": "How many rows?",
+        "requestPending": false
+      },
+      {
+        "id": "<id-27>",
+        "parentId": "<id-26>",
+        "turnId": "<id-28>",
+        "requestMessageId": "<id-26>",
+        "role": "bot",
+        "kind": "text",
+        "text": "Seven rows.",
+        "turnSucceeded": true,
+        "turnTerminal": true
+      },
+      {
+        "id": "<id-29>",
+        "parentId": "<id-27>",
+        "turnId": "<id-28>",
+        "requestMessageId": "<id-26>",
+        "role": "bot",
+        "kind": "digest",
+        "text": "[digest] · no tool activity observed in this turn · reply: Seven rows.",
+        "turnSucceeded": true
+      }
+    ],
+    "terminalReplies": 1,
+    "status": "settled",
+    "jobs": [
+      {
+        "id": "<id-30>",
+        "rootId": "<id-30>",
+        "botId": "<id-19>",
+        "threadId": "<id-20>",
+        "status": "cancelled",
+        "outcome": "stopped",
+        "executions": 1,
+        "reported": true
+      },
+      {
+        "id": "<id-31>",
+        "rootId": "<id-31>",
+        "botId": "<id-19>",
+        "threadId": "<id-20>",
+        "status": "completed",
+        "outcome": "done",
+        "executions": 1,
+        "reported": true
+      }
+    ]
+  },
+  "assignment": {
+    "requester": {
+      "threadId": "<id-32>",
+      "messages": [
+        {
+          "id": "<id-33>",
+          "parentId": null,
+          "role": "bot",
+          "kind": "text",
+          "text": "Hi, I'm Robin. What would you like me to do?"
+        },
+        {
+          "id": "<id-34>",
+          "parentId": "<id-33>",
+          "role": "user",
+          "kind": "text",
+          "text": "Delegate the count",
+          "requestPending": false
+        },
+        {
+          "id": "<id-35>",
+          "parentId": "<id-34>",
+          "role": "bot",
+          "kind": "activity",
+          "from": "<id-36>",
+          "tool": {
+            "name": "Sent to Mira",
+            "ok": true
+          },
+          "threadRef": {
+            "botId": "<id-37>",
+            "threadId": "<id-38>",
+            "title": "Count sample rows"
+          }
+        },
+        {
+          "id": "<id-39>",
+          "parentId": "<id-35>",
+          "turnId": "<id-40>",
+          "requestMessageId": "<id-34>",
+          "role": "bot",
+          "kind": "text",
+          "text": "Counting now.",
+          "turnSucceeded": true,
+          "turnTerminal": true
+        },
+        {
+          "id": "<id-41>",
+          "parentId": "<id-39>",
+          "turnId": "<id-40>",
+          "requestMessageId": "<id-34>",
+          "role": "bot",
+          "kind": "digest",
+          "text": "[digest] · no tool activity observed in this turn · reply: Counting now.",
+          "turnSucceeded": true
+        },
+        {
+          "id": "<id-42>",
+          "parentId": "<id-41>",
+          "role": "bot",
+          "kind": "activity",
+          "from": "<id-37>",
+          "tool": {
+            "name": "Mira replied",
+            "ok": true,
+            "output": "Counted seven rows."
+          },
+          "roomRequest": {
+            "id": "<id-43>",
+            "phase": "result"
+          },
+          "threadRef": {
+            "botId": "<id-37>",
+            "threadId": "<id-38>",
+            "title": "Count sample rows"
+          }
+        },
+        {
+          "id": "<id-44>",
+          "parentId": "<id-42>",
+          "role": "bot",
+          "kind": "activity",
+          "tool": {
+            "name": "Resumed with Mira results, reviewing",
+            "ok": true
+          }
+        },
+        {
+          "id": "<id-45>",
+          "parentId": "<id-44>",
+          "turnId": "<id-46>",
+          "requestMessageId": "<id-34>",
+          "role": "bot",
+          "kind": "text",
+          "text": "Confirmed seven.",
+          "turnSucceeded": true,
+          "turnTerminal": true
+        },
+        {
+          "id": "<id-47>",
+          "parentId": "<id-45>",
+          "turnId": "<id-46>",
+          "requestMessageId": "<id-34>",
+          "role": "bot",
+          "kind": "digest",
+          "text": "[digest] · no tool activity observed in this turn · reply: Confirmed seven.",
+          "turnSucceeded": true
+        }
+      ],
+      "terminalReplies": 2
+    },
+    "worker": {
+      "threadId": "<id-38>",
+      "messages": [
+        {
+          "id": "<id-48>",
+          "parentId": null,
+          "role": "bot",
+          "kind": "text",
+          "from": "<id-36>",
+          "text": "@Mira Count sample rows",
+          "roomRequest": {
+            "id": "<id-43>",
+            "phase": "request"
+          }
+        },
+        {
+          "id": "<id-49>",
+          "parentId": "<id-48>",
+          "turnId": "<id-50>",
+          "role": "bot",
+          "kind": "text",
+          "text": "Counted seven rows.",
+          "turnSucceeded": true,
+          "turnTerminal": true
+        },
+        {
+          "id": "<id-51>",
+          "parentId": "<id-49>",
+          "turnId": "<id-50>",
+          "role": "bot",
+          "kind": "digest",
+          "text": "[digest] · no tool activity observed in this turn · reply: Counted seven rows.",
+          "turnSucceeded": true
+        }
+      ],
+      "terminalReplies": 1
+    },
+    "jobs": [
+      {
+        "id": "<id-52>",
+        "rootId": "<id-52>",
+        "botId": "<id-36>",
+        "threadId": "<id-32>",
+        "status": "completed",
+        "outcome": "done",
+        "executions": 2,
+        "reported": true
+      },
+      {
+        "id": "<id-43>",
+        "rootId": "<id-52>",
+        "parentId": "<id-52>",
+        "botId": "<id-37>",
+        "threadId": "<id-38>",
+        "status": "completed",
+        "outcome": "done",
+        "executions": 1,
+        "reported": true
+      }
+    ],
+    "turns": [
+      {
+        "botId": "<id-36>",
+        "threadId": "<id-32>",
+        "planKey": "assign",
+        "resumed": false
+      },
+      {
+        "botId": "<id-37>",
+        "threadId": "<id-38>",
+        "planKey": "count",
+        "resumed": false
+      },
+      {
+        "botId": "<id-36>",
+        "threadId": "<id-32>",
+        "planKey": "report",
+        "resumed": true
+      }
+    ],
+    "wakes": 1,
+    "during": {
+      "threadId": "<id-38>",
+      "allow": null
+    },
+    "after": {
+      "threadId": "<id-38>",
+      "allow": null
+    }
+  },
+  "grant": {
+    "requester": {
+      "threadId": "<id-53>",
+      "messages": [
+        {
+          "id": "<id-54>",
+          "parentId": null,
+          "role": "bot",
+          "kind": "text",
+          "text": "Hi, I'm Morgan. What would you like me to do?"
+        },
+        {
+          "id": "<id-55>",
+          "parentId": "<id-54>",
+          "role": "user",
+          "kind": "text",
+          "text": "Delegate the count",
+          "requestPending": false
+        },
+        {
+          "id": "<id-56>",
+          "parentId": "<id-55>",
+          "role": "bot",
+          "kind": "activity",
+          "from": "<id-57>",
+          "tool": {
+            "name": "Sent to Lee",
+            "ok": true
+          },
+          "threadRef": {
+            "botId": "<id-58>",
+            "threadId": "<id-59>",
+            "title": "Count sample rows"
+          }
+        },
+        {
+          "id": "<id-60>",
+          "parentId": "<id-56>",
+          "turnId": "<id-61>",
+          "requestMessageId": "<id-55>",
+          "role": "bot",
+          "kind": "text",
+          "text": "Counting now.",
+          "turnSucceeded": true,
+          "turnTerminal": true
+        },
+        {
+          "id": "<id-62>",
+          "parentId": "<id-60>",
+          "turnId": "<id-61>",
+          "requestMessageId": "<id-55>",
+          "role": "bot",
+          "kind": "digest",
+          "text": "[digest] · no tool activity observed in this turn · reply: Counting now.",
+          "turnSucceeded": true
+        },
+        {
+          "id": "<id-63>",
+          "parentId": "<id-62>",
+          "role": "bot",
+          "kind": "activity",
+          "from": "<id-58>",
+          "tool": {
+            "name": "Lee replied",
+            "ok": true,
+            "output": "Counted seven rows."
+          },
+          "roomRequest": {
+            "id": "<id-64>",
+            "phase": "result"
+          },
+          "threadRef": {
+            "botId": "<id-58>",
+            "threadId": "<id-59>",
+            "title": "Count sample rows"
+          }
+        },
+        {
+          "id": "<id-65>",
+          "parentId": "<id-63>",
+          "role": "bot",
+          "kind": "activity",
+          "tool": {
+            "name": "Resumed with Lee results, reviewing",
+            "ok": true
+          }
+        },
+        {
+          "id": "<id-66>",
+          "parentId": "<id-65>",
+          "turnId": "<id-67>",
+          "requestMessageId": "<id-55>",
+          "role": "bot",
+          "kind": "text",
+          "text": "Confirmed seven.",
+          "turnSucceeded": true,
+          "turnTerminal": true
+        },
+        {
+          "id": "<id-68>",
+          "parentId": "<id-66>",
+          "turnId": "<id-67>",
+          "requestMessageId": "<id-55>",
+          "role": "bot",
+          "kind": "digest",
+          "text": "[digest] · no tool activity observed in this turn · reply: Confirmed seven.",
+          "turnSucceeded": true
+        }
+      ],
+      "terminalReplies": 2
+    },
+    "worker": {
+      "threadId": "<id-59>",
+      "messages": [
+        {
+          "id": "<id-69>",
+          "parentId": null,
+          "role": "bot",
+          "kind": "text",
+          "from": "<id-57>",
+          "text": "@Lee Count sample rows",
+          "roomRequest": {
+            "id": "<id-64>",
+            "phase": "request"
+          }
+        },
+        {
+          "id": "<id-70>",
+          "parentId": "<id-69>",
+          "turnId": "<id-71>",
+          "role": "bot",
+          "kind": "text",
+          "text": "Counted seven rows.",
+          "turnSucceeded": true,
+          "turnTerminal": true
+        },
+        {
+          "id": "<id-72>",
+          "parentId": "<id-70>",
+          "turnId": "<id-71>",
+          "role": "bot",
+          "kind": "digest",
+          "text": "[digest] · no tool activity observed in this turn · reply: Counted seven rows.",
+          "turnSucceeded": true
+        }
+      ],
+      "terminalReplies": 1
+    },
+    "jobs": [
+      {
+        "id": "<id-73>",
+        "rootId": "<id-73>",
+        "botId": "<id-57>",
+        "threadId": "<id-53>",
+        "status": "completed",
+        "outcome": "done",
+        "executions": 2,
+        "reported": true
+      },
+      {
+        "id": "<id-64>",
+        "rootId": "<id-73>",
+        "parentId": "<id-73>",
+        "botId": "<id-58>",
+        "threadId": "<id-59>",
+        "status": "completed",
+        "outcome": "done",
+        "executions": 1,
+        "reported": true
+      }
+    ],
+    "turns": [
+      {
+        "botId": "<id-57>",
+        "threadId": "<id-53>",
+        "planKey": "assign",
+        "resumed": false
+      },
+      {
+        "botId": "<id-58>",
+        "threadId": "<id-59>",
+        "planKey": "count",
+        "resumed": false
+      },
+      {
+        "botId": "<id-57>",
+        "threadId": "<id-53>",
+        "planKey": "report",
+        "resumed": true
+      }
+    ],
+    "wakes": 1,
+    "during": {
+      "threadId": "<id-59>",
+      "allow": [
+        "agents:coordinate_bots"
+      ]
+    },
+    "after": {
+      "threadId": "<id-59>",
+      "allow": null
+    }
+  },
+  "reconnect": {
+    "botId": "<id-75>",
+    "resumed": true,
+    "frames": [
+      {
+        "offset": 1,
+        "botId": "<id-75>",
+        "unread": false
+      },
+      {
+        "offset": 2,
+        "botId": "<id-75>",
+        "unread": true
+      }
+    ],
+    "count": 2
+  },
+  "routine": {
+    "before": [
+      {
+        "id": "<id-76>",
+        "routineId": "<id-77>",
+        "threadId": "<id-78>",
+        "scheduledFor": "<time-1>",
+        "status": "running"
+      }
+    ],
+    "after": [
+      {
+        "id": "<id-76>",
+        "routineId": "<id-77>",
+        "threadId": "<id-78>",
+        "scheduledFor": "<time-1>",
+        "status": "completed",
+        "retried": "restarted"
+      }
+    ],
+    "execution": {
+      "threadId": "<id-78>",
+      "messages": [
+        {
+          "id": "<id-79>",
+          "parentId": null,
+          "role": "user",
+          "kind": "text",
+          "text": "[Routine \"Morning count\" — do this now:]\nTrigger id: <id-77>\nRead sample count",
+          "requestPending": true
+        },
+        {
+          "id": "<id-80>",
+          "parentId": "<id-79>",
+          "role": "user",
+          "kind": "text",
+          "text": "[Routine \"Morning count\" — do this now:]\nTrigger id: <id-77>\nRead sample count\n\n[DoroBot: this run's first start was cut off when DoroBot restarted before it finished. If it already did part of the work, check what it did (files, messages sent, anything started) so nothing is done twice; then finish the routine.]",
+          "requestPending": false
+        },
+        {
+          "id": "<id-81>",
+          "parentId": "<id-80>",
+          "turnId": "<id-82>",
+          "requestMessageId": "<id-80>",
+          "role": "bot",
+          "kind": "text",
+          "text": "Routine counted seven.",
+          "turnSucceeded": true,
+          "turnTerminal": true
+        },
+        {
+          "id": "<id-83>",
+          "parentId": "<id-81>",
+          "turnId": "<id-82>",
+          "requestMessageId": "<id-80>",
+          "role": "bot",
+          "kind": "digest",
+          "text": "[digest] · no tool activity observed in this turn · reply: Routine counted seven.",
+          "turnSucceeded": true
+        }
+      ],
+      "terminalReplies": 1
+    },
+    "owner": {
+      "threadId": "<id-84>",
+      "messages": [
+        {
+          "id": "<id-85>",
+          "parentId": null,
+          "role": "bot",
+          "kind": "text",
+          "text": "Hi, I'm Digest. What would you like me to do?"
+        },
+        {
+          "id": "<id-86>",
+          "parentId": "<id-85>",
+          "role": "bot",
+          "kind": "text",
+          "text": "Routine counted seven.",
+          "automation": {
+            "routineId": "<id-77>",
+            "runId": "<id-76>",
+            "name": "Morning count",
+            "trigger": "manual",
+            "executionThreadId": "<id-78>",
+            "scheduledFor": "<time-1>"
+          }
+        }
+      ],
+      "terminalReplies": 0
+    },
+    "jobs": [
+      {
+        "id": "<id-87>",
+        "rootId": "<id-87>",
+        "routineRunId": "<id-76>",
+        "botId": "<id-88>",
+        "threadId": "<id-78>",
+        "status": "cancelled",
+        "outcome": "stopped",
+        "executions": 1,
+        "reported": true
+      },
+      {
+        "id": "<id-89>",
+        "rootId": "<id-89>",
+        "routineRunId": "<id-76>",
+        "botId": "<id-88>",
+        "threadId": "<id-78>",
+        "status": "completed",
+        "outcome": "done",
+        "executions": 1,
+        "reported": true
+      }
+    ]
+  }
+}

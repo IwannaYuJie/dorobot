@@ -11,8 +11,7 @@ import { parseToolScope } from "../shared/tool-scope.ts";
 import { bridgedCallName } from "./agents-bridge-names.ts";
 import { TOOL_BRIDGE_ENV } from "./drivers/agents-bridge.ts";
 import { decodeInjectId } from "./drivers/local-inject.ts";
-import { onThisNetwork } from "./drivers/openai-compat.ts";
-import { claudeCliSupports, parseClaudeCliVersion } from "./drivers/claude.ts";
+import { claudeCliSupports, onThisNetwork, parseClaudeCliVersion } from "./drivers/catalog-helpers.ts";
 import { AGENTS_NODE_FLAG, SPAWNED_PROXIES } from "./proxy-paths.ts";
 
 export { TOOL_BRIDGE_ENV };

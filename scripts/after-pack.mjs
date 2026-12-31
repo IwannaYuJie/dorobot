@@ -126,13 +126,14 @@ async function resolveMacAppName(context) {
   return "OpenMausBot.app";
 }
 
-async function validateDoroMacPackage(resources, platform, isRealPackager) {
+async function validateDoroPackage(resources, { electronPlatformName: platform, packager }) {
   const markerPath = path.join(resources, "doro-desktop.json");
-  const isDoro = await lstat(markerPath).then(() => true, (error) => {
-    if (error?.code === "ENOENT") return false;
+  try {
+    await requireRegularFile(markerPath);
+  } catch (error) {
+    if (error?.code === "ENOENT") return;
     throw error;
-  });
-  if (!isDoro) return;
+  }
 
   // Fail closed: DoroBot builds must never ship app-update.yml.
   const appUpdateYml = path.join(resources, "app-update.yml");
@@ -144,7 +145,22 @@ async function validateDoroMacPackage(resources, platform, isRealPackager) {
     throw new Error(`DoroBot package must not include app-update.yml: ${appUpdateYml}`);
   }
 
-  if (platform !== "darwin" || !isRealPackager) return;
+  if (!packager) return;
+  if (platform === "win32") {
+    for (const file of [
+      "cua-driver.exe",
+      "cua-driver-background.exe",
+      "cua-sdk/cua-sdk.mjs",
+      "cua-sdk/native/cua_driver_sdk.dll",
+      "cua-sdk/native/cua_driver_node_runtime.node",
+      "server/index.js",
+      "server/desktop-entry.mjs",
+      "ui/index.html",
+    ]) {
+      await requireRegularFile(path.join(resources, file));
+    }
+  }
+  if (platform !== "darwin") return;
 
   const speechPlist = path.join(resources, "DoroBot Speech.app", "Contents", "Info.plist");
   const plistContent = await readFile(speechPlist, "utf8");
@@ -161,7 +177,7 @@ export default async function afterPack(context) {
       ? path.join(context.appOutDir, await resolveMacAppName(context), "Contents", "Resources")
       : path.join(context.appOutDir, "resources")
   );
-  await validateDoroMacPackage(resources, context.electronPlatformName, Boolean(context.packager));
+  await validateDoroPackage(resources, context);
   await validateCloudflared(resources, context.electronPlatformName, Boolean(context.packager));
   const browserRoot = path.join(resources, "browser-engine");
   const hasBrowser = await lstat(browserRoot).then(() => true, (error) => {

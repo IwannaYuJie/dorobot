@@ -1,0 +1,40 @@
+:root[data-look-package="reading-look"] {
+  --reading-look-active: 1;
+  --chat-bubble-max: 68ch;
+  --chat-bubble-pct: 92%;
+}
+
+:root[data-look-package="reading-look"] [data-look="app"] {
+  letter-spacing: 0.005em;
+}
+
+:root[data-look-package="reading-look"] [data-look="chat"] .chat-column {
+  max-width: min(48rem, 100%);
+  margin-inline: auto;
+}
+
+:root[data-look-package="reading-look"] [data-look="message-bot"] [data-chat-bubble] {
+  border-left: 2px solid color-mix(in srgb, var(--color-accent) 45%, transparent);
+  line-height: 1.72;
+  padding-inline: 18px;
+}
+
+:root[data-look-package="reading-look"] [data-look="message-user"] [data-chat-bubble] {
+  border-radius: 18px;
+  line-height: 1.65;
+}
+
+:root[data-look-package="reading-look"] [data-look="composer"] {
+  border: 1px solid color-mix(in srgb, var(--color-accent) 32%, var(--color-hairline));
+  box-shadow: 0 2px 12px color-mix(in srgb, var(--color-ink) 7%, transparent);
+}
+
+@media (max-width: 767px) {
+  :root[data-look-package="reading-look"] [data-look="chat"] .chat-column {
+    max-width: 100%;
+  }
+
+  :root[data-look-package="reading-look"] [data-look="message-bot"] [data-chat-bubble] {
+    padding-inline: 14px;
+  }
+}

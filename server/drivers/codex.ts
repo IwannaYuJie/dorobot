@@ -1,7 +1,7 @@
-import { redactTailForLog } from "../../shared/redact.ts";
 import { serverVersion } from "../environment.ts";
-import { decodeRoutedCodexConfig, managedCodexArgs, endpointCodexArgs, type CodexEndpointConfig } from "./codex-endpoint-config.ts";
-import { runCodexHttpText } from "./codex-http-text.ts";
+import { redactTailForLog } from "../../shared/redact.ts";
+import { managedCodexArgs, endpointCodexArgs } from "./codex-endpoint-config.ts";
+import { codexEndpointText } from "./codex-http-text.ts";
 export { managedCodexArgs, endpointCodexArgs } from "./codex-endpoint-config.ts";
 import { codexActionFailure } from "./codex-action-notice.ts";
 import { codexToolSurfaceArgs } from "./codex-tool-surface.ts";
@@ -30,7 +30,7 @@ import { assertPipes, codexLaunchFailure, codexTurnStart } from "./codex-launch-
 import { mcpLaunchFiles } from "../mcp-private-config.ts";
 import { captureCliTree, killCliTree, spawnCli, waitForExit } from "../procs.ts";
 import { cliVersionProbe } from "../cli-version-probe.ts";
-import { codexLaunch, codexLaunchesStarting, codexLaunchSlot, codexRpcTimeoutMs, keepStopping, RELAUNCH_EXIT_WAIT_MS, spawnHoldingSlot, tryCodexLaunchSlot } from "./codex-process.ts";
+import { checkCodexCli, codexLaunch, codexLaunchesStarting, codexLaunchSlot, codexRpcTimeoutMs, keepStopping, RELAUNCH_EXIT_WAIT_MS, spawnHoldingSlot, tryCodexLaunchSlot } from "./codex-process.ts";
 import { perTurnCustomMcp } from "../mcp-registry.ts";
 
 import type {
@@ -79,29 +79,10 @@ import { CALL_TOOL, DESCRIBE_TOOL, SEARCH_TOOL, directoryCallTarget } from "../m
 
 export { decodeCodexSelection, readCodexModelCatalog, STATIC_CODEX_MODELS } from "./codex-catalog.ts";
 
-const DRIVER_KIND = "codex";
+import { codexDescriptor, type CodexConfig } from "../host/extensions/codex-descriptor.ts";
+export type { CodexConfig } from "../host/extensions/codex-descriptor.ts";
 
-export interface CodexConfig {
-  cli: string;
-  fullAuto: boolean;
-  authMode?: "chatgpt-plan";
-  managed?: CodexEndpointConfig;
-  endpoint?: CodexEndpointConfig;
-}
-
-function decodeConfig(raw: unknown): CodexConfig {
-  const o = (raw ?? {}) as Record<string, unknown>;
-  if (o.authMode !== undefined && o.authMode !== "chatgpt-plan") throw new Error("Unknown Codex sign-in mode.");
-  if (o.authMode && o.managed) throw new Error("ChatGPT plan and Company billing cannot be combined.");
-  if (o.endpoint && (o.authMode || o.managed)) throw new Error("Direct API, ChatGPT plan and Company billing cannot be combined.");
-  return {
-    cli: typeof o.cli === "string" ? o.cli : "codex",
-    fullAuto: o.fullAuto === true,
-    ...(o.authMode === "chatgpt-plan" ? { authMode: "chatgpt-plan" as const } : {}),
-    ...(o.endpoint ? { endpoint: decodeRoutedCodexConfig(o.endpoint as object, "Direct API") } : {}),
-    ...(o.managed && typeof o.managed === "object" ? { managed: decodeRoutedCodexConfig(o.managed) } : {}),
-  };
-}
+const DRIVER_KIND = codexDescriptor.driverKind;
 
 const PRIVATE_ENV_FAMILIES = ["OMB_GATE_CONFIG_", "OMB_REMOTE_MCP_CONFIG_"];
 const PROXY_LITERAL_ENV = ["NODE_USE_ENV_PROXY", "NO_PROXY", "no_proxy"];
@@ -324,25 +305,11 @@ export function codexNativeIncomingLogMessage(
   return withoutInlineImages(message);
 }
 
-export const CodexDriver: ProviderDriver<CodexConfig> = {
-  driverKind: DRIVER_KIND,
-  metadata: { displayName: "Codex", supportsMultipleInstances: true },
-  install: {
-    command: {
-      darwin: "npm install -g @openai/codex",
-      linux: "npm install -g @openai/codex",
-      win32: "npm install -g @openai/codex",
-    },
-    needsNode: true,
-    docsUrl: "https://github.com/openai/codex",
-    signInCommand: "codex login",
-  },
-  models: STATIC_CODEX_MODELS,
-  decodeConfig,
-  defaultConfig: () => decodeConfig({}),
-
-  async create(input: DriverCreateInput<CodexConfig>): Promise<ProviderInstance> {
-    const { instanceId, config } = input;
+export const CodexDriver = {
+  ...codexDescriptor,
+  async create(input: DriverCreateInput<CodexConfig>, expectedCli?: string): Promise<ProviderInstance & { idle(): boolean }> {
+    const { instanceId } = input;
+    const config = { ...input.config };
     const routed = config.endpoint ?? config.managed;
     const routedProvider = config.endpoint ? "openmaus_endpoint" : "openmaus_company";
     const plan = config.authMode === "chatgpt-plan";
@@ -371,6 +338,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       return env;
     };
     const catalogEnv = childEnv();
+    if (expectedCli) await checkCodexCli(config.cli, expectedCli, catalogEnv);
     const planAuth = plan ? new ChatGptPlanAuthController({ directory: planDirectory }) : null;
     const planRenewal = planTokenRenewal(() => readCliVersion(catalogEnv));
     let planGeneration = 0;
@@ -471,6 +439,16 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       createdAt: new Date().toISOString(),
     });
 
+    let pending = 0;
+    const track = <Args extends unknown[], T>(fn: (...args: Args) => Promise<T>) => async (...args: Args) => {
+      pending++;
+      try { return await fn(...args); }
+      finally { pending--; }
+    };
+    if (startupModelRefresh) {
+      const refresh = startupModelRefresh;
+      startupModelRefresh = track(() => refresh)();
+    }
     const sendTurn = async (turn: SendTurnInput) => {
       if (startupModelRefresh) await startupModelRefresh;
       if (!turn.nativeAccess) turn = { ...turn, toolScope: assertToolScopeSupported(DRIVER_KIND, turn.toolScope) };
@@ -1640,25 +1618,12 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
   const generateText = routed ? async (prompt: string, options: TextGenerationOptions = {}): Promise<string> => {
     if (startupModelRefresh) await startupModelRefresh;
     if (disposed) throw new Error("This provider was removed.");
-    const apiKey = config.endpoint ? input.environment.OPENMAUSBOT_CODEX_API_KEY : input.environment.OPENMAUSBOT_COMPANY_API_KEY;
-    if (!apiKey) {
-      throw new Error(config.endpoint
-        ? "Direct API key is missing for this Codex endpoint."
-        : "Company model access is unavailable. Reconnect your organization; personal billing will not be used.");
-    }
-    const chosenModel = options.model ?? options.fallback?.model ?? models.default;
-    if (!chosenModel) throw new Error("Codex endpoint has no model configured for lightweight text generation.");
-    return runCodexHttpText({
-      baseUrl: routed.url,
-      apiKey,
-      model: chosenModel,
-      prompt,
-      options,
-    });
+    return codexEndpointText(routed.url, !!config.endpoint, input.environment, models.default, prompt, options);
   } : undefined;
 
   return {
     instanceId,
+    idle: () => !pending && !active.size,
     driverKind: DRIVER_KIND,
     displayName: input.displayName,
     enabled: input.enabled,
@@ -1666,10 +1631,10 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       return models;
     },
     quickModelsUsable: smallModelsUsable,
-    refreshModels,
+    refreshModels: track(refreshModels),
     ...(startupModelRefresh ? { startupModelRefresh } : {}),
-    ...(generateText ? { generateText } : {}),
-    generateMemoryText,
+    ...(generateText ? { generateText: track(generateText) } : {}),
+    generateMemoryText: track(generateMemoryText),
     ...(plan ? { authenticationMethod: "browser-pkce" as const } : {}),
     ...(!config.endpoint ? {
       startAuthentication: async () => {
@@ -1706,7 +1671,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         } finally { planSigningOut = false; }
       },
     } : {}),
-    snapshot,
+    snapshot: track(snapshot),
     adapter: {
       provider: DRIVER_KIND,
       capabilities: {
@@ -1726,7 +1691,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         effortLevels: ["low", "medium", "high", "xhigh", "max"],
         strictResume: true,
       },
-      sendTurn,
+      sendTurn: track(sendTurn),
       interruptTurn: async (threadId) => {
         await active.get(threadId)?.stop();
       },
@@ -1761,4 +1726,4 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     },
   };
 },
-};
+} satisfies ProviderDriver<CodexConfig>;

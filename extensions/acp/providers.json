@@ -1,0 +1,19 @@
+[
+  {"driverKind": "grokAgent", "displayName": "Grok", "adapter": "grok", "factory": "GrokAgentDriver", "cli": "grok"},
+  {"driverKind": "geminiAgent", "displayName": "Gemini", "adapter": "gemini", "factory": "GeminiAgentDriver", "cli": "gemini"},
+  {"driverKind": "kimiAgent", "displayName": "Kimi", "adapter": "kimi", "factory": "KimiAgentDriver", "cli": "kimi"},
+  {"driverKind": "droidAgent", "displayName": "Droid", "adapter": "droid", "factory": "DroidAgentDriver", "cli": "droid"},
+  {"driverKind": "cursorAgent", "displayName": "Cursor", "adapter": "cursor", "factory": "CursorAgentDriver", "cli": "cursor-agent"},
+  {"driverKind": "opencodeGo", "displayName": "OpenCode", "adapter": "opencode-go", "factory": "OpenCodeDriver", "cli": "opencode"},
+  {"driverKind": "qwenAgent", "displayName": "Qwen", "adapter": "qwen", "factory": "QwenAgentDriver", "cli": "qwen", "access": "custom"},
+  {"driverKind": "hermesAgent", "displayName": "Hermes", "adapter": "hermes", "factory": "HermesAgentDriver", "cli": "hermes", "access": "custom"},
+  {"driverKind": "clineAgent", "displayName": "Cline", "adapter": "cline", "factory": "ClineAgentDriver", "cli": "cline"},
+  {"driverKind": "copilotAgent", "displayName": "GitHub Copilot", "adapter": "copilot", "factory": "CopilotAgentDriver", "cli": "copilot"},
+  {"driverKind": "commandCodeAgent", "displayName": "Command Code", "adapter": "command-code", "factory": "CommandCodeAgentDriver", "cli": "command-code"},
+  {"driverKind": "kiroAgent", "displayName": "Kiro", "adapter": "kiro", "factory": "KiroAgentDriver", "cli": "kiro-cli"},
+  {"driverKind": "devinAgent", "displayName": "Devin", "adapter": "devin", "factory": "DevinAgentDriver", "cli": "devin"},
+  {"driverKind": "ompAgent", "displayName": "OMP", "adapter": "omp", "factory": "OmpAgentDriver", "cli": "omp", "access": "custom"},
+  {"driverKind": "mistralVibeAgent", "displayName": "Mistral (Vibe)", "adapter": "mistral-vibe", "factory": "MistralVibeAgentDriver", "cli": "vibe-acp"},
+  {"driverKind": "customAcp", "displayName": "Custom (ACP)", "adapter": "custom", "factory": "CustomAcpDriver", "cli": "", "access": "custom"},
+  {"driverKind": "deepseekAgent", "displayName": "DeepSeek Harness", "adapter": "deepseek", "factory": "DeepSeekAgentDriver", "cli": "dsh"}
+]

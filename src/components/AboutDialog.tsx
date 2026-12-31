@@ -1,8 +1,9 @@
 import { useEffect, useRef } from "react";
 
-import { appVersion, platformLabel } from "@/lib/app-links";
+import { displayVersion, platformLabel } from "@/lib/app-links";
 import { productName } from "@/lib/brand";
 import { t } from "@/lib/i18n";
+import { useSelfUpdate } from "@/lib/self-update";
 import { useOtherServerName } from "@/lib/other-server";
 
 /** The app's own version first; `server` (useOtherServerName: set only when the app's window shows another server) adds a
@@ -21,6 +22,7 @@ export function aboutVersionLines({ app, bundle, platform, server }: {
 export function AboutDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const closeRef = useRef<HTMLButtonElement>(null);
   const server = useOtherServerName(open);
+  const { status } = useSelfUpdate({ autoLoad: open });
 
   useEffect(() => {
     if (!open) return;
@@ -37,7 +39,10 @@ export function AboutDialog({ open, onClose }: { open: boolean; onClose: () => v
 
   if (!open) return null;
 
-  const [version, connected] = aboutVersionLines({ app: window.ogb?.app, bundle: appVersion(), platform: platformLabel(window.ogb?.platform), server });
+  const desktop = window.ogb?.app;
+  const bundle = displayVersion(status?.currentVersion);
+  const app = desktop && !server && status?.currentVersion ? { version: bundle } : desktop;
+  const [version, connected] = aboutVersionLines({ app, bundle, platform: platformLabel(window.ogb?.platform), server });
 
   return (
     <div

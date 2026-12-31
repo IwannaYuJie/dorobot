@@ -6,6 +6,7 @@ vi.mock("@/state/store", () => ({
   useStore: () => ({ state: {}, dispatch: vi.fn() }),
 }));
 
+import { appVersion, displayVersion } from "@/lib/app-links";
 import { resetSelfUpdateStoreForTests } from "@/lib/self-update";
 import { SelfUpdateSettings } from "./SelfUpdateSettings";
 import { SidebarUpdateButton } from "./SidebarUpdateButton";
@@ -15,6 +16,24 @@ afterEach(() => {
 });
 
 describe("SelfUpdate UI components", () => {
+  it.each([
+    ["1.4.0", "1.4.5", "1.4.0 · Web 1.4.5"],
+    ["1.4.5", "1.4.5", "1.4.5"],
+    ["1.4.5", "1.4.4", "1.4.5 · Web 1.4.4"],
+    ["1.4.0", "dev", "1.4.0"],
+  ])("formats host %s and loaded Web %s", (host, web, expected) => {
+    expect(displayVersion(host, web)).toBe(expected);
+  });
+
+  it.each(["disabled", "launcher"] as const)("shows both builds in %s mode", (mode) => {
+    resetSelfUpdateStoreForTests({
+      status: { currentVersion: "1.4.0", currentBuild: 100040000, mode, canApply: false, phase: "idle", available: false, busyBots: [] },
+    });
+    for (const view of [SidebarUpdateButton, SelfUpdateSettings]) {
+      expect(renderToStaticMarkup(createElement(view))).toContain(`v1.4.0 · Web ${appVersion()}`);
+    }
+  });
+
   it("shows just the current version without update controls when disabled", () => {
     resetSelfUpdateStoreForTests({
       status: {

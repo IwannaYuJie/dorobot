@@ -1,8 +1,7 @@
 // Gives every piece of a bot's reply text the id of the message it belongs to, so a client keys streamed words by
 // message and never has to guess where one message ends and the next begins.
 import { newId, type RuntimeEvent } from "../contracts.ts";
-
-type Active = { turnId: string | undefined; itemId: string };
+import { executionKey } from "../turns/revision-proxy.ts";
 
 const MINTED = "text-";
 
@@ -21,46 +20,45 @@ const isTurnBoundary = (event: RuntimeEvent) =>
  * starts, the message completes, or the turn ends.
  */
 export class TextItems {
-  private readonly active = new Map<string, Active>();
+  private readonly active = new Map<string, string>();
 
   /** The event as it should be published, or null for a delta that carries nothing yet (whitespace before any word). */
   stamp(event: RuntimeEvent): RuntimeEvent | null {
-    const { threadId } = event;
+    const key = executionKey(event);
     if (isTurnBoundary(event)) {
-      this.active.delete(threadId);
+      this.active.delete(key);
       return event;
     }
     if (event.type === "item.started" && event.itemType === "tool") {
-      this.active.delete(threadId);
+      this.active.delete(key);
       return event;
     }
     if (event.type === "content.delta" && event.streamKind === "assistant_text") {
-      const itemId = this.open(event, event.delta.trim() === "");
+      const itemId = this.open(event, key, event.delta.trim() === "");
       return itemId ? { ...event, itemId } : null;
     }
     if (event.type === "item.completed" && event.itemType === "assistant_text") {
-      const itemId = this.open(event, false)!;
-      this.active.delete(threadId);
+      const itemId = this.open(event, key, false)!;
+      this.active.delete(key);
       return { ...event, itemId };
     }
     return event;
   }
 
-  private open(event: RuntimeEvent, whitespace: boolean): string | undefined {
-    const { threadId, turnId } = event;
-    const current = this.active.get(threadId);
-    const sameTurn = current && current.turnId === turnId;
+  private open(event: RuntimeEvent, key: string, whitespace: boolean): string | undefined {
+    const { turnId } = event;
+    const current = this.active.get(key);
     if (event.itemId) {
       const scope = `${turnId ?? "turn"}:`;
       const itemId = event.itemId.startsWith(scope) || event.itemId.startsWith(MINTED) ? event.itemId : `${scope}${event.itemId}`;
-      this.active.set(threadId, { turnId, itemId });
+      this.active.set(key, itemId);
       return itemId;
     }
-    if (current && sameTurn) return current.itemId;
+    if (current) return current;
     // Whitespace before a message's first word opens nothing: a tool may follow, and then there was no message.
     if (whitespace) return undefined;
     const itemId = `${MINTED}${newId()}`;
-    this.active.set(threadId, { turnId, itemId });
+    this.active.set(key, itemId);
     return itemId;
   }
 }

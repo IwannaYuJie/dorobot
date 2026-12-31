@@ -5,6 +5,7 @@ import { readColorScheme } from "../color-scheme";
 import { DEFAULT_SKIN_CHOICE, SKIN_IDS, applySkinChoice, readSkin, resolveSkin, subscribeSkin, THEME_SKINS, wearSkin, type SkinChoice } from "../skins";
 import { accentPalette, canvasPalette, modeOf } from "./palette";
 import { applyThemeCss } from "./theme-css";
+import { clearActiveThemePackage, startThemePackageRuntime, syncThemePackageRuntime } from "@/shell/theme-package";
 
 import { saveLayoutPreference } from "../layout-preference";
 import qqTheme from "./qq-2008-classic.json";
@@ -61,7 +62,9 @@ function paint(): void {
   try {
     const root = document.documentElement;
     clearPaint(root);
-    const theme = safeLook() ? null : worn?.theme;
+    const safe = safeLook();
+    syncThemePackageRuntime({ safe });
+    const theme = safe ? null : worn?.theme;
     if (!theme) {
       delete root.dataset.theme;
       applyThemeCss("");
@@ -165,6 +168,7 @@ export async function chooseTheme(id: string | null): Promise<boolean> {
 
 /** The way back from any theme: drops it and wears the default skin, whatever the server says. */
 export function resetLook(): void {
+  clearActiveThemePackage();
   applySkinChoice(DEFAULT_SKIN_CHOICE);
   saveLayoutPreference("follow");
   wearTheme(classic);
@@ -193,5 +197,6 @@ export function startTheme(): void {
     }
   }
   worn = cachedTheme();
+  startThemePackageRuntime();
   if (worn) paint();
 }

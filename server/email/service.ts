@@ -6,7 +6,7 @@ import { boxRefusal } from "../bot-box/egress-gate.ts";
 import { resolveTarget } from "../browser/egress/gate.ts";
 import { secretForms } from "../vault-store.ts";
 import { HELD_SECRET_MASK } from "../redact.ts";
-import { EmailError, LASTING_SENDING_FAULTS, openGuard, pinned, sendingError, sendMessage, SendingError, testMailbox, testSending, type EmailGuard, type SendingFault } from "./client.ts";
+import { EmailError, LASTING_SENDING_FAULTS, openGuard, pinned, sendingError, sendMessage, SendingError, testMailbox, testSending, type EmailGuard, type MailDelivery, type SendInput, type SendingFault } from "./client.ts";
 import { discoverMailServers, liveDiscoverDeps, smtpBeside, type DiscoverDeps, type MailCandidates } from "./discover.ts";
 import { EmailStore, MAX_EMAIL_ACCOUNTS, parseEmailAccount, type EmailAccount, type EmailServer } from "./store.ts";
 
@@ -23,6 +23,7 @@ export interface EmailServiceDeps {
   publicOnly: boolean;
   /** Why mailboxes can't be connected here; none where they can. */
   refusal?: string | null;
+  deliver?: MailDelivery;
   /** Test seams. */
   discover?: DiscoverDeps;
   guard?: EmailGuard;
@@ -102,7 +103,8 @@ export function createEmailService(deps: EmailServiceDeps) {
   /** Masks every saved password, in every form it might be written, in whatever a bot or a transcript can read. */
   const scrub = (text: string) => store.secretValues().flatMap(secretForms).reduce((safe, form) => (safe.includes(form) ? safe.split(form).join(HELD_SECRET_MASK) : safe), text);
   const guard = deps.guard ?? (deps.publicOnly ? publicGuard : openGuard);
-  const live = { mailbox: testMailbox, sending: testSending, send: sendMessage, ...deps.test };
+  const send = (account: EmailAccount, check: EmailGuard, input: SendInput) => sendMessage(account, check, input, deps.deliver);
+  const live = { mailbox: testMailbox, sending: testSending, send, ...deps.test };
   const allowed = async (url: URL) => {
     if (!deps.publicOnly) return true;
     await publicGuard({ host: url.hostname, port: 443 });
@@ -195,6 +197,7 @@ export function createEmailService(deps: EmailServiceDeps) {
   return {
     store,
     guard,
+    sendMessage: live.send,
     status,
     scrub,
     mounted: () => !deps.refusal && store.list().length > 0,

@@ -209,6 +209,19 @@ async function readBoundedResponse(
   }
 }
 
+export function codexEndpointText(baseUrl: string, direct: boolean, environment: Record<string, string>,
+  defaultModel: string, prompt: string, options: TextGenerationOptions) {
+  const apiKey = direct ? environment.OPENMAUSBOT_CODEX_API_KEY : environment.OPENMAUSBOT_COMPANY_API_KEY;
+  if (!apiKey) {
+    throw new Error(direct
+      ? "Direct API key is missing for this Codex endpoint."
+      : "Company model access is unavailable. Reconnect your organization; personal billing will not be used.");
+  }
+  const model = options.model ?? options.fallback?.model ?? defaultModel;
+  if (!model) throw new Error("Codex endpoint has no model configured for lightweight text generation.");
+  return runCodexHttpText({ baseUrl, apiKey, model, prompt, options });
+}
+
 /** Lightweight tool-free HTTP POST /responses call for routed/CPA Codex endpoints without spawning CLI processes. */
 export async function runCodexHttpText(input: CodexHttpTextInput): Promise<string> {
   const { options } = input;

@@ -140,7 +140,16 @@ export function MessageActions({
     if (!menuOpen) return;
     const menuBox = menuRef.current?.getBoundingClientRect();
     const more = moreRef.current?.getBoundingClientRect();
-    if (menuBox && more) setMenuAbove(more.bottom + 4 + menuBox.height > window.innerHeight - 8 && more.top - 4 - menuBox.height > 8);
+    if (menuBox && more && menuRef.current) {
+      const pane = rootRef.current?.closest('[data-look="chat"]');
+      const header = pane?.querySelector('[data-glass-bar="top"]')?.getBoundingClientRect();
+      const dock = pane?.querySelector(".chat-column-dock")?.getBoundingClientRect();
+      const above = more.top - (header?.bottom ?? 0) - 12;
+      const below = (dock?.top ?? window.innerHeight) - more.bottom - 12;
+      const upwards = menuBox.height > below && above > below;
+      setMenuAbove(upwards);
+      menuRef.current.style.maxHeight = Math.max(0, upwards ? above : below) + "px";
+    }
     const rowBox = rootRef.current?.getBoundingClientRect();
     if (menuBox && rowBox) {
       const rtl = getComputedStyle(rootRef.current!).direction === "rtl";
@@ -150,7 +159,7 @@ export function MessageActions({
       const fitsEnd = rtl ? fitsRight : fitsLeft;
       setMenuFlipped(mirrored ? !fitsEnd && fitsStart : !fitsStart && fitsEnd);
     }
-    menuRef.current?.querySelector<HTMLButtonElement>("[role=menuitem]:not(:disabled)")?.focus();
+    menuRef.current?.querySelector<HTMLButtonElement>("[role=menuitem]:not(:disabled)")?.focus({ preventScroll: true });
   }, [menuOpen]);
 
   const moveFocus = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -207,7 +216,7 @@ export function MessageActions({
           aria-label={t("chat.messageActions")}
           onKeyDown={moveFocus}
           className={cn(
-            "absolute z-40 min-w-52 max-w-[calc(100vw-2rem)] overflow-hidden", MENU_SHEET,
+            "absolute z-40 min-w-52 max-w-[calc(100vw-2rem)] overflow-x-hidden overflow-y-auto", MENU_SHEET,
             menuAbove ? "bottom-full mb-1" : "top-full mt-1",
             mirrored !== menuFlipped ? "end-0" : "start-0",
           )}
@@ -217,6 +226,7 @@ export function MessageActions({
               key={item.key}
               type="button"
               role="menuitem"
+              data-chat-body-reply={item.key === "reply" ? "" : undefined}
               disabled={item.disabled}
               title={item.title}
               onClick={() => {
@@ -238,7 +248,7 @@ export function MessageActions({
 
 export function ReplyAction({ onReply }: { onReply: () => void }) {
   return (
-    <button type="button" onClick={onReply} aria-label={t("chat.replyToMessage")} title={t("chat.reply")} className={messageActionClass}>
+    <button type="button" data-chat-body-reply="" onClick={onReply} aria-label={t("chat.replyToMessage")} title={t("chat.reply")} className={messageActionClass}>
       <Reply {...ACTION_ICON} aria-hidden="true" />
     </button>
   );

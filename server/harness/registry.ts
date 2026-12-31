@@ -5,8 +5,10 @@ import { installStandaloneEngine, isAppStandaloneCopy, type StandaloneInstalled 
 import { pinnedNpmVersion } from "../engine-versions.ts";
 import { withEngineMemory } from "../engine-memory.ts";
 import { withEngineHomes } from "../engine-homes/engine-homes.ts";
+import { driverName, providerCatalog } from "../drivers/catalog.ts";
 import { withLocalContext } from "../drivers/local-inject.ts";
 import { engineStatusFile, snapshotFrom } from "./engine-status-file.ts";
+import { createRevisionProxy, executionKey, type RevisionContext } from "../turns/revision-proxy.ts";
 import { withUnaskedStops } from "./unasked-stop.ts";
 import { withWslNotice } from "./wsl-launch.ts";
 import { modelManifest, startModelManifestRefresh } from "../model-manifest/manifest.ts";
@@ -30,6 +32,7 @@ export interface ShadowInstance {
   displayName: string | undefined;
   cli: string | undefined;
   shadow: true;
+  enabled?: boolean;
   reason: string;
 }
 
@@ -107,7 +110,12 @@ type SharedRead = { generation: number; settledAt?: number; read: Promise<Provid
 /** Engines that rebuild their model list from the manifest without starting a CLI, so a downloaded change applies at once. */
 const MANIFEST_REBUILT_DRIVERS = new Set(["claudeAgent", "grokAgent", "kimiAgent"]);
 
+type Decorate = (instance: ProviderInstance) => ProviderInstance;
+type CompatSource = RevisionContext & { current(): string | undefined; drivers(): AnyProviderDriver[] };
+
 export class ProviderRegistry {
+  private readonly compat?: CompatSource;
+  private readonly revisions = new WeakMap<ProviderInstance, ReturnType<typeof createRevisionProxy>>();
   private byId = new Map<InstanceId, RegistryEntry>();
   private cliByInstance = new Map<InstanceId, string>();
   private lastSnapshots = new Map<InstanceId, ProviderSnapshot>();
@@ -121,6 +129,8 @@ export class ProviderRegistry {
   private readonly signedInListeners = new Set<(instanceId: InstanceId) => void>();
   /** Per instance object: settings that reload an engine make a new one, so its status is read afresh. */
   private readsOf = new WeakMap<ProviderInstance, { snapshot: ProviderSnapshot; at: number; generation: number }>();
+  private activity = new WeakMap<ProviderInstance, { threads: Map<string, string | undefined>; unsubscribe: () => void }>();
+  private readonly currentDrivers?: () => AnyProviderDriver[];
   private driversByKind: Map<string, AnyProviderDriver>;
   private readonly enginesBaseDir: string | undefined;
   private readonly npmPresent: () => boolean;
@@ -128,14 +138,16 @@ export class ProviderRegistry {
   private readonly installStandalone: InstallStandalone;
 
   constructor(
-    drivers: readonly AnyProviderDriver[],
-    options: { enginesBaseDir?: string; npmAvailable?: () => boolean; statusFile?: string; installStandalone?: InstallStandalone } = {},
+    drivers: readonly AnyProviderDriver[] & { current?: () => AnyProviderDriver[] },
+    options: { enginesBaseDir?: string; npmAvailable?: () => boolean; statusFile?: string; installStandalone?: InstallStandalone; compat?: CompatSource } = {},
   ) {
+    this.compat = options.compat;
     this.enginesBaseDir = options.enginesBaseDir;
     this.npmPresent = options.npmAvailable ?? npmAvailable;
     this.status = options.statusFile ? engineStatusFile(options.statusFile) : null;
     this.installStandalone = options.installStandalone ?? installStandaloneEngine;
-    this.driversByKind = new Map(drivers.map((d) => [d.driverKind, d]));
+    this.currentDrivers = drivers.current;
+    this.driversByKind = new Map((drivers.current?.() ?? drivers).map((d) => [d.driverKind, d]));
   }
 
   private watchModelManifest(): void {
@@ -151,11 +163,14 @@ export class ProviderRegistry {
   }
 
   async load(configs: InstanceConfigMap, decorate?: (instance: ProviderInstance) => ProviderInstance) {
+    if (this.currentDrivers) this.driversByKind = new Map(this.currentDrivers().map(d => [d.driverKind, d]));
     this.watchModelManifest();
     const slots = [...this.byId.keys()];
+    const compat = new Set(this.compat?.drivers().map(driver => driver.driverKind));
+    const revision = this.compat?.current() ?? "source";
     const loaded = await Promise.all(
       Object.entries(configs).map(async ([instanceId, entry]) => {
-        const ready = await this.createEntry(instanceId, entry, decorate);
+        const ready = await this.createEntry(instanceId, entry, decorate, compat.has(entry.driver) ? revision : undefined);
         this.byId.set(instanceId, ready);
         return ready;
       }),
@@ -173,37 +188,30 @@ export class ProviderRegistry {
   private async createEntry(
     instanceId: InstanceId,
     entry: InstanceConfigMap[string],
-    decorate?: (instance: ProviderInstance) => ProviderInstance,
+    decorate?: Decorate,
+    revision?: string,
   ): Promise<RegistryEntry> {
     await this.dispose(instanceId);
     const driver = this.driversByKind.get(entry.driver);
-    if (!driver) {
+    if (!driver || entry.enabled === false) {
       return {
         instanceId,
         shadow: {
           instanceId,
           driverKind: entry.driver,
-          displayName: entry.displayName,
+          displayName: entry.displayName ?? driverName(entry.driver),
+          enabled: entry.enabled,
           cli: cliOfRaw(entry.config),
           shadow: true,
-          reason: `unknown driver "${entry.driver}" — kept as configured, unavailable here`,
+          reason: entry.enabled === false ? "This provider is disabled." : `unknown driver "${entry.driver}" — kept as configured, unavailable here`,
         },
       };
     }
     try {
-      const config = entry.config === undefined ? driver.defaultConfig() : driver.decodeConfig(entry.config);
-      // The RAW config: decodeConfig fills in the driver default, which would flag every instance as overridden.
+      const live = await this.createLive(instanceId, entry, driver, decorate);
       const rawCli = cliOfRaw(entry.config);
       if (rawCli) this.cliByInstance.set(instanceId, rawCli);
-      const live = withLocalContext(withUnaskedStops(withEngineHomes(withEngineMemory(await driver.create({
-        instanceId,
-        displayName: entry.displayName ?? driver.metadata.displayName,
-        environment: entry.environment ?? {},
-        enabled: entry.enabled ?? true,
-        config,
-      })))));
-      this.shareSnapshot(live);
-      return { instanceId, live: decorate ? decorate(live) : live };
+      return this.track(live, revision);
     } catch (e) {
       return {
         instanceId,
@@ -217,6 +225,97 @@ export class ProviderRegistry {
         },
       };
     }
+  }
+
+  private async createLive(instanceId: string, entry: InstanceConfigMap[string], driver: AnyProviderDriver, decorate?: Decorate) {
+    const config = entry.config === undefined ? driver.defaultConfig() : driver.decodeConfig(entry.config);
+    const live = withLocalContext(withUnaskedStops(withEngineHomes(withEngineMemory(await driver.create({
+      instanceId,
+      displayName: entry.displayName ?? driver.metadata.displayName,
+      environment: entry.environment ?? {},
+      enabled: entry.enabled ?? true,
+      config,
+    })))));
+    this.shareSnapshot(live);
+    return decorate ? decorate(live) : live;
+  }
+
+  private track(live: ProviderInstance, revision?: string) {
+    const proxy = revision && this.compat && createRevisionProxy(live, revision, this.compat);
+    const instance = proxy ? proxy.instance : live;
+    if (proxy) this.revisions.set(instance, proxy);
+    const threads = new Map<string, string | undefined>();
+    const unsubscribe = instance.adapter.onEvent((event) => {
+      const key = revision ? executionKey(event) : event.threadId;
+      if (event.type === "turn.started") threads.set(key, event.turnId);
+      if (event.type === "turn.completed" || event.type === "session.exited" || event.type === "cap.exhausted"
+        || (event.type === "runtime.error" && event.terminal)) {
+        if (revision || !event.turnId || event.turnId === threads.get(key)) threads.delete(key);
+      }
+    });
+    this.activity.set(instance, { threads, unsubscribe });
+    return { instanceId: instance.instanceId, live: instance };
+  }
+
+  revision(instance: ProviderInstance) {
+    return this.revisions.get(instance)?.revision;
+  }
+
+  async reloadRevision(version: string, configs: InstanceConfigMap, decorate?: Decorate) {
+    const source = this.compat!;
+    const drivers = new Map(source.drivers().map(d => [d.driverKind, d]));
+    if (!drivers.size) throw new Error("No compatibility drivers in candidate");
+    const staged: ProviderInstance[] = [];
+    const releases: Array<() => void> = [];
+    const changes: Array<{ instanceId: string; existing?: RegistryEntry; candidate: ProviderInstance }> = [];
+    const added: ProviderInstance[] = [];
+    try {
+      for (const [instanceId, entry] of Object.entries(configs)) {
+        if (entry.enabled === false) continue;
+        const previous = this.byId.get(instanceId);
+        const existing = previous?.live;
+        const proxy = existing && this.revisions.get(existing);
+        if (existing && (!proxy || proxy.revision === version)) continue;
+        const driver = drivers.get(entry.driver);
+        if (!driver) {
+          if (proxy) throw new Error("Missing driver " + entry.driver);
+          continue;
+        }
+        const retained = proxy?.retain(version);
+        if (retained) releases.push(retained.release);
+        const candidate = retained?.live ?? await this.createLive(instanceId, entry, driver, decorate);
+        if (!retained) {
+          staged.push(candidate);
+          const snapshot = await candidate.snapshot();
+          if (snapshot.state === "unavailable" && existing && (await existing.snapshot()).state === "available") {
+            throw new Error(snapshot.reason ?? "Provider candidate unavailable");
+          }
+        }
+        changes.push({ instanceId, existing: previous, candidate });
+      }
+      if (source.current() !== version || changes.some(c => this.byId.get(c.instanceId) !== c.existing)) {
+        throw new Error("Provider selection changed");
+      }
+    } catch (error) {
+      for (const release of releases) release();
+      await Promise.allSettled(staged.map(instance => instance.dispose()));
+      throw error;
+    }
+    for (const { instanceId, existing, candidate } of changes) {
+      if (existing?.live) {
+        this.revisions.get(existing.live)!.select(version, candidate);
+        this.readsOf.delete(existing.live);
+      } else {
+        const ready = this.track(candidate, version);
+        this.byId.set(instanceId, ready);
+        added.push(ready.live);
+      }
+      this.seeds.delete(instanceId);
+      this.lastSnapshots.delete(instanceId);
+    }
+    for (const release of releases) release();
+    for (const [kind, driver] of drivers) this.driversByKind.set(kind, driver);
+    return added;
   }
 
   /**
@@ -326,6 +425,23 @@ export class ProviderRegistry {
       driverKind,
       cli: this.cliByInstance.get(instanceId) ?? entry.shadow?.cli ?? cliDefaultOf(driver) ?? null,
     };
+  }
+
+  driverForProbe(driverKind: string) {
+    return this.driversByKind.get(driverKind);
+  }
+
+  catalog() {
+    const installed = this.currentDrivers ? new Map(this.currentDrivers().map(d => [d.driverKind, d])) : this.driversByKind;
+    return providerCatalog(installed, this.entries().map(({ instanceId, live, shadow }) => {
+      const instance = live ?? shadow;
+      return {
+        instanceId, driverKind: instance.driverKind,
+        displayName: instance.displayName ?? driverName(instance.driverKind) ?? instanceId,
+        enabled: instance.enabled !== false,
+        running: Boolean(live && this.activity.get(live)?.threads.size),
+      };
+    }));
   }
 
   entries(): RegistryEntry[] {
@@ -464,14 +580,15 @@ export class ProviderRegistry {
   private async read(instance: ProviderInstance): Promise<ProviderSnapshot> {
     let snapshot: ProviderSnapshot;
     const generation = this.snapshotGeneration;
+    const revision = this.revision(instance);
     try {
       snapshot = await instance.snapshot();
-      this.readsOf.set(instance, { snapshot, at: Date.now(), generation });
+      if (revision === this.revision(instance)) this.readsOf.set(instance, { snapshot, at: Date.now(), generation });
     } catch (e) {
       snapshot = { state: "unavailable", reason: e instanceof Error ? e.message : String(e) };
     }
     // Only while this is still the live instance: a reload may have replaced it during the read.
-    if (this.byId.get(instance.instanceId)?.live === instance) {
+    if (this.byId.get(instance.instanceId)?.live === instance && revision === this.revision(instance)) {
       const before = this.lastSnapshots.get(instance.instanceId) ?? this.seeds.get(instance.instanceId);
       if (before && (before.authenticated !== snapshot.authenticated || before.account?.email !== snapshot.account?.email
         || before.account?.method !== snapshot.account?.method || before.billing !== snapshot.billing)) {
@@ -578,8 +695,14 @@ export class ProviderRegistry {
     );
   }
 
+  private async disposeInstance(instance: ProviderInstance) {
+    this.activity.get(instance)?.unsubscribe();
+    this.activity.delete(instance);
+    await instance.dispose();
+  }
+
   async disposeAll() {
-    await Promise.allSettled(this.instances().map((i) => i.dispose()));
+    await Promise.allSettled(this.instances().map((i) => this.disposeInstance(i)));
     this.byId.clear();
     this.cliByInstance.clear();
     this.lastSnapshots.clear();
@@ -593,6 +716,6 @@ export class ProviderRegistry {
     this.onLoginChanged?.(instanceId);
     this.lastSnapshots.delete(instanceId);
     this.seeds.delete(instanceId);
-    await entry?.live?.dispose();
+    if (entry?.live) await this.disposeInstance(entry.live);
   }
 }

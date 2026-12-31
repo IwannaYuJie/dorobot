@@ -36,14 +36,19 @@ export function MentionTextarea({ inputRef, peers, everyone = false, wrapperClas
   useLayoutEffect(resize, [props.value, props.className, resize]);
   useLayoutEffect(() => {
     let width = inputRef.current?.clientWidth;
+    let frame = 0;
     const observer = new ResizeObserver(() => {
-      // Observe width only, so setting the measured height cannot create a resize loop.
       const nextWidth = inputRef.current?.clientWidth;
-      if (nextWidth !== width) { width = nextWidth; resize(); }
-      else sync();
+      if (nextWidth === width) return sync();
+      width = nextWidth;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(resize);
     });
     if (inputRef.current) observer.observe(inputRef.current);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
   }, [inputRef, resize, sync]);
   return <div className={cn("mention-editor relative min-w-0 flex-1 self-center", wrapperClassName)}>
     <div ref={mirrorRef} dir={props.dir} aria-hidden="true" className="mention-editor-mirror pointer-events-none absolute inset-0 overflow-hidden">

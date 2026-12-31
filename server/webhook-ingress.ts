@@ -2,7 +2,7 @@ import { rmSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { z } from "zod";
 
-import { parseJson, type JsonValue } from "./schema.ts";
+import type { JsonValue } from "./schema.ts";
 import type { WebhookManager } from "./webhooks.ts";
 import { IDLE_HTTP_SERVER } from "./due-timer.ts";
 
@@ -48,20 +48,12 @@ export async function readRawBody(req: IncomingMessage): Promise<string> {
   return Buffer.concat(chunks, bytes).toString("utf8");
 }
 
-function parsePayload(raw: string, contentType: string): JsonValue {
-  if (!raw) return {};
-  if (contentType.includes("application/json") || contentType.includes("+json")) {
-    try {
-      return parseJson(raw);
-    } catch {
-      throw Object.assign(new Error("Invalid JSON webhook body"), { status: 400 });
-    }
-  }
-  if (contentType.includes("application/x-www-form-urlencoded")) {
-    return Object.fromEntries(new URLSearchParams(raw));
-  }
-  return raw;
-}
+export type WebhookParser = (input: { raw: string; contentType: string }) => Promise<{ payload: JsonValue } | { error: string }>;
+
+export const sourceWebhookParser: WebhookParser = async input => {
+  const source = new URL("../extensions/webhook/index.ts", import.meta.url);
+  return (await import(source.href)).invoke("parse", input);
+};
 
 export function header(req: IncomingMessage, name: string): string | undefined {
   const value = req.headers[name];
@@ -95,7 +87,9 @@ function eventName(req: IncomingMessage): string | undefined {
 /** Another public door on this receiver (a bot's API): true when it answered the request. */
 export type IngressDoor = (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean>;
 
-export function createWebhookIngressHandler(manager: WebhookManager, claimRequest?: () => () => void, door?: IngressDoor) {
+export function createWebhookIngressHandler(
+  manager: WebhookManager, claimRequest?: () => () => void, door?: IngressDoor, parsePayload: WebhookParser = sourceWebhookParser,
+) {
   return async (req: IncomingMessage, res: ServerResponse) => {
     let url: URL;
     try {
@@ -130,9 +124,10 @@ export function createWebhookIngressHandler(manager: WebhookManager, claimReques
       }
       const raw = await readRawBody(req);
       const contentType = header(req, "content-type")?.split(";")[0]?.trim().toLowerCase() ?? "text/plain";
-      const payload = parsePayload(raw, contentType);
+      const parsed = await parsePayload({ raw, contentType });
+      if ("error" in parsed) throw Object.assign(new Error(parsed.error), { status: 400 });
       const result = await manager.receive(match[1], secret, {
-        payload,
+        payload: parsed.payload,
         contentType,
         eventName: eventName(req),
         userAgent: header(req, "user-agent"),
@@ -188,11 +183,11 @@ function listenOn(server: Server, where: number | string, host?: string): Promis
 
 export async function listenWebhookIngress(
   manager: WebhookManager,
-  options: { host?: string; port: number; socketPath?: string; publicBaseUrl?: string; claimRequest?: () => () => void; door?: IngressDoor },
+  options: { host?: string; port: number; socketPath?: string; publicBaseUrl?: string; claimRequest?: () => () => void; door?: IngressDoor; parsePayload?: WebhookParser },
 ): Promise<WebhookIngress> {
   const host = options.host ?? "127.0.0.1";
   const advertised = options.publicBaseUrl === undefined ? undefined : advertisedWebhookBase(options.publicBaseUrl);
-  const handle = createWebhookIngressHandler(manager, options.claimRequest, options.door);
+  const handle = createWebhookIngressHandler(manager, options.claimRequest, options.door, options.parsePayload);
   const receive = (req: IncomingMessage, res: ServerResponse) => {
     handle(req, res).catch((error: unknown) => {
       console.error("webhooks: receiver failed", error);

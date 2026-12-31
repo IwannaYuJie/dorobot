@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.server.json",
+  "compilerOptions": {
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "noEmit": true
+  },
+  "include": ["shared/plugin-api/manifest.ts", "shared/plugin-api/executor.ts", "shared/plugin-api/delivery.ts", "server/host/extensions/**/*.ts", "server/testing/fake-extension.ts", "extensions/compat/index.ts", "extensions/acp/index.ts", "extensions/claude/index.ts", "extensions/pi/index.ts", "extensions/muse-code/index.ts", "extensions/quick-phrases/index.ts", "extensions/qq/index.ts", "extensions/mail/index.ts", "extensions/webhook/index.ts", "extensions/recall/index.ts", "extensions/codex/index.ts", "extensions/sticker-search/index.ts", "extensions/browser-session/index.ts", "extensions/view-transport/index.ts"],
+  "exclude": ["server/host/extensions/drain.test.ts", "server/host/extensions/phrases.e2e.test.ts", "server/host/extensions/ingress.test.ts"]
+}

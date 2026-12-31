@@ -1,7 +1,14 @@
 import type { ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { cpus } from "node:os";
+import { cliVersionProbe } from "../cli-version-probe.ts";
 import { splitCliString } from "../env-path.ts";
+
+export async function checkCodexCli(cli: string, expected: string, environment: NodeJS.ProcessEnv) {
+  const result = await cliVersionProbe(cli)(environment);
+  if ("reason" in result) throw new Error(result.reason);
+  if (result.version.replace(/^codex-cli\s+/, "") !== expected) throw new Error(`Expected Codex CLI ${expected}, found ${result.version}`);
+}
 
 /** Every Codex app-server starts its MCP servers with its thread; many starting at once on a small host
  * push those calls past their timeouts. Launches past this many wait until one has its turn running. */
